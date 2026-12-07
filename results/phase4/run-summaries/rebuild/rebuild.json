@@ -1,0 +1,351 @@
+{
+ "what": "Rebuild of the local corpora, stores, indexes, tables and units after a container replacement (Phase 4, step 1). Counts and ids only; no document text, no item id.",
+ "head": "a751f01",
+ "model_calls": 0,
+ "model_cache": ".cache/llm absent before and after (0 files); every command that takes --max-calls ran with --max-calls 0; no command opened a model client",
+ "embedding_model": {
+  "name": "BAAI/bge-small-en-v1.5 (fastembed, re-downloaded)",
+  "onnx_sha256": "51f1bd0addd6",
+  "recorded": "51f1bd0addd6",
+  "match": "matched"
+ },
+ "environment": {
+  "python": "3.13.18",
+  "install": "pip install -e '.[dev,mcp]' (CI's extras; [analysis] not installed)",
+  "doctor": {
+   "usable_profiles": 3,
+   "missing_key": 1,
+   "placeholder": 5
+  }
+ },
+ "corpora": {
+  "bench": {
+   "files": 2000,
+   "verified": 2000,
+   "status": "matched"
+  },
+  "research": {
+   "files": 245,
+   "verified": 245,
+   "pdfs_downloaded": 200,
+   "status": "matched",
+   "note": "only the 200 PDFs pinned in corpora/research/manifest.json were downloaded, from the pdf_url of their papers/manifest.csv rows, each written only when its SHA-256 equalled the pin; scripts/download_papers.py was not run, so papers/manifest.csv and papers/README.md were never rewritten"
+  },
+  "gov": {
+   "files": 180,
+   "verified": 175,
+   "hash_mismatches": 5,
+   "status": "mismatched",
+   "mismatches": [
+    {
+     "path": "data/gov/fr/2020-02773.json",
+     "pinned_bytes": 1642,
+     "got_bytes": 1644,
+     "cause": "upstream API change: cfr_references part is now the string \"117\" where the pinned bytes had the integer 117; reverting that one value reproduces the pinned SHA-256 exactly"
+    },
+    {
+     "path": "data/gov/irm/part20/irm_20-001-001r.html",
+     "pinned_bytes": 681276,
+     "got_bytes": 681689,
+     "cause": "irs.gov page changed: +413 bytes; Manual Transmittal date unchanged (2025-11-25)"
+    },
+    {
+     "path": "data/gov/irm/part21/irm_21-004-001r.html",
+     "pinned_bytes": 626609,
+     "got_bytes": 627022,
+     "cause": "irs.gov page changed: +413 bytes; Manual Transmittal date unchanged (2026-09-02)"
+    },
+    {
+     "path": "data/gov/irm/part21/irm_21-005-001r.html",
+     "pinned_bytes": 416815,
+     "got_bytes": 417228,
+     "cause": "irs.gov page changed: +413 bytes; Manual Transmittal date unchanged (2026-09-15)"
+    },
+    {
+     "path": "data/gov/irm/part5/irm_05-019-001r.html",
+     "pinned_bytes": 1747616,
+     "got_bytes": 1748029,
+     "cause": "irs.gov page changed: +413 bytes; Manual Transmittal date unchanged (2026-02-03)"
+    }
+   ],
+   "irm_note": "the same +413 bytes on all four pages with unchanged transmittal dates points to a site-wide template change, not a revision of the chapters; the pinned bytes could not be recovered (web.archive.org unreachable from this session)",
+   "manifests_edited": false
+  },
+  "tools": {
+   "files": 3,
+   "verified": 3,
+   "tools": 14059,
+   "queries": 1100,
+   "status": "matched"
+  }
+ },
+ "ids": [
+  {
+   "item": "phase0 index gov",
+   "recorded": "fe978fc9c5ee",
+   "rebuilt": null,
+   "status": "blocked: gov corpus"
+  },
+  {
+   "item": "phase0 corpus snapshot research",
+   "recorded": "23ad670175b7",
+   "rebuilt": "23ad670175b7",
+   "status": "matched"
+  },
+  {
+   "item": "phase0 index research",
+   "recorded": "150af34ab34d",
+   "rebuilt": "150af34ab34d",
+   "status": "matched"
+  },
+  {
+   "item": "phase0 corpus snapshot bench",
+   "recorded": "5b94725aa7c5",
+   "rebuilt": "5b94725aa7c5",
+   "status": "matched"
+  },
+  {
+   "item": "phase0 index bench",
+   "recorded": "62835d2b1430",
+   "rebuilt": "62835d2b1430",
+   "status": "matched"
+  },
+  {
+   "item": "phase1 store snapshot gov",
+   "recorded": "f002821f2cb3",
+   "rebuilt": null,
+   "status": "blocked: gov corpus"
+  },
+  {
+   "item": "phase1 index p1-struct-bc gov",
+   "recorded": "54c12a3c2917",
+   "rebuilt": null,
+   "status": "blocked: gov corpus"
+  },
+  {
+   "item": "phase1 index p1-struct gov",
+   "recorded": "438a2ef25a5c",
+   "rebuilt": null,
+   "status": "blocked: gov corpus"
+  },
+  {
+   "item": "phase1 store snapshot research",
+   "recorded": "97c415b1aa71",
+   "rebuilt": "97c415b1aa71",
+   "status": "matched"
+  },
+  {
+   "item": "phase1 index p1-struct-bc research (w_bc 3, w 0.9)",
+   "recorded": "d3902b136e26",
+   "rebuilt": "d3902b136e26",
+   "status": "matched"
+  },
+  {
+   "item": "phase1 index p1-struct research (w 0.75)",
+   "recorded": "0b92bd70e9ab",
+   "rebuilt": "0b92bd70e9ab",
+   "status": "matched"
+  },
+  {
+   "item": "phase1 store snapshot bench",
+   "recorded": "7d8d1f8adda6",
+   "rebuilt": "7d8d1f8adda6",
+   "status": "matched"
+  },
+  {
+   "item": "phase1 index p1-struct-bc bench (w_bc 1, w 0.7)",
+   "recorded": "8c7bb39d032b",
+   "rebuilt": "8c7bb39d032b",
+   "status": "matched"
+  },
+  {
+   "item": "phase1 index p1-struct bench (w 0.65)",
+   "recorded": "5882fe1ba442",
+   "rebuilt": "5882fe1ba442",
+   "status": "matched"
+  },
+  {
+   "item": "phase1 index p1-struct-bc-rr (all corpora)",
+   "recorded": "b94277937172 / 2bab116ff64e / 1bb41a01a609",
+   "rebuilt": null,
+   "status": "not attempted: the reranker is switched off and would need its own model download"
+  },
+  {
+   "item": "store-p2 gov (snapshot, index, applicability 4c81d25fe905, dedup 6fb05917038e, ACL entries 053acb4a6d76)",
+   "recorded": "f002821f2cb3",
+   "rebuilt": null,
+   "status": "blocked: gov corpus"
+  },
+  {
+   "item": "store-p2 research snapshot",
+   "recorded": "97c415b1aa71",
+   "rebuilt": "97c415b1aa71",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 research index",
+   "recorded": "d3902b136e26",
+   "rebuilt": "d3902b136e26",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 research applicability",
+   "recorded": "5b91123ae2d3",
+   "rebuilt": "5b91123ae2d3",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 research dedup",
+   "recorded": "4aedcea37803",
+   "rebuilt": "4aedcea37803",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 research ACL entries",
+   "recorded": "7f8fb0e62d37",
+   "rebuilt": "7f8fb0e62d37",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 bench snapshot",
+   "recorded": "7d8d1f8adda6",
+   "rebuilt": "7d8d1f8adda6",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 bench index",
+   "recorded": "8c7bb39d032b",
+   "rebuilt": "8c7bb39d032b",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 bench applicability",
+   "recorded": "2709180fbeef",
+   "rebuilt": "2709180fbeef",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 bench dedup",
+   "recorded": "94a90b9859e0",
+   "rebuilt": "94a90b9859e0",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 bench ACL entries",
+   "recorded": "e1ca0a6ae0f1",
+   "rebuilt": "e1ca0a6ae0f1",
+   "status": "matched"
+  },
+  {
+   "item": "ACL directory_sha256",
+   "recorded": "d83f6043cffc",
+   "rebuilt": "d83f6043cffc",
+   "status": "matched"
+  },
+  {
+   "item": "ACL policy_sha256",
+   "recorded": "0e3024f237fc",
+   "rebuilt": "0e3024f237fc",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 toolret content snapshot",
+   "recorded": "de13b4a8eeac",
+   "rebuilt": "de13b4a8eeac",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 toolret tool snapshot",
+   "recorded": "a0dcedeff9ab",
+   "rebuilt": "a0dcedeff9ab",
+   "status": "matched"
+  },
+  {
+   "item": "tool index tools-bm25f (w_name 3)",
+   "recorded": "2b74e22b473c",
+   "rebuilt": "2b74e22b473c",
+   "status": "matched"
+  },
+  {
+   "item": "tool index tools-hybrid (w_name 3, w 0.6)",
+   "recorded": "c7d17539c08d",
+   "rebuilt": "c7d17539c08d",
+   "status": "matched"
+  },
+  {
+   "item": "store-p2 toolret ACL entries",
+   "recorded": "3906197e26ef",
+   "rebuilt": "3906197e26ef",
+   "status": "matched"
+  },
+  {
+   "item": "ACL snapshot ids (gov acl/HEAD 520f598d622a and later)",
+   "recorded": "per sync",
+   "rebuilt": "per sync",
+   "status": "not comparable: a snapshot id records the sequence and time of each sync; the entries hashes above are the comparable ids"
+  },
+  {
+   "item": "tables 3A gov",
+   "recorded": "2678b8da96338df9",
+   "rebuilt": null,
+   "status": "blocked: gov corpus (buildable with --max-calls 0 once the gov store exists)"
+  },
+  {
+   "item": "tables 3B gov (tables/HEAD)",
+   "recorded": "fec2a2b12e318fcb",
+   "rebuilt": null,
+   "status": "needs model calls: drawbridge_sections and drawbridge_bridges come from the lost first-pass replies; also blocked by the gov corpus"
+  },
+  {
+   "item": "facts, second pass (gov)",
+   "recorded": "541f4c587ee9",
+   "rebuilt": null,
+   "status": "needs model calls: second-pass replies lost"
+  },
+  {
+   "item": "tables research (tables/HEAD)",
+   "recorded": "62604e913378c76b",
+   "rebuilt": "62604e913378c76b",
+   "status": "matched",
+   "note": "5 tables, 20,802 rows, 0 rejected; promoted as first HEAD through adr tables gate with an empty case file, because the research golden items (local only) are lost"
+  },
+  {
+   "item": "units gov (units/HEAD)",
+   "recorded": "3fae4bc9cd7b",
+   "rebuilt": null,
+   "status": "blocked: gov corpus; also depends on the 3B tables (its table records point at tables/HEAD)"
+  },
+  {
+   "item": "units research (units/HEAD)",
+   "recorded": "a2e70511c9c5",
+   "rebuilt": "a2e70511c9c5",
+   "status": "matched",
+   "units": 1425,
+   "built_twice_identical": true
+  },
+  {
+   "item": "units bench (units/HEAD)",
+   "recorded": "d50f23029eed",
+   "rebuilt": "d50f23029eed",
+   "status": "matched",
+   "units": 394,
+   "built_twice_identical": true
+  }
+ ],
+ "counts": {
+  "matched": 30,
+  "mismatched": 0,
+  "blocked_or_needs_calls": 9,
+  "not_attempted": 1,
+  "not_comparable": 1
+ },
+ "tests": {
+  "pytest -q -W error": {
+   "passed": 3838,
+   "skipped": 2,
+   "deselected_realdata": 12,
+   "failed": 0
+  },
+  "ruff check .": "all checks passed"
+ }
+}
