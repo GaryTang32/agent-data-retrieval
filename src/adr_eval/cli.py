@@ -579,7 +579,7 @@ def _golden_verify(a: argparse.Namespace) -> int:
                  if a.corpus in LOCAL_ONLY_GOLDEN else "")
         raise runner.RunError(
             f"{path}: not found; {local}regenerate it with `adr-eval golden {a.corpus} --gen "
-            f"--max-calls N` (see golden/{a.corpus}/v0.1/README.md for the pinned counts)")
+            f"--max-calls N` (see {runner.golden_dir(a.corpus)}/README.md for the pinned counts)")
     items, failures = [], []
     for n, line in enumerate(jsonl_lines(path.read_text(encoding="utf-8")), 1):
         try:
@@ -2269,7 +2269,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="run only the items of this question type (repeatable); p3-typed "
                         "needs --qtype count_filter")
     p.add_argument("--golden", choices=runner.GOLDEN_SETS, default="v0.1",
-                   help="golden set: the corpus's v0.1 set, or gov-tables (corpus gov; no "
+                   help="golden set: 'v0.1' names the corpus's own current set "
+                        "(golden/<corpus>/v0.1; for gov golden/gov/v0.2, the same items "
+                        "after the IRM re-pin), or gov-tables (corpus gov; no "
                         "judge; default one repeat; every transport attempt counts against "
                         "--max-calls; a stop writes nothing)")
     _profile_args(p, judge=True)
@@ -2431,7 +2433,7 @@ def _parser() -> argparse.ArgumentParser:
                         "10 sql); units-equivalence: calls per view (default 25)")
     p.add_argument("--gold", type=Path, default=None, metavar="PATH",
                    help="tables-equivalence: the golden set whose count_filter gold queries "
-                        "are drawn (default golden/<corpus>/v0.1)")
+                        "are drawn (default the corpus's current set, golden/gov/v0.2 for gov)")
     p.add_argument("--n", type=int, default=None, metavar="N",
                    help="tables-applicability, units-applicability: as_of dates (per table; "
                         "default 50); tables-mcp, units-mcp: probes through MCP (default 60)")

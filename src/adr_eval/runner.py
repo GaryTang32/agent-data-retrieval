@@ -82,13 +82,21 @@ def _repo_path(p: str | Path) -> Path:
     return REPO_ROOT / p  # an absolute `p` stays as is
 
 
+# The current golden set of each corpus (v0.1 unless listed). gov v0.2 is v0.1 with the
+# doc_ids of four re-pinned IRM pages and the new manifest snapshot (golden/gov/v0.2/README.md);
+# v0.1 stays committed as the set the earlier gov results were scored on.
+GOLDEN_VERSIONS = {"gov": "v0.2"}
+
+
 def golden_dir(corpus: str) -> Path:
-    """Where `golden --gen` writes items.jsonl and rejected.jsonl (for every corpus)."""
-    return REPO_ROOT / "golden" / corpus / "v0.1"
+    """Where `golden --gen` writes items.jsonl and rejected.jsonl, and where runs read the
+    corpus's current set: golden/<corpus>/<GOLDEN_VERSIONS, default v0.1>."""
+    return REPO_ROOT / "golden" / corpus / GOLDEN_VERSIONS.get(corpus, "v0.1")
 
 
 def golden_items_path(corpus: str) -> Path:
-    """The mini corpus uses its hand-checked fixture set; others the committed v0.1 set."""
+    """The mini corpus uses its hand-checked fixture set; others their current committed set
+    (`golden_dir`)."""
     return MINI_ROOT / "golden.jsonl" if corpus == "mini" else golden_dir(corpus) / "items.jsonl"
 
 

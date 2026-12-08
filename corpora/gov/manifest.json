@@ -1586,8 +1586,8 @@
       "uri": "https://www.federalregister.gov/api/v1/documents/2026-09838.json?fields%5B%5D=document_number&fields%5B%5D=type&fields%5B%5D=subtype&fields%5B%5D=title&fields%5B%5D=action&fields%5B%5D=abstract&fields%5B%5D=dates&fields%5B%5D=publication_date&fields%5B%5D=effective_on&fields%5B%5D=agencies&fields%5B%5D=cfr_references&fields%5B%5D=docket_ids&fields%5B%5D=html_url"
     },
     {
-      "bytes": 681276,
-      "doc_id": "968a8c95cbe86e9f76f5a71a8e2d2002a41a4cfdb1f509460a53a5b38a8b0318",
+      "bytes": 681689,
+      "doc_id": "eb5637ba752e3b4fc8b77b5f76b0363b8acd7ddd01f53af80abcab4b184c0075",
       "format": "html",
       "license": "public-domain",
       "path": "data/gov/irm/part20/irm_20-001-001r.html",
@@ -1595,8 +1595,8 @@
       "uri": "https://www.irs.gov/irm/part20/irm_20-001-001r"
     },
     {
-      "bytes": 626609,
-      "doc_id": "a6494c916809eb60c752767079309edb4f584c96270895ec7bb50ade73004a32",
+      "bytes": 627022,
+      "doc_id": "4b5139f9adfb37d126ad7cc87e14dbef6d69a47010bd5874fd78c17e136a211e",
       "format": "html",
       "license": "public-domain",
       "path": "data/gov/irm/part21/irm_21-004-001r.html",
@@ -1604,8 +1604,8 @@
       "uri": "https://www.irs.gov/irm/part21/irm_21-004-001r"
     },
     {
-      "bytes": 416815,
-      "doc_id": "c45a720083ff5a3096239156a7d9a0cd1b9add24ca9952f42be97a560d5c199d",
+      "bytes": 417228,
+      "doc_id": "93093c6a8556e2414df9040be7a8489f11ee06557759f55fef8cef9d3e62705b",
       "format": "html",
       "license": "public-domain",
       "path": "data/gov/irm/part21/irm_21-005-001r.html",
@@ -1613,8 +1613,8 @@
       "uri": "https://www.irs.gov/irm/part21/irm_21-005-001r"
     },
     {
-      "bytes": 1747616,
-      "doc_id": "6bcaf92be7180127df477ce821e0606ff787349c622614f8d91cca498c1a071e",
+      "bytes": 1748029,
+      "doc_id": "a69435d68fd1f11fcbeaa7c60293fe6e247958251bbdc232cf4d3ac1d83a49f4",
       "format": "html",
       "license": "public-domain",
       "path": "data/gov/irm/part5/irm_05-019-001r.html",
