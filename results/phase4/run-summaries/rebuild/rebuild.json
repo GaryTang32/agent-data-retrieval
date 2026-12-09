@@ -35,7 +35,7 @@
    "files": 180,
    "verified": 175,
    "hash_mismatches": 5,
-   "status": "mismatched",
+   "status": "re-pinned (four IRM pages); 180 of 180 verified",
    "mismatches": [
     {
      "path": "data/gov/fr/2020-02773.json",
@@ -69,7 +69,18 @@
     }
    ],
    "irm_note": "the same +413 bytes on all four pages with unchanged transmittal dates points to a site-wide template change, not a revision of the chapters; the pinned bytes could not be recovered (web.archive.org unreachable from this session)",
-   "manifests_edited": false
+   "manifests_edited": false,
+   "repin": {
+    "approved_by_user": true,
+    "files_repinned": 4,
+    "fr_2020_02773": "restored to the pinned bytes (\"117\" -> 117; SHA-256 equals the pin)",
+    "verified_after_repin": 180,
+    "manifest_snapshot": {
+     "old": "2ad8a136abbc",
+     "new": "4e08cf2557d6"
+    },
+    "golden": "gov v0.2 (v0.1 with the four doc_ids and the snapshot mapped; 297 verified)"
+   }
   },
   "tools": {
    "files": 3,
@@ -81,10 +92,59 @@
  },
  "ids": [
   {
-   "item": "phase0 index gov",
+   "item": "phase0 corpus snapshot gov",
+   "recorded": "2ad8a136abbc",
+   "rebuilt": "4e08cf2557d6",
+   "status": "changed by the re-pin"
+  },
+  {
+   "item": "phase0 index gov (5,056 chunks, as recorded)",
    "recorded": "fe978fc9c5ee",
-   "rebuilt": null,
-   "status": "blocked: gov corpus"
+   "rebuilt": "cb39982926e0",
+   "status": "changed by the re-pin"
+  },
+  {
+   "item": "phase1 store snapshot gov (180 documents)",
+   "recorded": "f002821f2cb3",
+   "rebuilt": "64dbc1370384",
+   "status": "changed by the re-pin"
+  },
+  {
+   "item": "phase1 index p1-struct gov (w 0.95; 6,783 chunks, as recorded)",
+   "recorded": "438a2ef25a5c",
+   "rebuilt": "191a9524d400",
+   "status": "changed by the re-pin"
+  },
+  {
+   "item": "phase1 index p1-struct-bc gov (w_bc 2, w 1.0; 6,783 chunks, as recorded)",
+   "recorded": "54c12a3c2917",
+   "rebuilt": "5f0ae51b8d9d",
+   "status": "changed by the re-pin"
+  },
+  {
+   "item": "store-p2 gov applicability",
+   "recorded": "4c81d25fe905",
+   "rebuilt": "f71c2331047b",
+   "status": "changed by the re-pin"
+  },
+  {
+   "item": "store-p2 gov dedup",
+   "recorded": "6fb05917038e",
+   "rebuilt": "a220848cacdd",
+   "status": "changed by the re-pin"
+  },
+  {
+   "item": "store-p2 gov ACL entries",
+   "recorded": "053acb4a6d76",
+   "rebuilt": "6c7f298fd4af",
+   "status": "changed by the re-pin: ACL entries are keyed by doc_id; adr acl sync ran once and was not denied"
+  },
+  {
+   "item": "tables 3A gov (tables/HEAD; 8 tables, 2,827 rows, 0 rejected; gate on golden/gov/v0.2: 38 of 38, 0 flips)",
+   "recorded": "2678b8da96338df9",
+   "rebuilt": "d8fdd761ecc940ea",
+   "status": "changed by the re-pin",
+   "note": "all 8 table files byte-identical to the 3A files in the committed manifest; only the manifest's snapshot and applicability ids differ"
   },
   {
    "item": "phase0 corpus snapshot research",
@@ -109,24 +169,6 @@
    "recorded": "62835d2b1430",
    "rebuilt": "62835d2b1430",
    "status": "matched"
-  },
-  {
-   "item": "phase1 store snapshot gov",
-   "recorded": "f002821f2cb3",
-   "rebuilt": null,
-   "status": "blocked: gov corpus"
-  },
-  {
-   "item": "phase1 index p1-struct-bc gov",
-   "recorded": "54c12a3c2917",
-   "rebuilt": null,
-   "status": "blocked: gov corpus"
-  },
-  {
-   "item": "phase1 index p1-struct gov",
-   "recorded": "438a2ef25a5c",
-   "rebuilt": null,
-   "status": "blocked: gov corpus"
   },
   {
    "item": "phase1 store snapshot research",
@@ -169,12 +211,6 @@
    "recorded": "b94277937172 / 2bab116ff64e / 1bb41a01a609",
    "rebuilt": null,
    "status": "not attempted: the reranker is switched off and would need its own model download"
-  },
-  {
-   "item": "store-p2 gov (snapshot, index, applicability 4c81d25fe905, dedup 6fb05917038e, ACL entries 053acb4a6d76)",
-   "recorded": "f002821f2cb3",
-   "rebuilt": null,
-   "status": "blocked: gov corpus"
   },
   {
    "item": "store-p2 research snapshot",
@@ -285,16 +321,10 @@
    "status": "not comparable: a snapshot id records the sequence and time of each sync; the entries hashes above are the comparable ids"
   },
   {
-   "item": "tables 3A gov",
-   "recorded": "2678b8da96338df9",
-   "rebuilt": null,
-   "status": "blocked: gov corpus (buildable with --max-calls 0 once the gov store exists)"
-  },
-  {
    "item": "tables 3B gov (tables/HEAD)",
    "recorded": "fec2a2b12e318fcb",
    "rebuilt": null,
-   "status": "needs model calls: drawbridge_sections and drawbridge_bridges come from the lost first-pass replies; also blocked by the gov corpus"
+   "status": "needs model calls: drawbridge_sections and drawbridge_bridges come from the lost first-pass replies (not attempted)"
   },
   {
    "item": "facts, second pass (gov)",
@@ -313,7 +343,7 @@
    "item": "units gov (units/HEAD)",
    "recorded": "3fae4bc9cd7b",
    "rebuilt": null,
-   "status": "blocked: gov corpus; also depends on the 3B tables (its table records point at tables/HEAD)"
+   "status": "needs model calls: its table records read the 3B tables (not attempted)"
   },
   {
    "item": "units research (units/HEAD)",
@@ -333,11 +363,11 @@
   }
  ],
  "counts": {
+  "changed by the re-pin": 9,
   "matched": 30,
-  "mismatched": 0,
-  "blocked_or_needs_calls": 9,
-  "not_attempted": 1,
-  "not_comparable": 1
+  "not attempted": 1,
+  "not comparable": 1,
+  "needs model calls": 3
  },
  "tests": {
   "pytest -q -W error": {
@@ -347,5 +377,120 @@
    "failed": 0
   },
   "ruff check .": "all checks passed"
+ },
+ "gov_reproduction": {
+  "model_calls": 0,
+  "golden": "gov v0.2",
+  "retrieval_runs": {
+   "baseline-linear dev": {
+    "committed_run": "gov-baseline-linear-dev-retrieval-20261113T184131",
+    "items": 55,
+    "n_chunks_equal": true,
+    "tuned_w_equal": true,
+    "tuning_equal": true,
+    "metric_leaves": 502,
+    "metric_leaves_differing": 0,
+    "result": "exact-equal"
+   },
+   "baseline-linear test": {
+    "committed_run": "gov-baseline-linear-test-retrieval-20261113T184207",
+    "items": 242,
+    "n_chunks_equal": true,
+    "tuned_w_equal": true,
+    "tuning_equal": true,
+    "metric_leaves": 728,
+    "metric_leaves_differing": 0,
+    "result": "exact-equal"
+   },
+   "baseline-rrf dev": {
+    "committed_run": "gov-baseline-rrf-dev-retrieval-20261113T184306",
+    "items": 55,
+    "n_chunks_equal": true,
+    "tuned_w_equal": true,
+    "tuning_equal": true,
+    "metric_leaves": 502,
+    "metric_leaves_differing": 0,
+    "result": "exact-equal"
+   },
+   "baseline-rrf test": {
+    "committed_run": "gov-baseline-rrf-test-retrieval-20261113T184349",
+    "items": 242,
+    "n_chunks_equal": true,
+    "tuned_w_equal": true,
+    "tuning_equal": true,
+    "metric_leaves": 728,
+    "metric_leaves_differing": 16,
+    "result": "differs",
+    "differences": "only tokens@10 (16 leaves: pooled, factoid, tail and tail-factoid means and CIs); pooled mean 3542.746 -> 3542.784, i.e. +8 tokens summed over 213 scored items; Recall@10, nDCG@10, MRR and coverage@10 equal everywhere"
+   },
+   "p1-struct-bc dev": {
+    "committed_run": "gov-p1-struct-bc-dev-retrieval-20261113T184637",
+    "items": 55,
+    "n_chunks_equal": true,
+    "tuned_w_equal": true,
+    "tuning_equal": true,
+    "metric_leaves": 502,
+    "metric_leaves_differing": 0,
+    "result": "exact-equal"
+   },
+   "p1-struct-bc test": {
+    "committed_run": "gov-p1-struct-bc-test-retrieval-20261113T184730",
+    "items": 242,
+    "n_chunks_equal": true,
+    "tuned_w_equal": true,
+    "tuning_equal": true,
+    "metric_leaves": 728,
+    "metric_leaves_differing": 0,
+    "result": "exact-equal"
+   },
+   "p1-struct dev": {
+    "committed_run": "gov-p1-struct-dev-retrieval-20261113T184437",
+    "items": 55,
+    "n_chunks_equal": true,
+    "tuned_w_equal": true,
+    "tuning_equal": true,
+    "metric_leaves": 502,
+    "metric_leaves_differing": 0,
+    "result": "exact-equal"
+   },
+   "p1-struct test": {
+    "committed_run": "gov-p1-struct-test-retrieval-20261113T184534",
+    "items": 242,
+    "n_chunks_equal": true,
+    "tuned_w_equal": true,
+    "tuning_equal": true,
+    "metric_leaves": 728,
+    "metric_leaves_differing": 0,
+    "result": "exact-equal"
+   }
+  },
+  "temporal_probes": {
+   "dedup on": {
+    "committed": "probes-temporal-gov-20261116T070327",
+    "summary_leaves": 41,
+    "differing": 0,
+    "probes": 1176
+   },
+   "dedup off": {
+    "committed": "probes-temporal-gov-20261116T070706",
+    "summary_leaves": 41,
+    "differing": 0,
+    "probes": 1176
+   },
+   "note": "run with --allow-other-index (the active index is the re-pinned 5f0ae51b8d9d, recorded in the run config)"
+  },
+  "tables_3A": {
+   "row_counts_equal": true,
+   "table_files_byte_identical": 8,
+   "gate_right": "38 of 38 (recorded 38 of 38)"
+  },
+  "outputs": "scratchpad only; nothing written under runs/ or results/ except this file"
+ },
+ "disk": {
+  "data": "1.4G",
+  ".cache": "2.2G",
+  "papers": "403M",
+  ".venv": "501M",
+  "free": "54G"
  }
 }
