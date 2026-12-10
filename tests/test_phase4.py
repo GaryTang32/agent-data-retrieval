@@ -131,7 +131,7 @@ def p4(tmp_path, monkeypatch):
     write_items(gu.RULES_DIR, rule_items(store), [])
     write_items(gu.GOV_PROCEDURES_DIR, procedure_items(store), [])
     monkeypatch.setattr(phase4, "CLOCK", lambda: NOW)
-    monkeypatch.setattr(phase4, "_v01", lambda corpus: (None, [], {}))
+    monkeypatch.setattr(phase4, "_v01", lambda corpus, **kw: (None, [], {}))
     monkeypatch.setattr(systems, "build", fake_build(store.path))
     return store, {"p2_store_dir": str(root), "p2_caller": "user:auditor"}
 
@@ -389,6 +389,64 @@ def test_retrieval_runs_make_no_model_call(p4, monkeypatch, capsys):
     assert cfg_run["system_config"]["unit_index"] == ui.tuning_id(ui.load_tuning("gov"))
     assert set(data["summary"]["pooled"]) >= set(phase4.RULE_METRICS)
     assert set(data["summary"]["by_part"]) == {"33 CFR 117", "33 CFR 165"}
+
+
+# -- the reference without v0.1 golden items (ruling P56) -------------------------------------
+
+def test_v01_gives_no_items_for_a_missing_golden_file_only_when_asked(tmp_path, monkeypatch):
+    loaded = object()
+    monkeypatch.setattr(runner, "load_checked_corpus", lambda corpus: loaded)
+    monkeypatch.setattr(runner, "golden_items_path", lambda corpus: tmp_path / "items.jsonl")
+    assert phase4._v01("bench", missing_ok=True) == (loaded, None, None)
+    with pytest.raises(runner.RunError, match="golden set not found"):
+        phase4._v01("bench")
+
+
+def test_v01_still_refuses_a_golden_set_that_fails_to_load(tmp_path, monkeypatch):
+    """Only a missing file falls back: a set made from another snapshot is refused."""
+    path = tmp_path / "items.jsonl"
+    lines = runner.golden_items_path("mini").read_text(encoding="utf-8").splitlines()
+    rows = [json.loads(line) for line in lines if line.strip()]
+    for r in rows:
+        r["snapshot"] = "0" * 64
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    monkeypatch.setattr(runner, "golden_items_path", lambda corpus: path)
+    with pytest.raises(runner.RunError, match="snapshot"):
+        phase4._v01("mini", missing_ok=True)
+
+
+def test_reference_without_golden_items_records_the_recorded_tuning(p4, monkeypatch):
+    """build_system lets the reference build without v0.1 items (`systems.build` then takes
+    the recorded Phase 1 tuning); the run config says where the weights came from."""
+    store, cfg = p4
+    asked, inner = [], fake_build(store.path)
+    recorded = {"source": "recorded", "ruling": "P56", "recorded_in": "config/phase1_tuning.json",
+                "recorded_run": "gov-p1-struct-bc-dev-retrieval-20261113T000000",
+                "best_w_bc": 2, "best_w": 1.0}
+
+    def v01(corpus, **kw):
+        asked.append(kw)
+        return None, None, None
+
+    def build(name, corpus, loaded, items, groups, config, **kw):
+        assert items is None and groups is None
+        built = inner(name, corpus, loaded, items, groups, config, **kw)
+        if name == "p2-default":
+            built.phase1.run_config = lambda: {"system": "p1-struct-bc", "tuning": recorded}
+        return built
+
+    monkeypatch.setattr(phase4, "_v01", v01)
+    monkeypatch.setattr(systems, "build", build)
+    out = Path(cfg["p2_store_dir"]).parent / "runs"
+    run = run_data(out, run_p4("gov-procedures", "p2-default", "test", cfg, out))
+    assert asked == [{"missing_ok": True}]
+    sc = run["config"]["system_config"]
+    assert sc["reference_tuning"] == {"source": "recorded", "ruling": "P56",
+                                      "recorded_in": "config/phase1_tuning.json",
+                                      "recorded_run": recorded["recorded_run"]}
+    assert sc["settings"]["tuning"] == recorded
+    p1 = run_data(out, run_p4("gov-procedures", "p1-struct-bc", "test", cfg, out))
+    assert "reference_tuning" not in p1["config"]["system_config"]       # tuned: as before
 
 
 def test_run_p4_rows_score_every_item(p4):

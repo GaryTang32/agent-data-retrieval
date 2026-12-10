@@ -592,6 +592,118 @@ def test_a_phase2_system_refuses_a_recorded_phase1_run_it_does_not_reproduce(
         build("p2-identity", mini, p2config)
 
 
+# -- recorded Phase 1 tuning when the golden items are gone (Phase 4 ruling P56) -------------
+
+
+def _record_tuning(path: Path, corpus: str, s, w_bc: int, w: float) -> dict:
+    """Write a tuning file at `path` recording `w_bc` and `w` for `corpus` from a run named
+    after it, with the fingerprint `s`'s index has at that `w_bc`."""
+    idx = s.index.with_settings(w_bc=w_bc)
+    entry = {"w_bc": w_bc, "w": w, "run": f"{corpus}-p1-struct-bc-dev-retrieval-20261113T000000",
+             "store_snapshot": idx.snapshot, "fingerprint": idx.fingerprint,
+             "tuning": {"split": "dev", "n_items": 7, "metric": "ndcg@10", "metrics_version": 2,
+                        "best_w_bc": w_bc, "best_w": w, "best_ndcg@10": 0.5}}
+    path.write_text(json.dumps({"ruling": "P56", "systems": {"p1-struct-bc": {corpus: entry}}}))
+    return entry
+
+
+def _other(tuned, grid):
+    return next(x for x in grid if x != tuned)
+
+
+def test_without_golden_items_the_reference_takes_the_recorded_tuning(
+        mini, config, fakes, tmp_path, monkeypatch):
+    loaded = mini[0]
+    tuned = build("p1-struct-bc", mini, config)
+    w_bc, w = _other(tuned.index.settings.w_bc, systems.W_BC_GRID), _other(tuned.w, _GRID)
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "phase1_tuning.json")
+    entry = _record_tuning(systems.PHASE1_TUNING, "mini", tuned, w_bc, w)
+    monkeypatch.setattr(systems, "tune_store", lambda *a: pytest.fail("tuned"))
+    s = systems.build("p1-struct-bc", "mini", loaded, None, None, config)
+    assert (s.index.settings.w_bc, s.w) == (w_bc, w)
+    assert s.fingerprint == entry["fingerprint"]
+    t = s.run_config()["tuning"]
+    assert t["source"] == "recorded" and t["recorded_run"] == entry["run"]
+    assert t["ruling"] == "P56"
+    assert t["recorded_in"] == runner._display_path(systems.PHASE1_TUNING)
+    assert (t["best_w_bc"], t["best_w"]) == (w_bc, w)
+    assert (s.run_config()["w_bc"], s.run_config()["linear_w"]) == (w_bc, w)
+
+
+def test_with_golden_items_the_reference_tunes_and_ignores_the_recorded_tuning(
+        mini, config, fakes, tmp_path, monkeypatch):
+    tuned = build("p1-struct-bc", mini, config)
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "phase1_tuning.json")
+    _record_tuning(systems.PHASE1_TUNING, "mini", tuned,
+                   _other(tuned.index.settings.w_bc, systems.W_BC_GRID), _other(tuned.w, _GRID))
+    again = build("p1-struct-bc", mini, config)
+    assert (again.index.settings.w_bc, again.w) == (tuned.index.settings.w_bc, tuned.w)
+    assert again.run_config() == tuned.run_config() and "source" not in again.tuning
+
+
+def test_without_golden_items_or_a_recorded_entry_the_reference_is_refused(
+        mini, config, fakes, tmp_path, monkeypatch):
+    loaded = mini[0]
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "phase1_tuning.json")
+    (tmp_path / "phase1_tuning.json").write_text(json.dumps(
+        {"systems": {"p1-struct-bc": {"bench": {"w_bc": 1, "w": 0.7}}}}))
+    with pytest.raises(runner.RunError, match="(?s)records no p1-struct-bc tuning of mini.*P56"):
+        systems.build("p1-struct-bc", "mini", loaded, None, None, config)
+    with pytest.raises(runner.RunError, match="records no p1-struct-bc-rr tuning of mini"):
+        systems.build("p1-struct-bc-rr", "mini", loaded, None, None, config)
+    with pytest.raises(runner.RunError, match="lexical-only"):
+        systems.build("p1-struct-bc", "mini", loaded, None, None, config, lexical_only=True)
+    (tmp_path / "phase1_tuning.json").unlink()
+    with pytest.raises(runner.RunError, match="records no p1-struct-bc tuning of mini"):
+        systems.build("p1-struct-bc", "mini", loaded, None, None, config)
+
+
+def test_recorded_tuning_of_another_index_is_refused(mini, config, fakes, tmp_path,
+                                                     monkeypatch):
+    tuned = build("p1-struct-bc", mini, config)
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "phase1_tuning.json")
+    entry = _record_tuning(systems.PHASE1_TUNING, "mini", tuned, 1, 0.5)
+    entry["fingerprint"] = "0" * 64
+    systems.PHASE1_TUNING.write_text(json.dumps({"systems": {"p1-struct-bc": {"mini": entry}}}))
+    with pytest.raises(runner.RunError, match=f"(?s){entry['run']}.*fingerprint"):
+        systems.build("p1-struct-bc", "mini", mini[0], None, None, config)
+
+
+def test_a_phase2_system_without_golden_items_reuses_the_recorded_tuning(
+        mini, p2config, p2fakes, tmp_path, monkeypatch):
+    tuned = build("p1-struct-bc", mini, p2config)
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "phase1_tuning.json")
+    entry = _record_tuning(systems.PHASE1_TUNING, "mini", tuned, 2, 0.6)
+    p2 = systems.build("p2-default", "mini", mini[0], None, None, p2config)
+    cfg = p2.run_config()
+    assert (cfg["w_bc"], cfg["linear_w"]) == (2, 0.6) and p2.fingerprint == entry["fingerprint"]
+    assert cfg["tuning"]["source"] == "recorded"
+    assert cfg["tuning"]["recorded_run"] == entry["run"]
+
+
+def test_the_committed_phase1_tuning_is_the_recorded_runs():
+    """config/phase1_tuning.json copies each corpus's p1-struct-bc dev run (P56): the weights,
+    store snapshot, fingerprint and tuning record of the run it names, which every committed
+    p1-struct-bc retrieval summary of the corpus shares."""
+    recorded = json.loads(systems.PHASE1_TUNING.read_text(encoding="utf-8"))
+    entries = recorded["systems"]["p1-struct-bc"]
+    assert set(entries) == set(systems.RECORDED_CORPORA)
+    want = {"bench": (1, 0.7), "research": (3, 0.9), "gov": (2, 1.0)}
+    for corpus, e in entries.items():
+        assert (e["w_bc"], e["w"]) == want[corpus]
+        run = systems.PHASE1_SUMMARIES / e["run"] / "retrieval.json"
+        cfg = json.loads(run.read_text(encoding="utf-8"))["config"]
+        assert cfg["system"] == "p1-struct-bc" and cfg["split"] == "dev"
+        assert (cfg["settings"]["w_bc"], cfg["w"]) == (e["w_bc"], e["w"])
+        assert cfg["settings"]["tuning"] == e["tuning"]
+        assert cfg["settings"]["store_snapshot"] == e["store_snapshot"]
+        assert cfg["fingerprint"] == e["fingerprint"]
+        for path in systems.phase1_summaries(corpus):
+            other = json.loads(path.read_text(encoding="utf-8"))["config"]
+            assert (other["settings"]["w_bc"], other["w"], other["fingerprint"]) == (
+                e["w_bc"], e["w"], e["fingerprint"])
+
+
 def test_the_measured_caller_is_the_auditor_and_tests_default_to_none():
     """config/eval.json names the measured caller (Task 8); the tests' config has none, so
     the 2A tests keep searching without the ACL layer unless they opt in."""

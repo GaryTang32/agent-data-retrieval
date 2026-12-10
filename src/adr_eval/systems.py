@@ -17,7 +17,12 @@ records as `as_of`),
 Tuning (dev split, nDCG@10 of metrics version 2 over evidence groups): `baseline-linear` and
 `p1-struct` tune the fusion weight; `p1-struct-bc` tunes `w_bc` in {0, 1, 2, 3} with the
 fusion weight; `p1-struct-bc-rr` is tuned exactly as `p1-struct-bc` (without the reranker) and
-then reranks. Ties keep the smallest `w_bc`, then the smallest weight.
+then reranks. Ties keep the smallest `w_bc`, then the smallest weight. Built with `items`
+None (the corpus's golden items file is missing: Phase 4 ruling P56), a Phase 1 system tunes
+nothing: it takes the `w_bc` and `w` recorded for it in `PHASE1_TUNING`
+(config/phase1_tuning.json, copied from the corpus's committed Phase 1 dev run), its tuning
+record says so (`source: "recorded"`, `recorded_run`), and its store snapshot and fingerprint
+must equal the recorded run's. No entry is a `RunError`.
 
 With `lexical_only=True` a system keeps only its BM25 channel (no embedding, no reranker; a
 Phase 1 system still tunes `w_bc` on BM25 alone): a cheap diagnostic, recorded as such in the
@@ -365,13 +370,64 @@ def _store_system(name: str):
             else:
                 index, source = StoreIndex.build(store, base_settings, cache), "built"
                 index.save(d)
-        w_bc, w, tuning = tune_store(index, items, groups, name,
-                                     W_BC_GRID if spec.tune_w_bc else (0,))
+        if items is None:  # no golden items: the recorded Phase 1 tuning (Phase 4 P56)
+            entry = recorded_tuning(corpus, name, lexical_only)
+            w_bc, w = entry["w_bc"], entry["w"]
+            tuning = {**entry["tuning"], "source": "recorded", "ruling": "P56",
+                      "recorded_in": runner._display_path(PHASE1_TUNING),
+                      "recorded_run": entry["run"]}
+        else:
+            entry = None
+            w_bc, w, tuning = tune_store(index, items, groups, name,
+                                         W_BC_GRID if spec.tune_w_bc else (0,))
         reranker = _loaded_reranker(config, name) if spec.rerank and not lexical_only else None
         index = index.with_settings(w_bc=w_bc, rerank=reranker is not None, reranker=reranker)
+        if entry is not None:
+            _check_recorded_index(entry, index, name, corpus)
         return StoreSystem(name, index, w, source, store.path, tuning)
 
     return build
+
+
+PHASE1_TUNING = runner.REPO_ROOT / "config" / "phase1_tuning.json"
+
+
+def recorded_tuning(corpus: str, name: str, lexical_only: bool = False) -> dict:
+    """The entry of `PHASE1_TUNING` for system `name` on `corpus` (Phase 4 ruling P56): the
+    `w_bc` and `w` its Phase 1 tuning gave, the run they were copied from (`run`), that run's
+    store snapshot, fingerprint and tuning record. Used only when the corpus's golden items
+    file is missing; no entry (or no file) is a `RunError`, and so is a lexical-only build
+    (the recorded runs are full ones)."""
+    golden = runner._display_path(runner.golden_items_path(corpus))
+    if lexical_only:
+        raise runner.RunError(
+            f"{golden}: golden set not found, and a lexical-only {name} has no recorded tuning "
+            f"(the recorded Phase 1 runs are full ones; ruling P56)\nfix: restore the golden "
+            f"set, or build the full system")
+    try:
+        recorded = json.loads(PHASE1_TUNING.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        recorded = {}
+    entry = recorded.get("systems", {}).get(name, {}).get(corpus)
+    if entry is None:
+        raise runner.RunError(
+            f"{golden}: golden set not found, and {runner._display_path(PHASE1_TUNING)} "
+            f"records no {name} tuning of {corpus} to use instead (ruling P56)\nfix: restore "
+            f"the golden set (`adr-eval golden {corpus} --gen`)")
+    return entry
+
+
+def _check_recorded_index(entry: dict, index, name: str, corpus: str) -> None:
+    """The recorded weights reproduce the measured reference only on the index it was
+    measured on: a store snapshot or fingerprint other than the recorded run's is refused."""
+    got = {"store_snapshot": index.snapshot, "fingerprint": index.fingerprint}
+    differ = [f"{k} {str(entry.get(k))[:12]} recorded, {got[k][:12]} built" for k in got
+              if entry.get(k) != got[k]]
+    if differ:
+        raise runner.RunError(
+            f"{entry['run']}: the recorded {name} tuning of {corpus} is of another index: "
+            f"{'; '.join(differ)}\nfix: restore the Phase 1 store and index the run was made "
+            f"with, or the golden set")
 
 
 # -- Phase 2 configurations (Phase 2 spec §10.1) ------------------------------------------
@@ -772,7 +828,8 @@ ALL_NAMES = (*NAMES, *P2_NAMES, *P3_NAMES)
 
 def build(name: str, corpus: str, loaded: LoadedCorpus, items: list[GoldenItem],
           groups: Groups, config: dict, *, rebuild: bool = False, lexical_only: bool = False):
-    """Build the system `name` for `corpus`; `items` are all golden items (dev ones tune)."""
+    """Build the system `name` for `corpus`; `items` are all golden items (dev ones tune;
+    None: a Phase 1 system takes its recorded tuning, P56)."""
     builder = REGISTRY.get(name) or P2_REGISTRY.get(name) or P3_REGISTRY.get(name)
     if builder is None:
         raise runner.RunError(f"unknown system {name!r}; expected one of "

@@ -18,7 +18,10 @@ and the hit functions of the units merge gate's gold sets. No model is called he
 (P36): the harness passes it itself, so `runner._takes_as_of` is unchanged and Phase 2 runs
 stay identical. All search the p2 store of the corpus (`systems.p2_store_dir`) as
 `config["p2_caller"]` (`user:auditor`; none: without the ACL layer).
-- `p2-default`: `systems.build("p2-default", …)` over the corpus's v0.1 items (N25), searched
+- `p2-default`: `systems.build("p2-default", …)` over the corpus's v0.1 items (N25; when the
+  corpus's golden items file is missing, as bench's and research's are, the Phase 1 reference
+  takes the `w_bc` and `w` its Phase 1 tuning recorded, `config/phase1_tuning.json`, instead of
+  tuning, and the system config's `reference_tuning` names the run: ruling P56), searched
   directly at depth `DEPTH` = `CHANNEL_K` (C12): `searcher.search(q, top=DEPTH,
   filters=filters_for(as_of), dedup=spec.dedup)`.
 - `p2-default-scoped`: `p2-default`'s ranking at depth `DEPTH`, restricted to chunks of eCFR
@@ -307,12 +310,17 @@ def load_items(golden: str, store_path: Path | None = None, report: dict | None 
 
 # -- systems -----------------------------------------------------------------------------------
 
-def _v01(corpus: str) -> tuple:
+def _v01(corpus: str, *, missing_ok: bool = False) -> tuple:
     """(the loaded corpus, its v0.1 golden items, their evidence groups): what
-    `systems.build` tunes the Phase 1 reference on (N25)."""
+    `systems.build` tunes the Phase 1 reference on (N25). With `missing_ok`, a corpus whose
+    golden items file is missing gives (loaded, None, None): `systems.build` then takes the
+    recorded Phase 1 tuning (ruling P56). A file that exists but fails to load is refused
+    either way."""
     from adr_eval.scoring import evidence_groups
 
     loaded = runner.load_checked_corpus(corpus)
+    if missing_ok and not runner.golden_items_path(corpus).is_file():
+        return loaded, None, None
     items = runner.load_golden(corpus, loaded)
     return loaded, items, evidence_groups.build_all(items, loaded.docs)
 
@@ -353,9 +361,15 @@ class ChunkSystem:
         return out
 
     def config(self) -> dict:
-        return {"fingerprint": self.base.fingerprint, "w": self.base.w,
-                "as_of_applied": self.as_of_applied, "scoped": self.scope is not None,
-                "settings": self.base.run_config()}
+        settings = self.base.run_config()
+        out = {"fingerprint": self.base.fingerprint, "w": self.base.w,
+               "as_of_applied": self.as_of_applied, "scoped": self.scope is not None,
+               "settings": settings}
+        tuning = settings.get("tuning") or {}
+        if tuning.get("source") == "recorded":   # P56: weights not tuned here; say so
+            out["reference_tuning"] = {k: tuning[k] for k in ("source", "ruling",
+                                                               "recorded_in", "recorded_run")}
+        return out
 
 
 @dataclass
@@ -459,7 +473,7 @@ def build_system(name: str, corpus: str, config: dict, kind: Literal["rule", "pr
             raise RunError(f"{path}: no store\nfix: run a Phase 2 configuration of {corpus} "
                            f"(it copies the Phase 1 store), then build and promote its units")
         return UnitSystem(name, _unit_tools(path, config.get("p2_caller")), Store.open(path))
-    loaded, items, groups = _v01(corpus)
+    loaded, items, groups = _v01(corpus, missing_ok=True)   # P56: recorded tuning if no items
     base_name = "p1-struct-bc" if name == "p1-struct-bc" else "p2-default"
     base = systems.build(base_name, corpus, loaded, items, groups, config)
     if name == "p1-struct-bc":

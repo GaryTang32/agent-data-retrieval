@@ -1,0 +1,90 @@
+{
+  "what": "The w_bc and w that Phase 1 tuned for p1-struct-bc on each corpus's v0.1 dev items, copied from the committed dev retrieval run named in each entry (results/phase1/run-summaries/<run>/retrieval.json: settings.w_bc, w, settings.store_snapshot, fingerprint and settings.tuning). Every committed p1-struct-bc retrieval summary of the corpus shows the same w_bc, w and fingerprint.",
+  "use": "Phase 4 ruling P56: when a corpus's golden items file is missing (the bench and research v0.1 items were local-only and were lost with the machine), the Phase 1 reference takes these weights instead of tuning, and its tuning record says so (source 'recorded', recorded_run). Tuning is deterministic given the items, so the recorded weights reproduce the reference that was measured; the build is refused unless its store snapshot and index fingerprint equal the recorded ones. When the items exist the reference tunes as before and this file is not read.",
+  "ruling": "P56",
+  "systems": {
+    "p1-struct-bc": {
+      "bench": {
+        "w_bc": 1,
+        "w": 0.7,
+        "run": "bench-p1-struct-bc-dev-retrieval-20261113T184819",
+        "store_snapshot": "7d8d1f8adda6a99fe515a7e40e3ae6c168bc0f743dbf6ff567efb45881ad2d3a",
+        "fingerprint": "8c7bb39d032b886872bf0d64c462a906c4ea0435712feae880018d0bfc121830",
+        "tuning": {
+          "best_ndcg@10": 0.8878342532111804,
+          "best_w": 0.7,
+          "best_w_bc": 1,
+          "grid_w": {
+            "from": 0.0,
+            "step": 0.05,
+            "to": 1.0
+          },
+          "grid_w_bc": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "metric": "ndcg@10",
+          "metrics_version": 2,
+          "n_items": 141,
+          "split": "dev"
+        }
+      },
+      "research": {
+        "w_bc": 3,
+        "w": 0.9,
+        "run": "research-p1-struct-bc-dev-retrieval-20261113T190354",
+        "store_snapshot": "97c415b1aa7164780daa516a3b170457d3386b870fbc85d34f0f333d31b4d6a6",
+        "fingerprint": "d3902b136e26732774bdfe4ffdcf6919f01308d5ede930baa79d9eaefac7f0a3",
+        "tuning": {
+          "best_ndcg@10": 0.7685821330167534,
+          "best_w": 0.9,
+          "best_w_bc": 3,
+          "grid_w": {
+            "from": 0.0,
+            "step": 0.05,
+            "to": 1.0
+          },
+          "grid_w_bc": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "metric": "ndcg@10",
+          "metrics_version": 2,
+          "n_items": 45,
+          "split": "dev"
+        }
+      },
+      "gov": {
+        "w_bc": 2,
+        "w": 1.0,
+        "run": "gov-p1-struct-bc-dev-retrieval-20261113T184637",
+        "store_snapshot": "f002821f2cb3db8b3fd0a374a7824df147316f0e539831551bc6c555507987f9",
+        "fingerprint": "54c12a3c29170005fd046a56a12b07a80a3fe63a86b80c762c0cffabbd9c0aec",
+        "tuning": {
+          "best_ndcg@10": 0.7190861712449828,
+          "best_w": 1.0,
+          "best_w_bc": 2,
+          "grid_w": {
+            "from": 0.0,
+            "step": 0.05,
+            "to": 1.0
+          },
+          "grid_w_bc": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "metric": "ndcg@10",
+          "metrics_version": 2,
+          "n_items": 43,
+          "split": "dev"
+        }
+      }
+    }
+  }
+}
