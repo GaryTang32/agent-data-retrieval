@@ -1,0 +1,102 @@
+{
+  "config": {
+    "budget": 2000,
+    "caller": "user:auditor",
+    "corpus": "gov",
+    "depth": 100,
+    "finished": "2026-12-10T06:47:52.138190+00:00",
+    "format": "p4-retrieval@1",
+    "golden": "gov-rules",
+    "golden_file": "golden/gov-rules/v0.1/items.jsonl",
+    "golden_sha256": "0492e1c107c752a2947b5f51dfed32dbaaa2554b3614b41623b45a82408609b0",
+    "hit_k": 5,
+    "kind": "rule",
+    "n_items": 81,
+    "run_id": "gov-rules-p4-unit-search-test-p4-20261210T064732",
+    "split": "test",
+    "started": "2026-12-10T06:47:32.628623+00:00",
+    "store": ".cache/store-p2/gov",
+    "store_snapshot": "64dbc1370384959ef7b5020a78da4c8150a9e3e99b35aaddc1eeae29fd7353d0",
+    "system": "p4-unit-search",
+    "system_config": {
+      "as_of_applied": true,
+      "caller": "user:auditor",
+      "unit_index": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "units": "6dee13be195923e1d038cbd860fad58716a76d967e79120d519eaf6e0449123a"
+    },
+    "unit_depth": 100,
+    "wall_clock_s": 19.5
+  },
+  "summary": {
+    "by_part": {
+      "33 CFR 117": {
+        "closure_recall": null,
+        "mrr": 0.860811011904762,
+        "n": 32,
+        "n_defined": {
+          "closure_recall": 0,
+          "mrr": 32,
+          "recall": 32,
+          "recall@10": 32,
+          "tokens": 32,
+          "tokens@10": 32
+        },
+        "recall": 0.90625,
+        "recall@10": 0.90625,
+        "tokens": 2000.0,
+        "tokens@10": 771.28125
+      },
+      "33 CFR 165": {
+        "closure_recall": 0.08333333333333333,
+        "mrr": 0.7176363636363636,
+        "n": 25,
+        "n_defined": {
+          "closure_recall": 6,
+          "mrr": 25,
+          "recall": 25,
+          "recall@10": 25,
+          "tokens": 25,
+          "tokens@10": 25
+        },
+        "recall": 0.96,
+        "recall@10": 0.92,
+        "tokens": 2000.0,
+        "tokens@10": 778.68
+      },
+      "47 CFR 73": {
+        "closure_recall": 0.5,
+        "mrr": 0.5868957069258274,
+        "n": 24,
+        "n_defined": {
+          "closure_recall": 9,
+          "mrr": 24,
+          "recall": 24,
+          "recall@10": 24,
+          "tokens": 24,
+          "tokens@10": 24
+        },
+        "recall": 0.9583333333333334,
+        "recall@10": 0.8333333333333334,
+        "tokens": 2000.0,
+        "tokens@10": 1341.7083333333333
+      }
+    },
+    "pooled": {
+      "closure_recall": 0.3333333333333333,
+      "mrr": 0.7354612152849547,
+      "n": 81,
+      "n_defined": {
+        "closure_recall": 15,
+        "mrr": 81,
+        "recall": 81,
+        "recall@10": 81,
+        "tokens": 81,
+        "tokens@10": 81
+      },
+      "recall": 0.9382716049382716,
+      "recall@10": 0.8888888888888888,
+      "tokens": 2000.0,
+      "tokens@10": 942.5802469135803
+    }
+  }
+}

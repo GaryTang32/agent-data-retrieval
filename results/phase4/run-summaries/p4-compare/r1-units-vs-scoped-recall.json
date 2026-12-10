@@ -1,0 +1,35 @@
+{
+  "difference": "run_b - run_a",
+  "each": [
+    {
+      "ci": [
+        -0.06172839506172839,
+        0.08641975308641975
+      ],
+      "diff": 0.012345679012345678,
+      "golden": "gov-rules",
+      "mean_a": 0.9259259259259259,
+      "mean_b": 0.9382716049382716,
+      "n": 81,
+      "split": "test"
+    }
+  ],
+  "each_point_non_negative": true,
+  "margin": 0.02,
+  "metric": "recall",
+  "pooled": {
+    "ci": [
+      -0.06172839506172839,
+      0.08641975308641975
+    ],
+    "diff": 0.012345679012345678,
+    "lower_above_margin": false,
+    "mean_a": 0.9259259259259259,
+    "mean_b": 0.9382716049382716,
+    "n": 81
+  },
+  "resamples": 10000,
+  "seed": 20261108,
+  "system_a": "p2-default-scoped",
+  "system_b": "p4-units"
+}

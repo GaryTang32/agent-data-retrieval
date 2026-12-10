@@ -1,0 +1,134 @@
+{
+  "config": {
+    "absent": 50,
+    "acl_entries_sha256": "e1ca0a6ae0f15080b25bb7c6357c41805c7ad7f733cb33aa4efbc96a9bc255f2",
+    "corpus": "bench",
+    "directory_sha256": "d83f6043cffc57653fa0ac12e9a412bcded3f35661089246731550145675c65e",
+    "kind": "units-define",
+    "policy_sha256": "0e3024f237fc4ed6d6ae1f536882bf7893f557357372cb269a2a562b3ffc9ba5",
+    "seed": 20261121,
+    "snapshot": "7d8d1f8adda6a99fe515a7e40e3ae6c168bc0f743dbf6ff567efb45881ad2d3a",
+    "store": ".cache/store-p2/bench",
+    "tools": [
+      "define",
+      "rule_lookup",
+      "procedure_lookup",
+      "unit_search",
+      "check_rules"
+    ],
+    "units": "a567debd4af7ba90bf6cea23de24925b446be4e6fe58b31a11661d4871671985"
+  },
+  "logs": {
+    "by_store": {
+      "store": {
+        "allowed": 1071,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 1071,
+        "decisions": {
+          "allowed": 1071
+        },
+        "lines": 1071,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 1071
+        },
+        "unit_calls": 1071,
+        "unit_lines": 1071,
+        "units_missing": 0
+      }
+    },
+    "total": {
+      "allowed": 1071,
+      "allowed_unresolved": 0,
+      "calls_mismatch": 0,
+      "complete": true,
+      "complete_lines": 1071,
+      "decisions": {
+        "allowed": 1071
+      },
+      "lines": 1071,
+      "logs_missing": 0,
+      "missing": {
+        "acl_decision": 0,
+        "acl_snapshot": 0,
+        "caller": 0,
+        "principals": 0
+      },
+      "text_lines": 0,
+      "tools": {
+        "define": 1071
+      },
+      "unit_calls": 1071,
+      "unit_lines": 1071,
+      "units_missing": 0
+    }
+  },
+  "summary": {
+    "by_kind": {
+      "absent": {
+        "correct": 50,
+        "hidden_senses": 0,
+        "n": 50,
+        "with_senses": 0
+      },
+      "alt": {
+        "correct": 100,
+        "hidden_senses": 0,
+        "n": 100,
+        "with_senses": 60
+      },
+      "context": {
+        "correct": 81,
+        "hidden_senses": 0,
+        "n": 81,
+        "with_senses": 81
+      },
+      "hidden": {
+        "correct": 596,
+        "hidden_senses": 0,
+        "n": 596,
+        "with_senses": 322
+      },
+      "label": {
+        "correct": 119,
+        "hidden_senses": 0,
+        "n": 119,
+        "with_senses": 63
+      },
+      "no_context": {
+        "correct": 22,
+        "hidden_senses": 0,
+        "n": 22,
+        "with_senses": 22
+      },
+      "unit_context": {
+        "correct": 103,
+        "hidden_senses": 0,
+        "n": 103,
+        "with_senses": 103
+      }
+    },
+    "total": {
+      "callers": 20,
+      "correct": 1071,
+      "hidden_senses": 0,
+      "n": 1071,
+      "owner_hidden": 433
+    },
+    "unit_context_types": {
+      "concept": 81,
+      "faq": 3,
+      "procedure": 15,
+      "table_record": 4
+    }
+  }
+}

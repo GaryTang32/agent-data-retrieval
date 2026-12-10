@@ -1,0 +1,47 @@
+{
+  "difference": "run_b - run_a",
+  "each": [
+    {
+      "ci": [
+        0.024390243902439025,
+        0.1951219512195122
+      ],
+      "diff": 0.0975609756097561,
+      "golden": "gov-procedures",
+      "mean_a": 0.6097560975609756,
+      "mean_b": 0.7073170731707317,
+      "n": 41,
+      "split": "test"
+    },
+    {
+      "ci": [
+        0.02857142857142857,
+        0.2571428571428571
+      ],
+      "diff": 0.14285714285714285,
+      "golden": "bench-procedures",
+      "mean_a": 0.7714285714285715,
+      "mean_b": 0.9142857142857143,
+      "n": 35,
+      "split": "test"
+    }
+  ],
+  "each_point_non_negative": true,
+  "margin": 0.02,
+  "metric": "hit@5",
+  "pooled": {
+    "ci": [
+      0.05263157894736842,
+      0.19736842105263158
+    ],
+    "diff": 0.11842105263157894,
+    "lower_above_margin": true,
+    "mean_a": 0.6842105263157895,
+    "mean_b": 0.8026315789473685,
+    "n": 76
+  },
+  "resamples": 10000,
+  "seed": 20261108,
+  "system_a": "p2-default",
+  "system_b": "p2-default-scoped"
+}

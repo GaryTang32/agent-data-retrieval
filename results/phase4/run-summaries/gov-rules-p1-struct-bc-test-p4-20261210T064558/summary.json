@@ -1,0 +1,151 @@
+{
+  "config": {
+    "budget": 2000,
+    "caller": "user:auditor",
+    "corpus": "gov",
+    "depth": 100,
+    "finished": "2026-12-10T06:46:28.215034+00:00",
+    "format": "p4-retrieval@1",
+    "golden": "gov-rules",
+    "golden_file": "golden/gov-rules/v0.1/items.jsonl",
+    "golden_sha256": "0492e1c107c752a2947b5f51dfed32dbaaa2554b3614b41623b45a82408609b0",
+    "hit_k": 5,
+    "kind": "rule",
+    "n_items": 81,
+    "run_id": "gov-rules-p1-struct-bc-test-p4-20261210T064558",
+    "split": "test",
+    "started": "2026-12-10T06:45:58.646359+00:00",
+    "store": ".cache/store-p2/gov",
+    "store_snapshot": "64dbc1370384959ef7b5020a78da4c8150a9e3e99b35aaddc1eeae29fd7353d0",
+    "system": "p1-struct-bc",
+    "system_config": {
+      "as_of_applied": false,
+      "fingerprint": "5f0ae51b8d9dba5a21e2e7026eba84ed2149a079f053fa06b60416548e3f833c",
+      "scoped": false,
+      "settings": {
+        "channel_k": 100,
+        "chunker": {
+          "breadcrumb_part_chars": 80,
+          "breadcrumb_sep": " > ",
+          "kind": "structure",
+          "max_tokens": 400,
+          "min_tokens": 40,
+          "overlap": 0,
+          "separators": [
+            "\n\n",
+            "\n",
+            ". ",
+            " "
+          ],
+          "version": 1
+        },
+        "fusion": "linear",
+        "lexical_only": false,
+        "linear_w": 1.0,
+        "prefix": true,
+        "rerank": false,
+        "rerank_top": null,
+        "rrf_k": null,
+        "store": ".cache/store/gov",
+        "store_snapshot": "64dbc1370384959ef7b5020a78da4c8150a9e3e99b35aaddc1eeae29fd7353d0",
+        "top_n": 10,
+        "tuning": {
+          "best_ndcg@10": 0.7190861712449828,
+          "best_w": 1.0,
+          "best_w_bc": 2,
+          "grid_w": {
+            "from": 0.0,
+            "step": 0.05,
+            "to": 1.0
+          },
+          "grid_w_bc": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "metric": "ndcg@10",
+          "metrics_version": 2,
+          "n_items": 43,
+          "split": "dev"
+        },
+        "w_bc": 2
+      },
+      "w": 1.0
+    },
+    "unit_depth": 100,
+    "wall_clock_s": 29.6
+  },
+  "summary": {
+    "by_part": {
+      "33 CFR 117": {
+        "closure_recall": null,
+        "mrr": 0.5083638096587583,
+        "n": 32,
+        "n_defined": {
+          "closure_recall": 0,
+          "mrr": 32,
+          "recall": 32,
+          "recall@10": 32,
+          "tokens": 32,
+          "tokens@10": 32
+        },
+        "recall": 0.75,
+        "recall@10": 0.8125,
+        "tokens": 2000.0,
+        "tokens@10": 2934.4375
+      },
+      "33 CFR 165": {
+        "closure_recall": 0.4166666666666667,
+        "mrr": 0.35543145743145743,
+        "n": 25,
+        "n_defined": {
+          "closure_recall": 6,
+          "mrr": 25,
+          "recall": 25,
+          "recall@10": 25,
+          "tokens": 25,
+          "tokens@10": 25
+        },
+        "recall": 0.64,
+        "recall@10": 0.92,
+        "tokens": 2000.0,
+        "tokens@10": 3328.08
+      },
+      "47 CFR 73": {
+        "closure_recall": 0.1111111111111111,
+        "mrr": 0.45876085638409586,
+        "n": 24,
+        "n_defined": {
+          "closure_recall": 9,
+          "mrr": 24,
+          "recall": 24,
+          "recall@10": 24,
+          "tokens": 24,
+          "tokens@10": 24
+        },
+        "recall": 0.6666666666666666,
+        "recall@10": 0.7083333333333334,
+        "tokens": 2000.0,
+        "tokens@10": 3374.5
+      }
+    },
+    "pooled": {
+      "closure_recall": 0.23333333333333334,
+      "mrr": 0.4464652950380864,
+      "n": 81,
+      "n_defined": {
+        "closure_recall": 15,
+        "mrr": 81,
+        "recall": 81,
+        "recall@10": 81,
+        "tokens": 81,
+        "tokens@10": 81
+      },
+      "recall": 0.691358024691358,
+      "recall@10": 0.8148148148148148,
+      "tokens": 2000.0,
+      "tokens@10": 3186.320987654321
+    }
+  }
+}
