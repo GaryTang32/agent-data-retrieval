@@ -412,7 +412,11 @@ def recorded_tuning(corpus: str, name: str, lexical_only: bool = False) -> dict:
     except ValueError as e:
         raise runner.RunError(f"{runner._display_path(PHASE1_TUNING)}: not valid JSON ({e})"
                               f"\nfix: restore the file from git") from e
-    entry = recorded.get("systems", {}).get(name, {}).get(corpus)
+    try:
+        entry = recorded.get("systems", {}).get(name, {}).get(corpus)
+    except AttributeError as e:
+        raise runner.RunError(f"{runner._display_path(PHASE1_TUNING)}: malformed ({e})\nfix: "
+                              f"restore the file from git") from e
     if entry is None:
         raise runner.RunError(
             f"{golden}: golden set not found, and {runner._display_path(PHASE1_TUNING)} "
@@ -542,16 +546,24 @@ def repinned_ids(corpus: str) -> dict[str, str]:
     Phase 1 store snapshot and `p1-struct-bc` index fingerprint a re-pin of the corpus changed,
     each pair backed by committed retrieval runs that the rebuilt index reproduced. {} for a
     corpus with no entry (or no file)."""
+    shown = runner._display_path(REPINNED_IDS)
     try:
         data = json.loads(REPINNED_IDS.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
+    except ValueError as e:
+        raise runner.RunError(f"{shown}: not valid JSON ({e})\nfix: restore the file from "
+                              f"git") from e
     try:
-        return {e["recorded"]: e["rebuilt"]
-                for e in data.get("corpora", {}).get(corpus, {}).get("ids", [])}
-    except (KeyError, TypeError) as e:
-        raise runner.RunError(f"{runner._display_path(REPINNED_IDS)}: malformed entry of "
-                              f"{corpus} ({e!r})\nfix: restore the file from git") from e
+        ids = data.get("corpora", {}).get(corpus, {}).get("ids", [])
+        out = {e["recorded"]: e["rebuilt"] for e in ids}
+    except (AttributeError, KeyError, TypeError) as e:
+        raise runner.RunError(f"{shown}: malformed entry of {corpus} ({e!r})\nfix: restore "
+                              f"the file from git") from e
+    if not all(isinstance(x, str) for kv in out.items() for x in kv):
+        raise runner.RunError(f"{shown}: malformed entry of {corpus} (ids must be strings)"
+                              f"\nfix: restore the file from git")
+    return out
 
 
 def _recorded_ids(corpus: str, cfg: dict) -> tuple[dict, dict[str, str]]:
@@ -592,6 +604,20 @@ def phase1_repinned(corpus: str) -> dict[str, str]:
     return {a[:12]: b[:12] for a, b in sorted(used.items())}
 
 
+def index_repinned(corpus: str, fingerprint: str) -> dict[str, str]:
+    """`phase1_repinned(corpus)` when `fingerprint` is a rebuilt id of `repinned_ids` (a
+    probed index taken as the Phase 1 one through the map, P57), else {}."""
+    return phase1_repinned(corpus) if fingerprint in repinned_ids(corpus).values() else {}
+
+
+def _shown_recorded(value, orig: dict) -> str:
+    """A recorded value for a refusal message: a re-pinned id as the id the summary records
+    and the one it was re-pinned to (P57)."""
+    if value in orig:
+        return f"{orig[value]!r} recorded (re-pinned to {value!r}, P57)"
+    return f"{value!r} recorded"
+
+
 def _check_recorded(corpus: str, p1: StoreSystem, lexical_only: bool) -> list[str]:
     """The committed `p1-struct-bc` retrieval summaries of `corpus` that the rebuilt system
     reproduces (`w`, `w_bc`, store snapshot, fingerprint); any other is a `RunError`, and so
@@ -613,8 +639,9 @@ def _check_recorded(corpus: str, p1: StoreSystem, lexical_only: bool) -> list[st
             f"results/phase1/run-summaries from git")
     for path in paths:
         cfg = json.loads(path.read_text(encoding="utf-8"))["config"]
-        want, _ = _recorded_ids(corpus, cfg)
-        differ = [f"{k} {want[k]!r} recorded, {got[k]!r} rebuilt" for k in want
+        want, used = _recorded_ids(corpus, cfg)
+        orig = {v: k for k, v in used.items()}   # rebuilt id -> the id the summary records
+        differ = [f"{k} {_shown_recorded(want[k], orig)}, {got[k]!r} rebuilt" for k in want
                   if want[k] != got[k]]
         if differ:
             raise runner.RunError(

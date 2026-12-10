@@ -931,6 +931,7 @@ def _probes_temporal(a: argparse.Namespace) -> int:
                        "store": runner._display_path(tools.store_path),
                        "snapshot": tools.snapshot, "index": idx.fingerprint,
                        "index_system": system, "index_phase1": phase1,
+                       **_repinned_field(a.corpus, idx, phase1),
                        "allow_other_index": a.allow_other_index,
                        "applicability": result["applicability"], "dedup": result["dedup"],
                        "caller": a.as_user, "seed": probes.SEED, "sizes": sizes,
@@ -1015,14 +1016,22 @@ def _remove_views(a: argparse.Namespace, paths: dict, root: Path) -> list[str]:
     return removed
 
 
+def _repinned_field(corpus: str, idx, phase1: bool) -> dict:
+    """{"phase1_repinned": pairs} when the probed index is taken as the Phase 1 one through
+    the re-pin map (Phase 4 ruling P57), else {} (the config is as before)."""
+    pairs = systems.index_repinned(corpus, idx.fingerprint) if phase1 else {}
+    return {"phase1_repinned": pairs} if pairs else {}
+
+
 def _store_config(a, tools, idx, system, phase1) -> dict:
     from adr_store import acl as acl_mod
 
     sid, snap = acl_mod.read_head(tools.store_path)
     return {"corpus": a.corpus, "store": runner._display_path(tools.store_path),
             "snapshot": tools.snapshot, "index": idx.fingerprint, "index_system": system,
-            "index_phase1": phase1, "allow_other_index": a.allow_other_index,
-            "acl_snapshot": sid, "acl_sequence": snap.sequence,
+            "index_phase1": phase1, **_repinned_field(a.corpus, idx, phase1),
+            "allow_other_index": a.allow_other_index, "acl_snapshot": sid,
+            "acl_sequence": snap.sequence,
             "acl_entries_sha256": snap.entries_sha256,
             "directory_sha256": snap.directory_sha256, "policy_sha256": snap.policy_sha256}
 

@@ -1148,12 +1148,50 @@ def test_without_a_repin_the_run_config_has_no_repinned_field(mini, p2config, p2
     assert "phase1_repinned" not in build("p2-identity", mini, p2config).run_config()
 
 
-def test_a_malformed_repin_map_is_a_run_error(monkeypatch, tmp_path):
+@pytest.mark.parametrize("text,match", [
+    (json.dumps({"corpora": {"gov": {"ids": [{"recorded": "a"}]}}}), "malformed"),
+    ("{not json", "not valid JSON"),
+    ("[]", "malformed"),
+    (json.dumps({"corpora": {"gov": []}}), "malformed"),
+    (json.dumps({"corpora": {"gov": {"ids": [{"recorded": 1, "rebuilt": "b"}]}}}),
+     "malformed")])
+def test_a_malformed_repin_map_is_a_run_error(monkeypatch, tmp_path, text, match):
     path = tmp_path / "repinned_ids.json"
-    path.write_text(json.dumps({"corpora": {"gov": {"ids": [{"recorded": "a"}]}}}))
+    path.write_text(text)
     monkeypatch.setattr(systems, "REPINNED_IDS", path)
-    with pytest.raises(runner.RunError, match="malformed"):
+    with pytest.raises(runner.RunError, match=match):
         systems.repinned_ids("gov")
+
+
+def test_with_the_map_a_summary_of_rebuilt_ids_passes_and_old_ids_are_refused(
+        mini, p2config, p2fakes, monkeypatch, tmp_path):
+    """A summary that already names the rebuilt ids is compared unchanged and adds no
+    `phase1_repinned`; a store still carrying the recorded (old) ids is refused, the message
+    naming both the recorded id and the one it was re-pinned to."""
+    p1 = build("p1-struct-bc", mini, p2config)
+    path = tmp_path / "repinned_ids.json"
+    monkeypatch.setattr(systems, "REPINNED_IDS", path)
+    _write_map(path, "mini", [("a" * 64, p1.index.snapshot), ("b" * 64, p1.fingerprint)])
+    _write_summary(systems.PHASE1_SUMMARIES, "mini", p1.w, p1.index.settings.w_bc,
+                   p1.index.snapshot, p1.fingerprint)
+    assert "phase1_repinned" not in build("p2-identity", mini, p2config).run_config()
+    assert systems.index_repinned("mini", p1.fingerprint) == {}   # no summary needed the map
+    _write_map(path, "mini", [(p1.index.snapshot, "c" * 64), (p1.fingerprint, "d" * 64)])
+    with pytest.raises(runner.RunError, match=r"(?s)recorded \(re-pinned to 'ccc"):
+        build("p2-identity", mini, p2config)
+
+
+def test_probe_configs_record_the_repin_only_when_the_map_was_used(monkeypatch):
+    from types import SimpleNamespace
+
+    from adr_eval import cli
+
+    monkeypatch.setattr(systems, "repinned_ids", lambda c: {"o" * 64: "n" * 64})
+    monkeypatch.setattr(systems, "phase1_repinned", lambda c: {"o" * 12: "n" * 12})
+    assert cli._repinned_field("gov", SimpleNamespace(fingerprint="n" * 64), True) == {
+        "phase1_repinned": {"o" * 12: "n" * 12}}
+    assert cli._repinned_field("gov", SimpleNamespace(fingerprint="x" * 64), True) == {}
+    assert cli._repinned_field("gov", SimpleNamespace(fingerprint="n" * 64), False) == {}
 
 
 def test_the_committed_repin_map_is_the_recorded_and_rebuilt_gov_ids():
