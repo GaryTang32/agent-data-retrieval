@@ -9,17 +9,17 @@
         "aids": 1
       },
       "procedure": {
-        "title": 1,
-        "ref": 1,
-        "labels": 1,
+        "title": 2,
+        "ref": 3,
+        "labels": 2,
         "body": 1,
-        "aids": 1
+        "aids": 3
       },
       "rule_card": {
-        "title": 1,
-        "ref": 1,
+        "title": 3,
+        "ref": 3,
         "labels": 1,
-        "body": 1,
+        "body": 3,
         "aids": 1
       },
       "table_record": {
@@ -30,7 +30,7 @@
         "aids": 1
       }
     },
-    "w": 1.0
+    "w": 0.5
   },
   "research": {
     "weights": {
