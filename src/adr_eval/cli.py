@@ -2443,9 +2443,11 @@ def _parser() -> argparse.ArgumentParser:
                         "current tables hold)")
     p.add_argument("--generator", metavar="PROFILE", default=None,
                    help="tables-leak, tables-equivalence, tables-mcp, units-leak, "
-                        "units-equivalence, units-mcp on a store with extraction tables: the "
-                        "model profile whose cached replies build the reference stores' "
-                        "extraction tables, with zero calls (default: config generator)")
+                        "units-equivalence, units-mcp on a store with extraction tables or "
+                        "units filled by the procedure pass: the model profile whose cached "
+                        "replies build the reference stores' extraction tables and procedure "
+                        "units, with zero calls (default: config generator; give the profile "
+                        "the store was built with)")
     p.add_argument("--also", action="append", default=None, metavar="CORPUS=PATH",
                    help="tables-mcp, units-mcp: another store whose leak probes join the "
                         "universe")

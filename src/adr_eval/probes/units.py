@@ -12,11 +12,17 @@ gov config (each document's envelope must equal the store's), its Phase 3 tables
 store's units read some (built and promoted; the extraction tables from the cached first-pass
 replies of the generator profile with a budget of zero calls, so a reply not cached stops the
 build, BudgetExceeded, and extraction tables recorded as coming from anything else than the
-store's are refused), and its units built by code (`build_units`, no model pass, so no client
-and no call) and promoted as its first `units/HEAD`. The units build config of the reference
-(format, corpus, model passes, unit contracts, whether tables and an applicability overlay were
-read, the tables' extraction) must equal the store's, or the reference is refused
-(ValueError): a store whose units were filled by a model pass cannot be reproduced from code.
+store's are refused), and its units built with the store's procedure pass when its units
+manifest records one (`build_units`; P55) and promoted as its first `units/HEAD`. The pass
+replays the generator profile's cached replies behind a budget of zero calls, as the extraction
+tables do, so a reply not cached stops the build (BudgetExceeded) before any call; another
+profile or prompt version than the store's misses the cache and stops the same way. A store
+built by code alone gives a reference built by code, with no client. A store whose units carry
+a pass outside `REPLAYED_PASSES` (the rules pass, whose record names the store's own tables
+build) is refused before anything is written. The units build config of the reference (format,
+corpus, model passes and their recorded config, unit contracts, whether tables and an
+applicability overlay were read, the tables' extraction) must equal the store's, or the
+reference is refused (ValueError).
 `units-view.json`, written last, records what the reference holds; a reference whose record
 matches is reused (its ACL kept fresh), anything else at its path is refused. References live
 under a root at `<view[:12]>`; `info` records each one's units id and how many of its units
@@ -169,6 +175,7 @@ from adr_store import acl, handles
 from adr_store import applicability as ap
 from adr_store.bindings.decide import section_of
 from adr_store.store import Store
+from adr_store.tables import extract as ex
 from adr_store.tables.build import build_tables
 from adr_store.tables.gate import gate as tables_gate
 from adr_store.tables.overlay import load_manifest as load_tables_manifest
@@ -385,6 +392,11 @@ def _no_case(store_path, units_id, case):   # a first promotion evaluates no cas
     raise AssertionError("no case is evaluated in a first promotion")
 
 
+# the model passes a reference store replays from the cache (P55); the rules pass records the
+# store's own tables build, so a view's reference (its own tables build) cannot reproduce it
+REPLAYED_PASSES = ("procedure",)
+
+
 def unit_reference(ctx: UnitContext, doc_ids: Iterable[str], dst: Path, *, directory: Path,
                    policy: Path, clock: Callable, generator: str | None = None,
                    gov_config: dict | None = None) -> str:
@@ -392,8 +404,8 @@ def unit_reference(ctx: UnitContext, doc_ids: Iterable[str], dst: Path, *, direc
     "reused". The overlay derives under `gov_config` (default: the repository's gov config,
     which the stores were derived with). Refuses (ValueError) anything else at `dst`, an
     envelope that derives otherwise than the store's, and a units build config that differs
-    from the store's; a reply missing from the cache stops the tables build (BudgetExceeded)
-    before any call."""
+    from the store's; a reply missing from the cache stops the tables build or a units model
+    pass (BudgetExceeded) before any call."""
     dst = Path(dst)
     docs = sorted(set(doc_ids))
     want = _view_record(ctx, docs, directory, policy)
@@ -408,6 +420,13 @@ def unit_reference(ctx: UnitContext, doc_ids: Iterable[str], dst: Path, *, direc
             raise ValueError(f"{dst}: holds another view or units build than asked; remove it")
         tp.keep_fresh(dst, directory, policy, clock)
         return "reused"
+    passes = tuple(ctx.manifest.passes)
+    unreplayed = sorted(set(passes) - set(REPLAYED_PASSES))
+    if unreplayed:   # refused before anything is written at `dst`
+        raise ValueError(f"{dst}: the store's units carry the {', '.join(unreplayed)} pass, "
+                         f"which a reference store does not replay (P55 covers "
+                         f"{', '.join(REPLAYED_PASSES)}); its record names the store's own "
+                         f"tables build, which a view's reference cannot reproduce")
     tp.bare_reference(ctx.store, docs, dst, directory=directory, policy=policy, clock=clock)
     store = Store.open(dst)
     corpus = ctx.corpus
@@ -427,15 +446,18 @@ def unit_reference(ctx: UnitContext, doc_ids: Iterable[str], dst: Path, *, direc
                                      generator_profile=generator, max_calls=0).tables_id
         if not tables_gate(dst, tables_id, [], 0).promoted:
             raise ValueError(f"{dst}: the reference tables were not promoted")
-    units_id = build_units(dst, corpus).units_id   # code only: no model pass, no client
+    # the store's model passes replay from the cached replies with zero calls (P55; a miss
+    # stops: BudgetExceeded); with no pass the build is code only and makes no client
+    client = ex.metered_client(0, profile=generator) if passes else None
+    units_id = build_units(dst, corpus, passes=passes, client=client).units_id
     if not units_gate(dst, units_id, [], 0, hit=_no_case).promoted:
         raise ValueError(f"{dst}: the reference units were not promoted")
     got = units_config(dst, load_units_manifest(dst, units_id))
     if got != want["units_config"]:
         diff = sorted(k for k in got if got[k] != want["units_config"].get(k))
         raise ValueError(f"{dst}: the reference's units build differs from the store's in "
-                         f"{', '.join(diff)} (a store whose units were filled by a model pass "
-                         f"cannot be rebuilt by code)")
+                         f"{', '.join(diff)} (a model pass replays only under the store's "
+                         f"recorded pass config)")
     (dst / UNITS_VIEW_FILE).write_bytes(eq.canonical(want))
     return "built"
 

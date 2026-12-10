@@ -192,18 +192,94 @@ def test_reference_stores_hold_one_view_and_are_reused(store, refs_root):
     assert refs.path_for("user:no-such-user") is None
 
 
-def test_a_reference_of_another_units_build_config_is_refused(tmp_path):
-    """The store's units were built with a model pass the reference cannot reproduce from
-    code: the reference is refused, not compared."""
-    s = make_units_built(tmp_path / "s")
+def _procedure_pass_store(tmp_path, monkeypatch):
+    """A gov store (`UNITS_DOCS`, `UNITS_ACL_RULES`) whose first units/HEAD was built with the
+    procedure pass from a cached stub, with `runner.make_client` answering every later client
+    with a stub over the same cache that fails any call; (store, the calls list, the cache
+    holder: point `cache["dir"]` elsewhere to empty it; `cache["profiles"]` lists the profile
+    each later client was made for)."""
+    from adr_eval import runner
+    from adr_eval.cache import Cache
+    from adr_eval.llm import CachedStubClient
+    from adr_store.tables.extract import metered_client
+    from adr_store.units.build import build_units
+    from adr_store.units.gate import units_gate
+    from tests.store.test_units_procedure_pass import replies
+
+    path = tmp_path / "p"
+    s = uf.make_units_store(path, None, rules=uf.UNITS_ACL_RULES)
+    tools.Tools(path).index("p1-struct", lexical_only=True)
+    cache = {"dir": tmp_path / "p-llm", "profiles": []}
+    meter = metered_client(1000, client=CachedStubClient("stub-sonnet", Cache(cache["dir"]),
+                                                         replies))
+    units_id = build_units(path, "gov", passes=("procedure",), client=meter).units_id
+    assert meter.budget.calls > 0
+    assert units_gate(path, units_id, [], 0, hit=pu._no_case).promoted
+    calls: list[str] = []
+
+    def no_call(system, user, repeat):
+        calls.append(user)
+        raise AssertionError("a reference build made a model call")
+
+    def make_client(name, profiles, c, max_retries=5):
+        cache["profiles"].append(name)
+        return CachedStubClient("stub-sonnet", Cache(cache["dir"]), no_call)
+
+    monkeypatch.setattr(runner, "make_client", make_client)
+    return s, calls, cache
+
+
+def test_a_reference_replays_the_stores_procedure_pass_from_the_cache(tmp_path, monkeypatch):
+    """P55: the store's units were filled by the procedure pass; the reference replays it from
+    the cached replies with a budget of zero calls, its units of the view equal the store's
+    (the filled procedure bodies included), and the leak probes run against it."""
+    s, calls, cache = _procedure_pass_store(tmp_path, monkeypatch)
+    ctx = pu.unit_context(s.path)
+    assert "procedure" in ctx.manifest.passes
+    refs = pu.UnitReferences(ctx, tmp_path / "views", generator="gen", **rkw(s))
+    path = refs.path_for("user:globex-0")       # the IRM chapter: its procedures
+    assert not calls and cache["profiles"] == ["gen"]     # the --generator profile
+    ref = pu.unit_context(path)
+    assert ref.manifest.passes == ctx.manifest.passes
+    procs = [u for u in ref.units.values() if u.type == "procedure"]
+    assert procs and all(u == ctx.units[u.unit_id] for u in procs)
+    assert any(u.body["when_to_use"]["value"] for u in procs)    # filled by the pass
+    info = next(i for i in refs.info if i["caller"] == "user:globex-0")
+    assert 0 < info["units_equal"] == info["units_of_view"]
+    probes = pu.leak_probes(s.path, "gov", sizes=SMALL)
+    results = pu.run_leaks(probes, s.path, None, refs=refs, **kw(s))
+    assert results and all(r.valid and not r.leak for r in results)
+    assert not calls
+
+
+def test_a_reference_stops_when_a_pass_reply_is_not_cached(tmp_path, monkeypatch):
+    """An empty cache stops the reference's procedure pass (BudgetExceeded) before any call."""
+    from adr_eval.pipeline import BudgetExceeded
+
+    s, calls, cache = _procedure_pass_store(tmp_path, monkeypatch)
+    cache["dir"] = tmp_path / "empty-llm"
+    refs = pu.UnitReferences(pu.unit_context(s.path), tmp_path / "views", generator="gen",
+                             **rkw(s))
+    with pytest.raises(BudgetExceeded):
+        refs.path_for("user:globex-0")
+    assert not calls
+
+
+def test_a_reference_of_another_units_build_config_is_refused(tmp_path, monkeypatch):
+    """The store's units manifest records a pass config the replay does not reproduce (another
+    prompt version): the reference is refused, not compared."""
+    s, calls, _ = _procedure_pass_store(tmp_path, monkeypatch)
     head = units_overlay.read_units_head(s.path)
     m = units_overlay.load_units_manifest(s.path, head)
-    passed = m.model_copy(update={"passes": {"procedure": {"prompt": "x"}}})
+    other = {**m.passes["procedure"], "prompt_version": "procedure-compile@999"}
+    passed = m.model_copy(update={"passes": {**m.passes, "procedure": other}})
     units_id, _ = units_overlay.write_units_manifest(s.path, passed)
     units_overlay._set_units_head(s.path, units_id)
-    refs = pu.UnitReferences(pu.unit_context(s.path), tmp_path / "views", **rkw(s))
+    refs = pu.UnitReferences(pu.unit_context(s.path), tmp_path / "views", generator="gen",
+                             **rkw(s))
     with pytest.raises(ValueError, match="passes"):
-        refs.path_for("user:acme-1")
+        refs.path_for("user:globex-0")
+    assert not calls
 
 
 def test_reference_tables_come_from_the_cache_with_zero_calls(tmp_path, monkeypatch):
@@ -834,3 +910,42 @@ def test_the_cli_runs_units_mcp_with_also(tmp_path, capsys, monkeypatch):
     # M6: a reference whose units would not equal the store's fails the run
     monkeypatch.setattr(pu, "comparable", lambda u: {"x": id(u)})
     assert main(common) == 1
+
+
+def test_a_reference_without_generator_replays_under_the_config_generator(tmp_path,
+                                                                           monkeypatch):
+    from adr_eval import runner
+
+    s, calls, cache = _procedure_pass_store(tmp_path, monkeypatch)
+    refs = pu.UnitReferences(pu.unit_context(s.path), tmp_path / "views", **rkw(s))
+    refs.path_for("user:globex-0")
+    assert not calls and cache["profiles"] == [runner.load_config()["generator"]]
+
+
+def test_a_code_only_reference_makes_no_client(tmp_path, monkeypatch):
+    from adr_eval import runner
+
+    def make_client(*a, **k):
+        raise AssertionError("a code-only reference made a client")
+
+    monkeypatch.setattr(runner, "make_client", make_client)
+    s = make_units_built(tmp_path / "s")
+    assert not pu.unit_context(s.path).manifest.passes
+    refs = pu.UnitReferences(pu.unit_context(s.path), tmp_path / "views", **rkw(s))
+    assert refs.path_for("user:acme-1") is not None
+
+
+def test_a_store_with_the_rules_pass_is_refused_before_writing(tmp_path, monkeypatch):
+    """P55 replays the procedure pass only: a store whose units record the rules pass is
+    refused with that reason, and nothing is written at the reference's path."""
+    s, calls, _ = _procedure_pass_store(tmp_path, monkeypatch)
+    head = units_overlay.read_units_head(s.path)
+    m = units_overlay.load_units_manifest(s.path, head)
+    passed = m.model_copy(update={"passes": {**m.passes, "rules": {"tables_id": "x"}}})
+    units_id, _ = units_overlay.write_units_manifest(s.path, passed)
+    units_overlay._set_units_head(s.path, units_id)
+    refs = pu.UnitReferences(pu.unit_context(s.path), tmp_path / "views", generator="gen",
+                             **rkw(s))
+    with pytest.raises(ValueError, match="rules pass"):
+        refs.path_for("user:globex-0")
+    assert not calls and not any((tmp_path / "views").glob("*"))
