@@ -658,6 +658,29 @@ def test_without_golden_items_or_a_recorded_entry_the_reference_is_refused(
         systems.build("p1-struct-bc", "mini", loaded, None, None, config)
 
 
+def test_a_missing_recorded_entry_is_refused_before_any_index_work(mini, config, fakes,
+                                                                    tmp_path, monkeypatch):
+    def no_store(*a, **k):
+        raise AssertionError("the store was opened before the refusal")
+
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "none.json")
+    monkeypatch.setattr(systems, "ensure_store", no_store)
+    with pytest.raises(runner.RunError, match="records no p1-struct-bc tuning"):
+        systems.build("p1-struct-bc", "mini", mini[0], None, None, config)
+
+
+def test_a_malformed_recorded_tuning_is_a_run_error(mini, config, fakes, tmp_path,
+                                                    monkeypatch):
+    path = tmp_path / "phase1_tuning.json"
+    monkeypatch.setattr(systems, "PHASE1_TUNING", path)
+    path.write_text("{not json")
+    with pytest.raises(runner.RunError, match="not valid JSON"):
+        systems.build("p1-struct-bc", "mini", mini[0], None, None, config)
+    path.write_text(json.dumps({"systems": {"p1-struct-bc": {"mini": {"w_bc": 1, "w": 0.5}}}}))
+    with pytest.raises(runner.RunError, match="lacks run, tuning"):
+        systems.build("p1-struct-bc", "mini", mini[0], None, None, config)
+
+
 def test_recorded_tuning_of_another_index_is_refused(mini, config, fakes, tmp_path,
                                                      monkeypatch):
     tuned = build("p1-struct-bc", mini, config)
@@ -1070,3 +1093,83 @@ def test_p2_compare_says_when_the_store_has_no_overlay(tmp_path, p2fakes):
     full = phase2.compare(a["dir"], b["dir"], systems.p2_store_dir(runner.load_config(),
                                                                    "mini"))
     assert full["notes"] == []
+
+
+# -- ids a re-pin changed (Phase 4 ruling P57) ------------------------------------------------
+
+
+def _write_summary(summaries: Path, corpus: str, w, w_bc, snapshot, fingerprint) -> Path:
+    d = summaries / f"{corpus}-p1-struct-bc-dev-retrieval-20261113T000000"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "retrieval.json").write_text(json.dumps({"config": {
+        "system": "p1-struct-bc", "lexical_only": False, "w": w, "fingerprint": fingerprint,
+        "settings": {"w_bc": w_bc, "store_snapshot": snapshot}}}))
+    return d
+
+
+def _write_map(path: Path, corpus: str, pairs: list[tuple[str, str]]) -> None:
+    path.write_text(json.dumps({"ruling": "P57", "corpora": {corpus: {"ids": [
+        {"what": "x", "recorded": a, "rebuilt": b} for a, b in pairs]}}}))
+
+
+def test_a_summary_recorded_before_a_repin_is_checked_through_the_id_map(
+        mini, p2config, p2fakes, monkeypatch, tmp_path):
+    p1 = build("p1-struct-bc", mini, p2config)
+    old_snap, old_fp = "a" * 64, "b" * 64
+    d = _write_summary(systems.PHASE1_SUMMARIES, "mini", p1.w, p1.index.settings.w_bc,
+                       old_snap, old_fp)
+    path = tmp_path / "repinned_ids.json"
+    monkeypatch.setattr(systems, "REPINNED_IDS", path)
+    with pytest.raises(runner.RunError, match=f"(?s){d.name}.*store_snapshot"):
+        build("p2-identity", mini, p2config)            # no map: the old ids differ
+    _write_map(path, "mini", [(old_snap, p1.index.snapshot), (old_fp, p1.fingerprint)])
+    cfg = build("p2-identity", mini, p2config).run_config()
+    assert cfg["phase1_recorded"] == [d.name]
+    assert cfg["phase1_repinned"] == {old_snap[:12]: p1.index.snapshot[:12],
+                                      old_fp[:12]: p1.fingerprint[:12]}
+    assert systems.phase1_fingerprints("mini") == {p1.fingerprint}
+    _write_map(path, "mini", [(old_snap, p1.index.snapshot), (old_fp, "c" * 64)])
+    with pytest.raises(runner.RunError, match="fingerprint"):
+        build("p2-identity", mini, p2config)            # mapped to another index: refused
+    _write_map(path, "mini", [(old_snap, p1.index.snapshot), (old_fp, p1.fingerprint)])
+    _write_summary(systems.PHASE1_SUMMARIES, "mini", 0.5 if p1.w != 0.5 else 0.25,
+                   p1.index.settings.w_bc, old_snap, old_fp)
+    with pytest.raises(runner.RunError, match=r"(?s)\bw\b"):
+        build("p2-identity", mini, p2config)            # weights are never mapped
+
+
+def test_without_a_repin_the_run_config_has_no_repinned_field(mini, p2config, p2fakes,
+                                                             monkeypatch, tmp_path):
+    p1 = build("p1-struct-bc", mini, p2config)
+    _write_summary(systems.PHASE1_SUMMARIES, "mini", p1.w, p1.index.settings.w_bc,
+                   p1.index.snapshot, p1.fingerprint)
+    monkeypatch.setattr(systems, "REPINNED_IDS", tmp_path / "none.json")
+    assert systems.repinned_ids("mini") == {}
+    assert "phase1_repinned" not in build("p2-identity", mini, p2config).run_config()
+
+
+def test_a_malformed_repin_map_is_a_run_error(monkeypatch, tmp_path):
+    path = tmp_path / "repinned_ids.json"
+    path.write_text(json.dumps({"corpora": {"gov": {"ids": [{"recorded": "a"}]}}}))
+    monkeypatch.setattr(systems, "REPINNED_IDS", path)
+    with pytest.raises(runner.RunError, match="malformed"):
+        systems.repinned_ids("gov")
+
+
+def test_the_committed_repin_map_is_the_recorded_and_rebuilt_gov_ids():
+    """Every recorded id of the committed map is the store snapshot or fingerprint of a
+    committed gov p1-struct-bc summary, and every rebuilt id is the one the rebuild record
+    (results/phase4/run-summaries/rebuild/rebuild.json) gives for it."""
+    m = systems.repinned_ids("gov")
+    assert len(m) == 2
+    recorded = set()
+    for p in systems.phase1_summaries("gov"):
+        cfg = json.loads(p.read_text(encoding="utf-8"))["config"]
+        recorded |= {cfg["settings"]["store_snapshot"], cfg["fingerprint"]}
+    assert set(m) == recorded
+    rebuild = json.loads((runner.REPO_ROOT / "results" / "phase4" / "run-summaries" /
+                          "rebuild" / "rebuild.json").read_text(encoding="utf-8"))
+    pairs = {(e["recorded"], e["rebuilt"]) for e in rebuild["ids"]
+             if isinstance(e.get("rebuilt"), str)}
+    assert {(a[:12], b[:12]) for a, b in m.items()} <= pairs
+    assert systems.repinned_ids("bench") == systems.repinned_ids("research") == {}

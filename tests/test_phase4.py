@@ -446,7 +446,7 @@ def test_reference_without_golden_items_records_the_recorded_tuning(p4, monkeypa
                                       "recorded_run": recorded["recorded_run"]}
     assert sc["settings"]["tuning"] == recorded
     p1 = run_data(out, run_p4("gov-procedures", "p1-struct-bc", "test", cfg, out))
-    assert "reference_tuning" not in p1["config"]["system_config"]       # tuned: as before
+    assert "reference_tuning" not in p1["config"]["system_config"]  # fake: no tuning record
 
 
 def test_run_p4_rows_score_every_item(p4):

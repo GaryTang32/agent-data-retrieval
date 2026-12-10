@@ -1,0 +1,19 @@
+{
+  "what": "Ids that a re-pin of a corpus changed, recorded id -> rebuilt id, for the Phase 1 store snapshot and the p1-struct-bc index fingerprint. Each pair is backed by committed retrieval runs that the rebuilt index reproduced.",
+  "use": "Phase 4 ruling P57: the Phase 2 configurations must reproduce a committed Phase 1 run (systems._check_recorded) and the probes must search the Phase 1 index (systems.phase1_fingerprints). A summary recorded before the re-pin names the old ids; through this map it is compared with the rebuilt ones. Weights (w, w_bc) are compared unmapped. A gov run config that used the map records it under phase1_repinned.",
+  "ruling": "P57",
+  "corpora": {
+    "gov": {
+      "repin": "corpora/gov/README.md, 'Re-pin of the four IRM pages (2026-12-08)'",
+      "evidence": "results/phase4/run-summaries/rebuild/rebuild.json (gov_reproduction): the eight Phase 1 gov retrieval runs rerun on the rebuilt index; gov-p1-struct-bc-dev-retrieval-20261113T184637 and gov-p1-struct-bc-test-retrieval-20261113T184730 are exact-equal in every metric (502 and 728 leaves), with w 1.0 and w_bc 2 unchanged",
+      "ids": [
+        {"what": "Phase 1 store snapshot (180 documents)",
+         "recorded": "f002821f2cb3db8b3fd0a374a7824df147316f0e539831551bc6c555507987f9",
+         "rebuilt": "64dbc1370384959ef7b5020a78da4c8150a9e3e99b35aaddc1eeae29fd7353d0"},
+        {"what": "p1-struct-bc index fingerprint (w_bc 2; 6,783 chunks)",
+         "recorded": "54c12a3c29170005fd046a56a12b07a80a3fe63a86b80c762c0cffabbd9c0aec",
+         "rebuilt": "5f0ae51b8d9dba5a21e2e7026eba84ed2149a079f053fa06b60416548e3f833c"}
+      ]
+    }
+  }
+}
