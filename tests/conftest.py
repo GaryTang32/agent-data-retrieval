@@ -82,7 +82,9 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     The Phase 2 harness's store copies (`p2_store_dir`) and the default output root of
     `adr-eval p2-compare` and `adr-eval probes` go there too, and the Phase 2 configurations
     search without a caller (`p2_caller` None; the shipped config measures `user:auditor`)
-    unless a test opts in. The ACL probes' view stores and clones go there too.
+    unless a test opts in. The ACL probes' view stores and clones go there too, and so do the
+    graph probes' reference stores and clones (`adr-eval probes graph-*`, whose outputs go to
+    the probes' output root).
     The `adr` tools' default embedding cache and `StoreIndex`'s default one point there too,
     and so does the store directory `adr --corpus <name>` and `adr index <name>` use.
     The default tools-only store of `adr tools ingest --toolret`, and the ToolRet data

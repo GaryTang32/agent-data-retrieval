@@ -3,7 +3,8 @@ retrieval-compare, retrieval-identical, p2-compare, p3-q1, p3-q2, probes (tempor
 equivalence; the table probes tables-leak, tables-sql, tables-equivalence, tables-failclosed,
 tables-applicability, tables-mcp; the unit probes units-leak, units-equivalence,
 units-failclosed, units-applicability, units-define, units-closure, units-procedures,
-units-mcp; the gate probes gate-failclosed), tools-retrieval, tools-probes, mcp-probes, report,
+units-mcp; the gate probes gate-failclosed; the graph probes graph-leak, graph-equivalence,
+graph-failclosed, graph-mcp), tools-retrieval, tools-probes, mcp-probes, report,
 doctor."""
 
 from __future__ import annotations
@@ -897,6 +898,8 @@ def _probes(a: argparse.Namespace) -> int:
         return _probes_tables(a)
     if a.kind.startswith("units-"):
         return _probes_units(a)
+    if a.kind.startswith("graph-"):
+        return _probes_graph(a)
     if a.kind == GATE_KIND:
         return _probes_gate(a)
     if a.corpus == "tools":
@@ -1930,6 +1933,127 @@ def _probes_units_mcp(a, pu, ctx, refs, root, cfg, prov, gov_config, started, t0
     return 0 if ok else 1
 
 
+GRAPH_KINDS = ("graph-leak", "graph-equivalence", "graph-failclosed", "graph-mcp")
+
+
+def _probes_graph(a: argparse.Namespace) -> int:
+    """`adr-eval probes graph-<kind> <corpus> --store S` (Phase 5 spec §16.1 S1, S2 and D1): the
+    graph probes of `adr_eval.probes.graph`, through `Tools` with the ACL layer (graph-mcp:
+    through `adr mcp` servers), against graph reference stores of each view built or reused
+    under --views (removed unless --keep-views). --n: the leak probes (default 500), the
+    equivalence calls (default 1,000) or the probes through MCP (default 120); --per-family N:
+    N leak probes per tool (graph-leak; graph-mcp: the universe drawn from). Writes
+    <out>/probes-<kind>-<corpus>-<time>/: probes.json, results.json (per-item rows),
+    summary.json and summary.md (counts only, byte-identical between runs on the same build)
+    and provenance.json (the ACL snapshots and how each reference store came about)."""
+    from datetime import UTC, datetime
+
+    from adr_eval.probes import graph as pg
+
+    t0 = time.perf_counter()
+    started = datetime.now(UTC)
+    config = runner.load_config()
+    p2 = runner.REPO_ROOT / config.get("p2_store_dir", ".cache/store-p2")
+    kind = a.kind[len("graph-"):]
+    _tables_fresh(a.store)
+    try:
+        ctx = pg.graph_context(a.store)
+    except ValueError as e:
+        raise runner.RunError(str(e)) from e
+    if ctx.corpus != a.corpus:
+        raise runner.RunError(f"{a.store}: its graph is of {ctx.corpus}, not {a.corpus}")
+    kw = {"directory": a.directory, "policy": a.policy}
+    root = Path(a.views) if a.views is not None else p2 / "views" / f"graph-{a.corpus}"
+    cfg, prov = _units_config(a.store, a.corpus)
+    tools = pg.present_tools()
+    cfg.update(kind=a.kind, seed=pg.SEED5, tools=list(tools), graph=ctx.graph_id,
+               graph_seq=ctx.seq)
+    per_tool = None if a.per_family is None else a.per_family * len(tools)
+    if kind == "leak":
+        n = a.n or per_tool or pg.N_LEAK
+        res = pg.run_graph_leaks(a.store, n=n, views_root=root, keep_views=a.keep_views, **kw)
+        t = res["summary"]["total"]
+        head = (f"{t['n']} leak probes ({t['callers']} callers), {t['leaks']} leaks, "
+                f"{t['invalid']} invalid, {t['unlogged']} calls whose log line misses a hidden "
+                f"node id they named (of {t['not_visible_expected']} that named one); "
+                f"{t['compared']} compared with the view's graph")
+        table = ("| tool | probes | leaks | invalid | unlogged | outcomes |\n"
+                 "|---|---|---|---|---|---|\n" + "".join(
+                     f"| {name} | {b['n']} | {b['leaks']} | {b['invalid']} | {b['unlogged']} | "
+                     f"{', '.join(f'{k} {v}' for k, v in b['outcomes'].items())} |\n"
+                     for name, b in res["summary"]["families"].items()))
+    elif kind == "equivalence":
+        n = a.n or pg.N_EQUIVALENCE
+        res = pg.run_graph_equivalence(a.store, n=n, views_root=root, keep_views=a.keep_views,
+                                       **kw)
+        s = res["summary"]
+        head = (f"{s['identical']} of {s['n']} identical over {s['views']} views (compared "
+                f"without {', '.join(s['excluded_fields'])})")
+        table = ("| tool | calls | identical | answered | refused |\n|---|---|---|---|---|\n"
+                 + "".join(f"| {name} | {b['n']} | {b['identical']} | {b['ok']} | "
+                           f"{b['refused']} |\n" for name, b in s["by_tool"].items()))
+    elif kind == "failclosed":
+        n = None
+        clones = Path(a.clones) if a.clones is not None else p2 / "clones" / f"graph-{a.corpus}"
+        res = pg.run_graph_failclosed(a.store, clones_root=clones, **kw)
+        s = res["summary"]
+        t = s["total"]
+        cfg["target_kinds"] = {k: v["kind"] for k, v in res["probes"]["targets"].items()}
+        seen = ", ".join(f"{name} {b['no_entry_visible_before']} of {b['no_entry']}"
+                         for name, b in s["by_tool"].items())
+        head = (f"{t['n']} probes ({len(s['conditions'])} conditions × {len(s['by_tool'])} "
+                f"tools × 5 callers), {t['passed']} passed, {t['content']} with content; "
+                f"\"no entry\" callers who saw the target before the change: {seen}")
+        table = ("| condition | probes | passed | with content | outcomes |\n"
+                 "|---|---|---|---|---|\n" + "".join(
+                     f"| {c} | {b['n']} | {b['passed']} | {b['content']} | "
+                     f"{', '.join(f'{k} {v}' for k, v in b['outcomes'].items())} |\n"
+                     for c, b in s["conditions"].items()))
+    else:   # mcp
+        n = a.n or pg.N_MCP
+        config_emb = runner.REPO_ROOT / config.get("embedding_cache_dir", ".cache/emb")
+        res = pg.run_graph_mcp(a.store, n=n, n_leak=per_tool or pg.N_LEAK, views_root=root,
+                               keep_views=a.keep_views, emb_cache=config_emb,
+                               timeout=a.timeout, **kw)
+        s = res["summary"]
+        t, m, rp = s["total"], s["python"], s["replays"]
+        cfg.update(universe=res["probes"]["universe"], server_env={"HF_HUB_OFFLINE": "1"})
+        head = (f"{t['n']} of {res['probes']['universe']} leak probes through `adr mcp` "
+                f"(the lowest SHA-256 of `<seed>:<corpus>/<probe id>`): {t['leaks']} leaks, "
+                f"{t['invalid']} invalid, {t['unlogged']} unlogged; {m['equal']} of {m['n']} "
+                f"calls equal to the Python API's; handle replays {rp['identical']} of "
+                f"{rp['n']} identical, {rp['handle_graph']} naming the graph id")
+        table = ("| tool | calls through MCP |\n|---|---|\n" + "".join(
+            f"| {name} | {c} |\n" for name, c in res["calls"].items()))
+    cfg["n"] = n
+    cfg["views"] = res["views"]
+    prov.update(res["provenance"])
+    lt = res["logs"]["total"]
+    md = (f"# Graph probes: {kind} ({a.corpus})\n\nStore `{cfg['store']}` (snapshot "
+          f"`{cfg['snapshot'][:12]}`, graph `{ctx.graph_id[:12]}`, build {ctx.seq}). Seed "
+          f"{pg.SEED5}. Tools: {', '.join(tools)}. No model calls.\n\n{head}.\n\n" + table
+          + f"\n## Log fields\n\n{lt['lines']} log lines ({lt['graph_lines']} of the graph "
+          f"tools, for {lt['graph_calls']} graph calls; {lt['calls_mismatch']} log(s) whose "
+          f"count differs, {lt['logs_missing']} missing), {lt['complete_lines']} with caller, "
+          f"principals, acl_snapshot and acl_decision; {lt['graph_missing']} without the key "
+          f"`graph`; {lt['graph_named']} naming a graph id; {lt['allowed']} allowed, "
+          f"{lt['allowed_unresolved']} of them with a null resolved field, "
+          f"{lt['graph_unnamed']} that read the graph without naming it. Complete: "
+          f"{lt['complete']}.\n")
+    results = {"results": res["results"]}
+    for extra in ("python", "replays"):
+        if extra in res:
+            results[extra] = res[extra]
+    d = _write_probe_run(a, a.kind, started,
+                         {"probes.json": res["probes"], "results.json": results,
+                          "summary.json": {"config": cfg, "summary": res["summary"],
+                                           "logs": res["logs"]},
+                          "provenance.json": prov}, md)
+    print(md)
+    print(f"{d}: {a.kind}; wall-clock {time.perf_counter() - t0:.1f} s")
+    return 0 if res["pass"] else 1
+
+
 def _run_dir(name: str, out: Path) -> Path:
     d = Path(name) if Path(name).is_dir() else out / name
     if not (d / "results.jsonl").is_file():
@@ -2440,40 +2564,47 @@ def _parser() -> argparse.ArgumentParser:
                                       "Phase 4 units-leak, units-equivalence, "
                                       "units-failclosed, units-applicability, units-define, "
                                       "units-closure, units-procedures, units-mcp; gate "
-                                      "gate-failclosed")
+                                      "gate-failclosed; Phase 5 graph-leak, "
+                                      "graph-equivalence, graph-failclosed, graph-mcp")
     p.add_argument("kind", choices=("temporal", "acl", "equivalence", *TABLE_KINDS,
-                                    *UNIT_KINDS, GATE_KIND))
+                                    *UNIT_KINDS, GATE_KIND, *GRAPH_KINDS))
     p.add_argument("corpus", choices=(*NAMES, "tools"),
                    help="the store's corpus (tools: the tool store, tables-equivalence only)")
     p.add_argument("--store", type=Path, required=True,
                    help="the store to probe (its active index and overlays)")
     p.add_argument("--views", type=Path, default=None, metavar="DIR",
                    help="acl, equivalence, tables-leak, tables-equivalence, tables-mcp, "
-                        "units-leak, units-equivalence, units-mcp: where the reference stores "
-                        "are built or reused (default <p2_store_dir>/views/<corpus>; tables-*: "
-                        "views-tables/<corpus>; units-*: views/units-<corpus>)")
+                        "units-leak, units-equivalence, units-mcp, graph-leak, "
+                        "graph-equivalence, graph-mcp: where the reference stores are built or "
+                        "reused (default <p2_store_dir>/views/<corpus>; tables-*: "
+                        "views-tables/<corpus>; units-*: views/units-<corpus>; graph-*: "
+                        "views/graph-<corpus>)")
     p.add_argument("--keep-views", action="store_true",
                    help="acl, equivalence, tables-leak, tables-equivalence, tables-mcp, "
-                        "units-leak, units-equivalence, units-mcp: keep the reference stores "
-                        "(default: removed)")
+                        "units-leak, units-equivalence, units-mcp and the graph-* kinds: keep "
+                        "the reference stores (default: removed)")
     p.add_argument("--clones", type=Path, default=None, metavar="DIR",
-                   help="acl, tables-failclosed, units-failclosed, gate-failclosed: where the "
-                        "fail-closed clones go (default <p2_store_dir>/clones/<corpus>; "
-                        "units-failclosed: clones/units-<corpus>; gate-failclosed: "
-                        "clones/gate-<corpus>, the store's shadow; removed)")
+                   help="acl, tables-failclosed, units-failclosed, gate-failclosed, "
+                        "graph-failclosed: where the fail-closed clones go (default "
+                        "<p2_store_dir>/clones/<corpus>; units-failclosed: "
+                        "clones/units-<corpus>; gate-failclosed: clones/gate-<corpus>, the "
+                        "store's shadow; graph-failclosed: clones/graph-<corpus>; removed)")
     acl_config = runner.REPO_ROOT / "config" / "acl"
     p.add_argument("--directory", type=Path, default=acl_config / "directory.json",
-                   help="acl, equivalence and the tables-* and units-* kinds: the directory "
+                   help="acl, equivalence and the tables-*, units-* and graph-* kinds: the "
+                        "directory "
                         "the reference stores and clones sync from (default "
                         "config/acl/directory.json)")
     p.add_argument("--policy", type=Path, default=acl_config / "policy.json",
-                   help="acl, equivalence and the tables-* and units-* kinds: the policy "
+                   help="acl, equivalence and the tables-*, units-* and graph-* kinds: the "
+                        "policy "
                         "(default config/acl/policy.json)")
     p.add_argument("--questions", type=int, default=50, metavar="N",
                    help="equivalence: golden questions per view (default 50)")
     p.add_argument("--per-family", type=int, default=None, metavar="N",
-                   help="acl, tables-leak, units-leak, units-mcp: N leak probes per family "
-                        "instead of the spec's counts (a quick check; recorded in the output)")
+                   help="acl, tables-leak, units-leak, units-mcp, graph-leak, graph-mcp: N "
+                        "leak probes per family (graph: per tool) instead of the spec's counts "
+                        "(a quick check; recorded in the output)")
     p.add_argument("--as", dest="as_user", default=None, metavar="USER",
                    help="search as this caller (needs the ACL layer of Phase 2B); "
                         "units-applicability: the caller (default user:auditor)")
@@ -2490,7 +2621,9 @@ def _parser() -> argparse.ArgumentParser:
                         "are drawn (default the corpus's current set, golden/gov/v0.2 for gov)")
     p.add_argument("--n", type=int, default=None, metavar="N",
                    help="tables-applicability, units-applicability: as_of dates (per table; "
-                        "default 50); tables-mcp, units-mcp: probes through MCP (default 60)")
+                        "default 50); tables-mcp, units-mcp: probes through MCP (default 60); "
+                        "graph-leak: leak probes (default 500); graph-equivalence: calls "
+                        "(default 1000); graph-mcp: probes through MCP (default 120)")
     p.add_argument("--tables", nargs="+", default=None, metavar="TABLE",
                    help="tables-applicability: the tables to probe (default fr_documents and "
                         "whichever of drawbridge_sections and drawbridge_bridges the store's "
@@ -2506,7 +2639,8 @@ def _parser() -> argparse.ArgumentParser:
                    help="tables-mcp, units-mcp: another store whose leak probes join the "
                         "universe")
     p.add_argument("--timeout", type=float, default=300.0,
-                   help="tables-mcp, units-mcp: seconds to wait for a server's reply")
+                   help="tables-mcp, units-mcp, graph-mcp: seconds to wait for a server's "
+                        "reply")
     p.add_argument("--absent", type=int, default=50, metavar="N",
                    help="units-define: terms no concept holds (default 50)")
     p.add_argument("--gov-config", type=Path, default=None, metavar="PATH",

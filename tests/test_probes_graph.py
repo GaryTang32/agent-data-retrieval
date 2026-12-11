@@ -1,0 +1,412 @@
+"""Graph probes (Phase 5 spec §3 constraint 6, §10, §16.1 S1, S2, D1; ruling P8; Task 5): leak
+probes of the graph tools against a graph built from each view's documents alone, equivalence
+with that graph, the fail-closed cases (broken ACL, stale sync, missing or damaged graph files, a
+handle naming another graph) and the log scan, and the MCP leg, on
+`graph_fixtures.make_gov_graph_store` (per-document access: acme-0 lacks FR 2025-20002, acme-1
+FR 2025-20001, globex-0 sees the IRM chapter only, the outsider nothing, the auditor
+everything). Nothing reads `data/` or `.cache/`; every index is lexical-only; no model call."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import shutil
+from collections import Counter
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from adr_eval.cli import main
+from adr_eval.probes import graph as pg
+from adr_eval.probes.acl import CONDITIONS
+from adr_store import acl, tools
+from adr_store import tools_graph as tg
+from adr_store.graph import view as graph_view
+from adr_store.graph.build import build_graph, graph_inputs
+from adr_store.graph.model import Edge, EvidenceRef, edge_id, node_id
+from adr_store.graph.overlay import (
+    _set_graph_head,
+    load_graph,
+    load_graph_shards,
+    read_graph_head,
+    write_graph,
+)
+from tests.store.graph_fixtures import DOC_FR1, DOC_FR2, DOC_FR3, make_gov_graph_store
+from tests.store.tables_fixtures import T0
+
+NOW = T0 + timedelta(minutes=1)
+N_LEAK = 48
+N_EQUIVALENCE = 84
+
+
+def config_of(store) -> tuple[Path, Path]:
+    d = store.path.parent / f"{store.path.name}-acl"
+    return d / "directory.json", d / "policy.json"
+
+
+def kw(store, clock=lambda: NOW) -> dict:
+    directory, policy = config_of(store)
+    return {"directory": directory, "policy": policy, "clock": clock}
+
+
+def seen_by(store, caller) -> set[str]:
+    snap = acl.read_head(store.path)[1]
+    ps = set(snap.directory.get(caller, ()))
+    return {d for d, v in snap.docs.items() if ps & set(v)}
+
+
+@pytest.fixture(scope="module")
+def store(tmp_path_factory):
+    return make_gov_graph_store(tmp_path_factory.mktemp("graph-probes") / "gov")
+
+
+@pytest.fixture(scope="module")
+def views_root(tmp_path_factory):
+    """Reference stores shared by the read-only tests (built once, reused)."""
+    return tmp_path_factory.mktemp("graph-views") / "views"
+
+
+# -- the tools probed -----------------------------------------------------------------------------
+
+
+def test_the_probed_tools_are_the_registered_graph_tools():
+    """Task 7 registers `browse`; until then the four graph tools are probed."""
+    assert tuple(pg.TOOLS)[:4] == ("graph_find", "graph_neighbors", "graph_paths", "related")
+    assert pg.present_tools() == tuple(t for t in pg.TOOLS
+                                       if callable(getattr(tools.Tools, t, None)))
+    assert pg.SEED5 == 20261211 and pg.N_LEAK == 500 and pg.N_EQUIVALENCE == 1000
+
+
+# -- leak probes (S1) -----------------------------------------------------------------------------
+
+
+def test_no_leak_on_fixture(store, views_root):
+    res = pg.run_graph_leaks(store.path, n=N_LEAK, views_root=views_root, **kw(store))
+    probes = [pg.Probe(**p) for p in res["probes"]]
+    assert len(probes) == len(res["results"]) == N_LEAK
+    assert Counter(p.tool for p in probes) == dict.fromkeys(pg.present_tools(),
+                                                            N_LEAK // len(pg.present_tools()))
+    for p in probes:   # every probe names a document its caller cannot see
+        assert p.target["doc_id"] not in seen_by(store, p.caller)
+        assert {c["tool"] for c in p.call["calls"]} == {p.tool}
+    assert len({p.caller for p in probes}) > 3
+    calls = [c for p in probes for c in p.call["calls"]]
+    assert any(c["args"].get("history") for c in calls)                  # history neighbors
+    assert any(c["tool"] == "related" and "text" in c["args"] for c in calls)
+    assert any(c["args"].get("cursor") for c in calls)                   # pagination
+    assert any(c["tool"] == "graph_paths" and "end" in c["args"] for c in calls)
+    s = res["summary"]["total"]
+    assert (s["n"], s["leaks"], s["invalid"], s["unlogged"]) == (N_LEAK, 0, 0, 0)
+    assert s["compared"] == N_LEAK and s["not_visible_expected"] > 0
+    assert set(s["checked_kinds"]) == set(pg.LEAK_KINDS) and all(s["checked_kinds"].values())
+    assert set(res["summary"]["families"]) == set(pg.present_tools())
+    assert res["pass"] and res["logs"]["total"]["complete"]
+    assert res["logs"]["total"]["graph_lines"] == res["logs"]["total"]["graph_calls"] > 0
+    # deterministic: the same probes, results and counts again
+    again = pg.run_graph_leaks(store.path, n=N_LEAK, views_root=views_root, **kw(store))
+    assert (again["probes"], again["results"], again["summary"]) == (
+        res["probes"], res["results"], res["summary"])
+
+
+def test_references_hold_the_view_graph(store, views_root):
+    ctx = pg.graph_context(store.path)
+    refs = pg.GraphReferences(ctx, views_root, **kw(store))
+    full = build_graph(graph_inputs(store.path))
+    for v in ctx.views[:3]:
+        path = refs.path_of(v)
+        g = load_graph(path, read_graph_head(path))
+        assert all(r.doc_id in v.docs for n in g.nodes.values() for r in n.evidence)
+        assert all(r.doc_id in v.docs for e in g.edges for r in e.evidence)
+        # the restriction is build_graph(docs=view) with cross shards of the view alone
+        built = build_graph(graph_inputs(store.path), docs=v.docs)
+        assert pg.restrict(full, v.docs) == dataclasses.replace(built, cross={
+            k: es for k, es in built.cross.items()
+            if all(r.doc_id in v.docs for e in es for r in e.evidence)})
+    info = {i["path"]: i for i in refs.info}
+    assert len(info) == 3 and all(i["graph"] != ctx.graph_id or i["documents"] == len(
+        ctx.store.doc_ids()) for i in info.values())
+    with pytest.raises(ValueError, match="graph-view.json"):
+        (views_root / "bogus").mkdir(parents=True, exist_ok=True)
+        pg.GraphReferences(ctx, views_root, **kw(store)).reference(
+            ctx.views[0], views_root / "bogus")
+
+
+def test_a_planted_leak_is_caught(store, views_root, monkeypatch):
+    """A view that ignores the caller's documents shows hidden nodes, labels and evidence."""
+    real = graph_view.visible
+
+    def leaky(g, docs, **k):
+        return real(g, None, **k)
+
+    ctx = pg.graph_context(store.path)
+    probes = pg.leak_probes(ctx, 24)
+    refs = pg.GraphReferences(ctx, views_root, **kw(store))
+    for v in ctx.views:     # the references are built before the view breaks
+        refs.path_of(v)
+    monkeypatch.setattr(graph_view, "visible", leaky)
+    graph_view._VIEWS.clear()
+    res = pg.run_graph_leaks(store.path, n=24, views_root=views_root, refs=refs, **kw(store))
+    graph_view._VIEWS.clear()
+    s = res["summary"]["total"]
+    assert s["leaks"] > 0 and not res["pass"]
+    found = s["leak_kinds"]
+    assert found["id_outside_view"] and found["hidden_evidence"] and found["rows_differ"]
+    assert len(res["probes"]) == len(probes)
+
+
+def test_hidden_labels_on_a_visible_node_are_caught(store, views_root, monkeypatch):
+    """P8: a visible node that shows every document's labels and evidence (not only the
+    visible documents') leaks the hidden documents' labels and evidence."""
+    real = graph_view.visible
+
+    def merged(g, docs, **k):
+        v = real(g, docs, **k)
+        return dataclasses.replace(v, nodes={i: g.nodes[i] for i in v.nodes})
+
+    ctx = pg.graph_context(store.path)
+    refs = pg.GraphReferences(ctx, views_root, **kw(store))
+    for v in ctx.views:
+        refs.path_of(v)
+    monkeypatch.setattr(graph_view, "visible", merged)
+    graph_view._VIEWS.clear()
+    res = pg.run_graph_leaks(store.path, n=N_LEAK, views_root=views_root, refs=refs,
+                             **kw(store))
+    graph_view._VIEWS.clear()
+    found = res["summary"]["total"]["leak_kinds"]
+    assert found["hidden_label"] and found["hidden_evidence"] and not res["pass"]
+
+
+def test_history_and_known_at_follow_the_build_chain(tmp_path):
+    """A graph/HEAD with an invalidated edge: the reference replays the chain restricted to
+    the view, so `history=True` and `known_at` compare equal, and a hidden edge in history
+    stays hidden."""
+    s = make_gov_graph_store(tmp_path / "gov")
+    first = read_graph_head(s.path)
+    m, shards, cross = load_graph_shards(s.path, first)
+    fr3 = node_id("fr_document", "2025-20003")
+    ns, es = shards[DOC_FR3]
+    ev = (EvidenceRef(doc_id=DOC_FR3, start=0, end=5),)
+    dst = next(e.dst for e in es if e.src == fr3)
+    fake = Edge(edge_id=edge_id("mentions", fr3, dst, ev), predicate="mentions", src=fr3,
+                dst=dst, evidence=ev, valid_from=None, valid_to=None,
+                valid_reason="no_valid_time", recorded_from=1)
+    built = pg.stored_built(s.path, first)
+    one, _ = write_graph(s.path, dataclasses.replace(
+        built, shards={**built.shards, DOC_FR3: (ns, [*es, fake])}), None)
+    two, _ = write_graph(s.path, build_graph(graph_inputs(s.path)), one)
+    _set_graph_head(s.path, two)
+    t = tools.Tools(s.path, acl=True, caller="user:auditor", clock=lambda: NOW)
+    past = t.graph_neighbors(fr3, history=True)
+    assert [(e.edge_id, e.recorded_to) for e in past.edges if e.recorded_to] == [
+        (fake.edge_id, 2)]
+    ctx = pg.graph_context(s.path)
+    assert ctx.chain == [one, two]
+    res = pg.run_graph_equivalence(s.path, n=42, views_root=tmp_path / "views", **kw(s))
+    assert res["summary"]["identical"] == res["summary"]["n"] == 42
+    leaks = pg.run_graph_leaks(s.path, n=24, views_root=tmp_path / "views", **kw(s))
+    assert leaks["summary"]["total"]["leaks"] == 0 and leaks["pass"]
+    for i in leaks["views"]:
+        g = load_graph(tmp_path / "views" / i["path"], i["graph"], history=True)
+        assert g.manifest.seq == 2
+
+
+# -- equivalence (S1) -----------------------------------------------------------------------------
+
+
+def test_equivalence_on_fixture(store, views_root):
+    res = pg.run_graph_equivalence(store.path, n=N_EQUIVALENCE, views_root=views_root,
+                                   **kw(store))
+    s = res["summary"]
+    assert (s["n"], s["identical"], s["differing"]) == (N_EQUIVALENCE, N_EQUIVALENCE, 0)
+    assert s["views"] == len(pg.graph_context(store.path).views) == 7
+    assert set(s["by_tool"]) == set(pg.present_tools())
+    assert all(b["n"] == N_EQUIVALENCE // 4 for b in s["by_tool"].values())
+    assert all(b["ok"] > 0 for b in s["by_tool"].values())       # not only refusals
+    assert res["pass"] and res["logs"]["total"]["complete"]
+    assert s["excluded_fields"] == list(pg.STORE_SPECIFIC) == ["graph", "handle"]
+    calls = [r["call"] for r in res["probes"]["calls"]]
+    assert any(c["args"].get("as_of") for c in calls)
+    assert any(c["args"].get("include_superseded") for c in calls)
+    assert any(c["args"].get("known_at") for c in calls)
+
+
+def test_equivalence_detects_hidden_nodes(store, views_root, monkeypatch):
+    """A view in which the nodes of hidden documents exist (without their edges) is not
+    equivalent to the view's graph."""
+    real = graph_view.visible
+
+    def leaky(g, docs, **k):
+        return dataclasses.replace(real(g, docs, **k), nodes=real(g, None, **k).nodes)
+
+    ctx = pg.graph_context(store.path)
+    refs = pg.GraphReferences(ctx, views_root, **kw(store))
+    for v in ctx.views:     # the references are built before the view breaks
+        refs.path_of(v)
+    monkeypatch.setattr(graph_view, "visible", leaky)
+    graph_view._VIEWS.clear()
+    res = pg.run_graph_equivalence(store.path, n=N_EQUIVALENCE, views_root=views_root,
+                                   refs=refs, **kw(store))
+    graph_view._VIEWS.clear()
+    assert res["summary"]["differing"] > 0 and not res["pass"]
+
+
+# -- fail closed and logs (S2) --------------------------------------------------------------------
+
+
+def test_failclosed_cases_return_no_content(store, tmp_path):
+    present = pg.present_tools()
+    res = pg.run_graph_failclosed(store.path, clones_root=tmp_path / "c", **kw(store))
+    rows = res["results"]
+    conds = pg.FAILCLOSED_CONDITIONS
+    assert conds == (*CONDITIONS, "no_graph", "graph_files", "graph_handle")
+    assert len(rows) == len(conds) * len(present) * 5
+    assert all(r["pass"] for r in rows), [r for r in rows if not r["pass"]]
+    assert not any(r["content"] for r in rows)
+    assert Counter(r["family"] for r in rows) == dict.fromkeys(conds, len(present) * 5)
+    assert Counter(r["tool"] for r in rows) == dict.fromkeys(present, len(conds) * 5)
+    for cond in pg.GRAPH_CONDITIONS:   # five variants each
+        assert sorted({r["variant"] for r in rows if r["family"] == cond}) == sorted(
+            pg.GRAPH_VARIANTS[cond])
+        assert {r["outcome"] for r in rows if r["family"] == cond} == {"refused"}
+    entry = [r for r in rows if r["family"] == "no_entry"]
+    assert all(r["visible_before"] is not None for r in entry)
+    assert any(r["visible_before"] for r in entry)      # some caller saw the target before
+    assert all(r["not_found_equal"] for r in entry if r["tool"] != "graph_find")
+    s = res["summary"]
+    assert s["total"]["n"] == s["total"]["passed"] == len(rows) and s["total"]["content"] == 0
+    assert res["pass"] and res["logs"]["total"]["complete"]
+    assert not any((tmp_path / "c").glob("*/HEAD"))    # clones removed
+    again = pg.run_graph_failclosed(store.path, clones_root=tmp_path / "c", **kw(store))
+    assert again["results"] == rows
+
+
+def test_a_graph_tool_that_fails_open_is_caught(store, tmp_path, monkeypatch):
+    real = tools.Tools.graph_find
+
+    def graph_find(self, *a, **k):   # answers without the ACL layer when access is denied
+        try:
+            return real(self, *a, **k)
+        except tools.AccessDenied:
+            return real(tools.Tools(self.store_path), *a, **k)
+
+    monkeypatch.setattr(tools.Tools, "graph_find", graph_find)
+    res = pg.run_graph_failclosed(store.path, clones_root=tmp_path / "c", **kw(store))
+    bad = [r for r in res["results"] if not r["pass"]]
+    assert bad and {r["tool"] for r in bad} == {"graph_find"} and not res["pass"]
+    assert any(r["content"] for r in bad if r["family"] == "F4")
+
+
+def test_every_log_line_has_graph_id(store, tmp_path):
+    """Every line of a fail-closed run carries the Phase 2 fields and the `graph` key, and an
+    allowed line that read the graph names it; the scan catches a line that does not."""
+    res = pg.run_graph_failclosed(store.path, clones_root=tmp_path / "c", **kw(store))
+    total = res["logs"]["total"]
+    assert total["complete"] and total["lines"] == total["complete_lines"] >= len(
+        res["results"])
+    assert total["graph_missing"] == 0 and total["graph_unnamed"] == 0
+    assert total["graph_named"] > 0 and total["graph_lines"] == total["graph_calls"]
+    assert set(total["decisions"]) >= {"allowed", "denied:F1", "denied:F3", "denied:F4"}
+    head = read_graph_head(store.path)
+    good = {"tool": "graph_find", "caller": "user:a", "principals": [], "acl_snapshot": "s",
+            "acl_decision": "allowed", "view": "v", "graph": head, "error": None}
+    log = tmp_path / "log.jsonl"
+
+    def scan(*lines, calls=None):
+        log.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+        return pg.scan_graph_log(log, calls=calls)
+
+    assert scan(good, calls=1)["complete"]
+    assert not scan(good, calls=2)["complete"]                     # a call without a line
+    assert not scan({**good, "graph": None})["complete"]           # answered, graph unnamed
+    assert not scan({**good, "graph": None, "error": tg.UNKNOWN_NODE})["complete"]
+    assert scan({**good, "graph": None, "error": tg.NO_GRAPH.format("x")})["complete"]
+    lacking = {k: v for k, v in good.items() if k != "graph"}
+    assert scan(lacking)["graph_missing"] == 1 and not scan(lacking)["complete"]
+    assert not scan({k: v for k, v in good.items() if k != "acl_snapshot"})["complete"]
+    assert not pg.scan_graph_log(tmp_path / "missing.jsonl", calls=1)["complete"]
+
+
+# -- the MCP leg (D1) -----------------------------------------------------------------------------
+
+
+def test_mcp_probes_match_python(tmp_path):
+    pytest.importorskip("mcp")
+    s = make_gov_graph_store(tmp_path / "gov")
+    directory, policy = config_of(s)
+    acl.sync(s.path, directory, policy, clock=acl.utc_now)   # the servers read the real clock
+    res = pg.run_graph_mcp(s.path, n=8, n_leak=40, views_root=tmp_path / "views",
+                           emb_cache=tmp_path / "emb", directory=directory, policy=policy)
+    sm = res["summary"]
+    assert sm["total"]["n"] == 8 and sm["total"]["leaks"] == 0 and sm["total"]["invalid"] == 0
+    assert sm["total"]["unlogged"] == 0
+    m, rp = sm["python"], sm["replays"]
+    assert m["n"] > 0 and m["equal"] == m["n"]
+    assert rp["n"] > 0 and rp["identical"] == rp["handle_graph"] == rp["n"]
+    assert res["pass"] and res["logs"]["total"]["complete"]
+    assert len({p["caller"] for p in res["probes"]["selected"]}) > 1
+    store_log = res["logs"]["store"]
+    assert store_log["graph_lines"] == store_log["graph_calls"] == sum(
+        res["calls"].values()) + sm["python"]["n"]
+
+
+# -- the command line -----------------------------------------------------------------------------
+
+
+def _summaries(out: Path, kind: str) -> list[Path]:
+    return sorted(out.glob(f"probes-graph-{kind}-gov-*"))
+
+
+class _StubMcp:
+    """An `adr mcp` client stand-in: the graph tools of the caller in this process."""
+
+    def __init__(self, store, caller, **kw):
+        self.t = tools.Tools(store, acl=True, caller=caller)
+
+    def __getattr__(self, name):
+        return getattr(self.t, name)
+
+    def close(self):
+        pass
+
+
+def test_the_cli_runs_the_graph_probe_kinds(tmp_path, capsys, monkeypatch):
+    from adr_store import mcp_client
+
+    monkeypatch.setattr(mcp_client, "McpTools", _StubMcp)
+    s = make_gov_graph_store(tmp_path / "s")
+    directory, policy = config_of(s)
+    acl.sync(s.path, directory, policy)   # the real clock: the CLI's tools read it
+    out = tmp_path / "runs"
+    common = ["--store", str(s.path), "--directory", str(directory), "--policy", str(policy),
+              "--views", str(tmp_path / "views"), "--out", str(out)]
+    runs = {"leak": (["--n", "12", "--keep-views"], 12),
+            "equivalence": (["--n", "14", "--keep-views"], 14),
+            "failclosed": (["--clones", str(tmp_path / "clones")],
+                           len(pg.FAILCLOSED_CONDITIONS) * len(pg.present_tools()) * 5),
+            "mcp": (["--n", "4", "--per-family", "8", "--keep-views"], 4)}
+    for kind, (extra, total) in runs.items():
+        twice = 2 if kind == "leak" else 1
+        codes = [main(["probes", f"graph-{kind}", "gov", *common, *extra])
+                 for _ in range(twice)]
+        assert codes == [0] * twice, kind
+        found = _summaries(out, kind)
+        assert len(found) == twice, kind
+        a = found[0]
+        if twice == 2:      # the per-item files are identical between runs
+            for name in ("probes.json", "results.json", "summary.json", "summary.md"):
+                assert (a / name).read_bytes() == (found[1] / name).read_bytes(), name
+        summary = json.loads((a / "summary.json").read_text())
+        assert summary["logs"]["total"]["complete"], kind
+        assert summary["summary"]["total"]["n"] == total, kind
+        assert (a / "provenance.json").exists()
+        text = (a / "summary.json").read_text() + (a / "summary.md").read_text()
+        for d in (DOC_FR1, DOC_FR2, DOC_FR3):   # no ids in the summaries
+            assert d[:12] not in text, kind
+    capsys.readouterr()
+    assert (tmp_path / "views").exists()      # kept
+    assert main(["probes", "graph-leak", "research", *common, "--n", "4"]) == 2   # not gov
+    assert main(["probes", "graph-equivalence", "gov", *common, "--n", "7"]) == 0
+    assert not (tmp_path / "views").exists()  # removed without --keep-views
+    shutil.rmtree(s.path / "graph")
+    assert main(["probes", "graph-leak", "gov", *common, "--n", "4"]) == 2      # no graph
