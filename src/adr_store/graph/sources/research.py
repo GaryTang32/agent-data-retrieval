@@ -9,7 +9,10 @@
   `local_file`) or document to a catalogue paper, only where a reference list carries an arXiv
   id or DOI that a catalogue row has (P5). A PDF's reference list is the text after its last
   "References" or "Bibliography" heading line; a markdown document's are its list items. A
-  paper citing itself is dropped. Evidence is the identifier's span.
+  paper citing itself is dropped. Evidence is the identifier's span, then the catalogue rows
+  the edge depends on (those whose id or DOI matched, and the citing paper's row): a hidden
+  manifest hides the edge, which would otherwise say the id is in the catalogue (P8). The
+  edges are therefore in cross shards.
 """
 
 from __future__ import annotations
@@ -17,44 +20,44 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from adr_store.graph.model import Edge, EvidenceRef, Node, node_id
-from adr_store.graph.sources.common import doc_node_id, edge, ev, load_patterns, node
-from adr_store.tables.provenance import ValueProv
+from adr_store.graph.sources.common import (
+    doc_node_id,
+    edge,
+    ev,
+    load_patterns,
+    node,
+    prov_span,
+)
 
 if TYPE_CHECKING:
     from adr_store.graph.build import Emitted, SourceCtx
-
-
-def _span(p) -> EvidenceRef | None:
-    if not isinstance(p, ValueProv) or p.start is None:
-        return None
-    return ev(p.doc_id, p.start, p.end)
 
 
 def papers(ctx: SourceCtx) -> Emitted:
     nodes: list[Node] = []
     edges: list[Edge] = []
     for r in ctx.tables.get("papers", []):
-        row, span = r.row, _span(r.prov.get("id"))
+        row, span = r.row, prov_span(r.prov.get("id"))
         if span is None:
             continue
         paper = node_id("paper", row["id"])
         nodes.append(node("paper", row["id"], [row.get("title"), row["id"]], [span],
                           arxiv_id=row.get("arxiv_id") or None, doi=row.get("doi") or None))
-        if row.get("venue_id") and (at := _span(r.prov.get("venue"))) is not None:
+        if row.get("venue_id") and (at := prov_span(r.prov.get("venue"))) is not None:
             nodes.append(node("venue", row["venue_id"], [row.get("venue")], [at]))
             edges.append(edge(ctx, "published_in", paper, node_id("venue", row["venue_id"]),
                               [at]))
-        if row.get("topic") and (at := _span(r.prov.get("topic"))) is not None:
+        if row.get("topic") and (at := prov_span(r.prov.get("topic"))) is not None:
             nodes.append(node("topic", row["topic"], [row["topic"]], [at]))
             edges.append(edge(ctx, "in_topic", paper, node_id("topic", row["topic"]), [at]))
         for topic, p in zip(row.get("also_in_list") or [], r.prov.get("also_in_list") or [],
                             strict=False):
-            if (at := _span(p)) is not None:
+            if (at := prov_span(p)) is not None:
                 nodes.append(node("topic", topic, [topic], [at]))
                 edges.append(edge(ctx, "also_listed_in", paper, node_id("topic", topic), [at]))
     for r in ctx.tables.get("paper_authors", []):
         row = r.row
-        at = _span(r.prov.get("raw")) or _span(r.prov.get("id"))
+        at = prov_span(r.prov.get("raw")) or prov_span(r.prov.get("id"))
         if not row.get("author_id") or at is None:
             continue
         nodes.append(node("author", row["author_id"], [row.get("raw")], [at]))
@@ -63,20 +66,25 @@ def papers(ctx: SourceCtx) -> Emitted:
     return nodes, edges
 
 
-def _catalogue(ctx: SourceCtx) -> tuple[dict[str, set[str]], dict[str, set[str]],
-                                        dict[str, set[str]]]:
-    """(arXiv id → paper ids, lower-cased DOI → paper ids, file URI → paper ids)."""
-    arxiv: dict[str, set[str]] = {}
-    doi: dict[str, set[str]] = {}
-    files: dict[str, set[str]] = {}
+Rows = dict[str, list[EvidenceRef]]   # paper id -> the catalogue row spans that give it
+
+
+def _catalogue(ctx: SourceCtx) -> tuple[dict[str, Rows], dict[str, Rows], dict[str, Rows]]:
+    """(arXiv id → rows, lower-cased DOI → rows, file URI → rows), each the paper ids with
+    the spans of the manifest rows that hold the id, DOI or file."""
+    arxiv: dict[str, Rows] = {}
+    doi: dict[str, Rows] = {}
+    files: dict[str, Rows] = {}
     for r in ctx.tables.get("papers", []):
-        row = r.row
-        if row.get("arxiv_id"):
-            arxiv.setdefault(row["arxiv_id"].strip(), set()).add(row["id"])
-        if row.get("doi"):
-            doi.setdefault(row["doi"].strip().lower(), set()).add(row["id"])
-        if row.get("local_file"):
-            files.setdefault(f"file://{row['local_file']}", set()).add(row["id"])
+        row, span = r.row, prov_span(r.prov.get("id"))
+        if span is None:
+            continue
+        for index, value in ((arxiv, (row.get("arxiv_id") or "").strip()),
+                             (doi, (row.get("doi") or "").strip().lower()),
+                             (files, f"file://{row['local_file']}" if row.get("local_file")
+                              else "")):
+            if value:
+                index.setdefault(value, {}).setdefault(row["id"], []).append(span)
     return arxiv, doi, files
 
 
@@ -101,20 +109,24 @@ def paper_citations(ctx: SourceCtx) -> Emitted:
         regions = _regions(ctx, d, cfg["scan"].get(src.format))
         if not regions:
             continue
-        citing = sorted(files.get(src.uri, ()))
-        sources = [node_id("paper", p) for p in citing] or [doc_node_id(d)]
+        citing = files.get(src.uri, {})
+        sources = ([(node_id("paper", p), citing[p]) for p in sorted(citing)]
+                   or [(doc_node_id(d), [])])
         text = ctx.text(d)
         for start, end in regions:
-            hits: list[tuple[int, int, set[str]]] = []
+            hits: list[tuple[int, int, Rows]] = []
             for m in pats["arxiv"].finditer(text, start, end):
-                hits.append((m.start(), m.end(), arxiv.get(m.group(1), set())))
+                hits.append((m.start(), m.end(), arxiv.get(m.group(1), {})))
             for m in pats["doi"].finditer(text, start, end):
                 value = m.group(0).rstrip(cfg["doi_trailing"])
-                hits.append((m.start(), m.start() + len(value), doi.get(value.lower(), set())))
+                hits.append((m.start(), m.start() + len(value), doi.get(value.lower(), {})))
             for a, b, cited in sorted(hits, key=lambda h: (h[0], h[1])):
                 for p in sorted(cited):
-                    for s in sources:
-                        if s != node_id("paper", p):
-                            edges.append(edge(ctx, "cites_paper", s, node_id("paper", p),
-                                              [ev(d, a, b)]))
+                    for s, own_rows in sources:
+                        if s == node_id("paper", p):
+                            continue
+                        rows = sorted(set(cited[p]) | set(own_rows),
+                                      key=lambda r: (r.doc_id, r.start, r.end))
+                        edges.append(edge(ctx, "cites_paper", s, node_id("paper", p),
+                                          [ev(d, a, b), *rows]))
     return [], edges

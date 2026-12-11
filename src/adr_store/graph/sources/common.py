@@ -19,13 +19,15 @@ corpus builders use.
 
 Helpers for the corpus builders: `procedure_steps` (a `step` node per procedure step, keyed by
 unit id and step id, with `next_step`, `calls_system` to the step's system or command code and
-`calls_procedure` to the procedure units its "IRM <n>" reference names) and `mentions_in` (the
+`calls_procedure` to the procedure units its "IRM <n>" reference names, evidence the reference
+and, for a procedure in another document, that procedure's span) and `mentions_in` (the
 `patterns.json` matches in a span, P6).
 
-Valid time (P10, `valid_time`): an edge's first evidence document's Phase 2 envelope
-(`valid_reason="envelope"`), or open with `"no_valid_time"` when the envelope has no dates
-(research, bench) or there is none. Builders put the source's evidence first, so an edge whose
-evidence spans versions (`supersedes`) holds from the newer version's envelope.
+Valid time (P10, `evidence_time`): the Phase 2 envelope of the evidence document
+(`valid_reason="envelope"`); for evidence in several documents, the intersection of their
+intervals (so `supersedes` between consecutive versions, and a near-duplicate across them, is
+the empty interval at the newer version's start). Open with `"no_valid_time"` when any evidence
+document's envelope has no dates (research, bench) or there is none.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ from adr_store import applicability as ap
 from adr_store.chunking import document_title
 from adr_store.graph.model import Edge, EvidenceRef, GraphError, Node, edge_id, node_id
 from adr_store.records import element_id
+from adr_store.tables.provenance import ValueProv
 from adr_store.units.envelope import Unit
 from adr_store.units.procedures import irm_sections
 
@@ -81,12 +84,34 @@ def valid_time(ctx: SourceCtx, doc_id: str) -> tuple[date | None, date | None, s
     return env.valid_from, env.valid_to, "envelope"
 
 
+def evidence_time(ctx: SourceCtx, evidence) -> tuple[date | None, date | None, str]:
+    """The valid time of a relation with this evidence: the intersection of its documents'
+    intervals (latest valid_from, earliest valid_to; an empty intersection is the empty
+    interval at its valid_from), "envelope" only when every document has one."""
+    times = [valid_time(ctx, d) for d in sorted({e.doc_id for e in evidence})]
+    if any(r == "no_valid_time" for _, _, r in times):
+        return None, None, "no_valid_time"
+    froms = [f for f, _, _ in times if f is not None]
+    tos = [t for _, t, _ in times if t is not None]
+    vf, vt = (max(froms) if froms else None), (min(tos) if tos else None)
+    if vf is not None and vt is not None and vt < vf:
+        vt = vf
+    return vf, vt, "envelope"
+
+
+def prov_span(p) -> EvidenceRef | None:
+    """The evidence of a Phase 3 value with a span (a `ValueProv`), else None."""
+    if not isinstance(p, ValueProv) or p.start is None:
+        return None
+    return ev(p.doc_id, p.start, p.end)
+
+
 def edge(ctx: SourceCtx, predicate: str, src: str, dst: str,
          evidence: list[EvidenceRef] | tuple[EvidenceRef, ...]) -> Edge:
-    """An edge whose valid time is that of its first evidence document; `recorded_from` is
+    """An edge whose valid time is `evidence_time` of its evidence; `recorded_from` is
     stamped by `write_graph`."""
     evidence = tuple(evidence)
-    vf, vt, reason = valid_time(ctx, evidence[0].doc_id)
+    vf, vt, reason = evidence_time(ctx, evidence)
     return Edge(edge_id=edge_id(predicate, src, dst, evidence), predicate=predicate, src=src,
                 dst=dst, evidence=evidence, valid_from=vf, valid_to=vt, valid_reason=reason,
                 recorded_from=0)
@@ -327,7 +352,10 @@ def procedure_steps(ctx: SourceCtx) -> tuple[list[Node], list[Edge], list[tuple[
                 at = text.find(ref)
                 span = [ev(u.doc_id, a + at, a + at + len(ref))] if at >= 0 else [here]
                 for target in sorted(by_ref.get(ref, []), key=lambda t: t.unit_id):
-                    edges.append(edge(ctx, "calls_procedure", sid, unit_node_id(target), span))
+                    there = first_ref(target)
+                    across = [there] if there is not None and there.doc_id != u.doc_id else []
+                    edges.append(edge(ctx, "calls_procedure", sid, unit_node_id(target),
+                                      [*span, *across]))
     return nodes, edges, kept
 
 

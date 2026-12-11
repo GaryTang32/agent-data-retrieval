@@ -4,9 +4,11 @@
   `cites` per resolved cross-reference (to the cited card's provision, or else to the closure
   `cites` entry of the card that is the target, else the first under it; evidence the
   reference's span), and from its closure entries `exception_of` (card → the provision it is
-  an exception of), `context_of` (context provision → card) and `defines` (card → the concept
-  whose definition applies, evidence the definition's span), and `uses_term` per
-  `defined_terms` entry (evidence the card's text). A closure target that is no card (a
+  an exception of; evidence the card's then the target's span), `context_of` (context
+  provision → card; evidence the context's then the card's span) and `defines` (the provision
+  holding the definition → the concept, evidence the definition's span: one edge per
+  definition, however many cards it applies to), and `uses_term` per `defined_terms` entry
+  (card → concept, evidence the card's text). A closure target that is no card (a
   non-modal provision) is a `provision` node at the text version of its span. Closure never
   leaves the card's document (Phase 4 P5), so neither do these edges.
 - `fr_links`: from the Phase 3 Federal Register tables, an `fr_document` node per document
@@ -34,13 +36,15 @@ from adr_store.graph.sources.common import (
     mentions_in,
     node,
     procedure_steps,
+    prov_span,
     provision_node_id,
     section_of,
     step_node_id,
     unit_node_id,
 )
 from adr_store.tables.ecfr import ecfr_sections, heading_waterway_text
-from adr_store.tables.provenance import RowRecord, ValueProv
+from adr_store.tables.provenance import RowRecord
+from adr_store.units.ecfr import provisions
 from adr_store.units.envelope import text_sha12
 
 if TYPE_CHECKING:
@@ -56,16 +60,34 @@ def provisions_and_closure(ctx: SourceCtx) -> Emitted:
     nodes: list[Node] = []
     edges: list[Edge] = []
 
+    at_span = {(u.doc_id, r.start, r.end): u for u in cards.values()
+               if (r := first_ref(u)) is not None}
+
+    def provision_at(ref: str, doc_id: str, a: int, b: int) -> str:
+        """The provision `ref` at [a, b) of `doc_id`: its card's node, else a node of the
+        provision at the text version of the span."""
+        card = at_span.get((doc_id, a, b))
+        if card is not None:
+            return unit_node_id(card)
+        version = text_sha12(ctx.text(doc_id)[a:b])
+        nodes.append(node("provision", f"{ref}@{version}", [ref], [ev(doc_id, a, b)],
+                          provision_id=ref, version=version))
+        return provision_node_id(ref, version)
+
     def target(entry: dict) -> str:
         card = cards.get(entry.get("unit_id") or "")
         if card is not None:
             return unit_node_id(card)
+        return provision_at(entry["ref"], entry["doc_id"], *entry["span"])
+
+    def definer(entry: dict) -> str | None:
+        """The provision holding a `defines` entry's definition span (the innermost)."""
         a, b = entry["span"]
-        version = text_sha12(ctx.text(entry["doc_id"])[a:b])
-        nodes.append(node("provision", f"{entry['ref']}@{version}", [entry["ref"]],
-                          [ev(entry["doc_id"], a, b)], provision_id=entry["ref"],
-                          version=version))
-        return provision_node_id(entry["ref"], version)
+        held = [p for p in _provisions(ctx, entry["doc_id"]) if p.start <= a and b <= p.end]
+        if not held:
+            return None
+        p = min(held, key=lambda p: (p.end - p.start, p.start))
+        return provision_at(p.provision_id, p.doc_id, p.start, p.end)
 
     for u in sorted(cards.values(), key=lambda c: c.unit_id):
         src = unit_node_id(u)
@@ -99,17 +121,20 @@ def provisions_and_closure(ctx: SourceCtx) -> Emitted:
                 if dst != src:
                     edges.append(edge(ctx, "context_of", dst, src, [there, here]))
             elif e["relation"] == "defines" and e.get("unit_id"):
-                edges.append(edge(ctx, "defines", src, node_id("concept", e["unit_id"]),
-                                  [there]))
+                where = definer(e)
+                if where is not None:
+                    edges.append(edge(ctx, "defines", where, node_id("concept", e["unit_id"]),
+                                      [there]))
         for concept_id in u.body.get("defined_terms", []):
             edges.append(edge(ctx, "uses_term", src, node_id("concept", concept_id), [here]))
     return nodes, edges
 
 
-def _span(p: ValueProv | list | None) -> EvidenceRef | None:
-    if not isinstance(p, ValueProv) or p.start is None:
-        return None
-    return ev(p.doc_id, p.start, p.end)
+def _provisions(ctx: SourceCtx, doc_id: str) -> list:
+    memo = ctx.cache.setdefault("provisions", {})
+    if doc_id not in memo:
+        memo[doc_id] = provisions(ctx.store, doc_id)
+    return memo[doc_id]
 
 
 def _fr_ids(ctx: SourceCtx) -> dict[str, str]:
@@ -123,7 +148,7 @@ def fr_links(ctx: SourceCtx) -> Emitted:
     edges: list[Edge] = []
     numbers = _fr_ids(ctx)
     for r in ctx.tables.get("fr_documents", []):
-        span = _span(r.prov.get("id"))
+        span = prov_span(r.prov.get("id"))
         if r.row.get("id") is None or span is None:
             continue
         nodes.append(node("fr_document", str(r.row["id"]), [str(r.row["id"]), r.row.get("title")],
@@ -132,7 +157,7 @@ def fr_links(ctx: SourceCtx) -> Emitted:
     def link(table: str, id_col: str, kind: str, predicate: str, label_col: str,
              span_col: str) -> None:
         for r in ctx.tables.get(table, []):
-            number, key, span = numbers.get(r.doc_id), r.row.get(id_col), _span(
+            number, key, span = numbers.get(r.doc_id), r.row.get(id_col), prov_span(
                 r.prov.get(span_col))
             if number is None or key is None or span is None:
                 continue
@@ -153,7 +178,7 @@ def fr_links(ctx: SourceCtx) -> Emitted:
                 continue
             parent = next((p for p in rows if p.row.get("fr_agency_id") == parent_id
                            and p.row.get("agency_id") is not None), None)
-            a, b = _span(r.prov.get("parent_id")), None if parent is None else _span(
+            a, b = prov_span(r.prov.get("parent_id")), None if parent is None else prov_span(
                 parent.prov.get("name"))
             if parent is None or a is None or b is None:
                 continue
@@ -177,7 +202,7 @@ def waterways(ctx: SourceCtx) -> Emitted:
                 continue
             for key, p in zip(fr.row.get(row["source_column"]) or [],
                               fr.prov.get(row["source_column"]) or [], strict=False):
-                if key == row["raw"] and (span := _span(p)) is not None:
+                if key == row["raw"] and (span := prov_span(p)) is not None:
                     found.append((node_id("fr_document", str(fr.row["id"])), span))
                     break
         elif row["source_table"] == "ecfr_headings":

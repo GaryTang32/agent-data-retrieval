@@ -23,6 +23,7 @@ from tests.store.graph_fixtures import (
     DOC_117_NEW,
     DOC_117_OLD,
     DOC_INCIDENT,
+    DOC_MANIFEST,
     DOC_PAPER,
     DOC_READING,
     MAKERS,
@@ -162,7 +163,7 @@ def test_research_citations_only_with_arxiv_or_doi(research_store):  # P5
     ids = re.compile(r"(?i)arxiv[:/a-z.]*\d{4}\.\d{4,5}|10\.\d{4,9}/\S+")
     paper_text = research_store.text(DOC_PAPER)
     for e in cites:
-        (r,) = e.evidence
+        r = e.evidence[0]
         assert ids.fullmatch(research_store.text(r.doc_id)[r.start:r.end])
         if r.doc_id == DOC_PAPER:   # only inside the reference list
             assert r.start > paper_text.index("\nReferences\n")
@@ -212,6 +213,146 @@ def test_valid_time_from_envelope_and_open_for_research(gov_store, research_stor
     research = edges_of(built(research_store))
     assert research and all((e.valid_from, e.valid_to, e.valid_reason) == (
         None, None, "no_valid_time") for e in research)
+    assert any(shard_key(e) is None for e in research)     # cites_paper: several documents
+
+
+def test_valid_time_of_evidence_in_several_documents_is_the_intersection(gov_store):
+    """A near-duplicate across the two 117 versions holds where both are in force: from the
+    newer's start to the older's end, here the empty interval at 2026-06-26."""
+    g = built(gov_store)
+    across = [e for e in edges_of(g, "near_duplicate_of") + edges_of(g, "supersedes")
+              if {r.doc_id for r in e.evidence} == {DOC_117_OLD, DOC_117_NEW}]
+    assert across and all((e.valid_from, e.valid_to, e.valid_reason) == (
+        date(2026, 6, 26), date(2026, 6, 26), "envelope") for e in across)
+    assert not any(in_force(e, date(2025, 9, 1)) or in_force(e, date(2026, 7, 1))
+                   for e in across)
+
+
+def _slice(store: Store, r) -> str:
+    return store.text(r.doc_id)[r.start:r.end]
+
+
+def test_closure_relations_direction_and_evidence(gov_store):
+    g = built(gov_store)
+    nodes = nodes_of(g)
+
+    def pairs(pred: str) -> set[tuple[str, str]]:
+        return {(nodes[e.src].labels[0], nodes[e.dst].labels[0]) for e in edges_of(g, pred)}
+
+    # defines: the provision holding the definition → the concept, evidence the definition
+    assert pairs("defines") == {
+        ("33 CFR 117.4(p2)", "Drawbridge"), ("33 CFR 117.4(p3)", "Drawtender"),
+        ("33 CFR 165.5(p2)", "Designated representative"),
+        ("33 CFR 165.5(p3)", "Regulated navigation area"),
+        ("33 CFR 165.T01(b)", "designated representative")}
+    defines = edges_of(g, "defines")
+    assert len(defines) == 7     # one per definition: 117.4's two in each version, 165's three
+    for e in defines:
+        (r,) = e.evidence
+        assert r in nodes[e.dst].evidence      # the concept's own definition span
+        assert any(x.doc_id == r.doc_id and x.start <= r.start and r.end <= x.end
+                   for x in nodes[e.src].evidence)
+    # uses_term: the card → the concept, evidence the card's text; never a defines pair
+    assert ("33 CFR 117.40(a)", "Drawtender") in pairs("uses_term")
+    assert not pairs("uses_term") & pairs("defines")
+    for e in edges_of(g, "uses_term"):
+        (r,) = e.evidence
+        assert r in nodes[e.src].evidence and nodes[e.dst].kind == "concept"
+    # exception_of: the card → the provision it is an exception of, evidence card then target
+    assert ("33 CFR 117.1081(a)(1)", "33 CFR 117.5(p1)") in pairs("exception_of")
+    # context_of: the context provision → the card, evidence context then card
+    assert ("33 CFR 117.821(c)", "33 CFR 117.821(a)") in pairs("context_of")
+    for e in edges_of(g, "exception_of") + edges_of(g, "context_of"):
+        first, last = e.evidence
+        assert first in nodes[e.src].evidence and last in nodes[e.dst].evidence
+    assert "need not open" in _slice(gov_store, next(
+        e for e in edges_of(g, "context_of")
+        if nodes[e.dst].labels[0] == "33 CFR 117.821(a)").evidence[1])
+
+
+def test_citation_evidence_names_the_catalogue_rows(research_store):  # P8
+    g = built(research_store)
+    nodes = nodes_of(g)
+    for e in edges_of(g, "cites_paper"):
+        docs = {r.doc_id for r in e.evidence}
+        assert DOC_MANIFEST in docs and shard_key(e) is None
+        assert set(nodes[e.dst].evidence) & set(e.evidence)   # the matched catalogue row
+        if nodes[e.src].kind == "paper":     # and the citing paper's row: the one whose
+            manifest = research_store.text(DOC_MANIFEST)              # local_file is the PDF
+            rows = [r for r in e.evidence if r in nodes[e.src].evidence]
+            assert len(rows) == 1 and PAPER_PDF_URI.removeprefix("file://") in manifest[
+                rows[0].start:rows[0].end]
+            assert docs == {DOC_PAPER, DOC_MANIFEST}
+        else:
+            assert docs == {DOC_READING, DOC_MANIFEST}
+
+
+def test_calls_procedure_across_documents_names_the_target():
+    from types import SimpleNamespace
+
+    from adr_store.graph.model import EvidenceRef
+    from adr_store.graph.sources.common import procedure_steps
+    from tests.store.units_fixtures import D1, D2, sample_unit
+
+    texts = {D1: "Refer to IRM 1.2 now. Refer to IRM 1.3 now. Step three.",
+             D2: "The second procedure."}
+
+    def step(i, text, ref, nxt):
+        a = texts[D1].index(text)
+        return {"id": f"s{i}", "type": "subprocedure", "text": text, "span": [a, a + len(text)],
+                "tool": None, "subprocedure_ref": ref, "next": [{"to": n} for n in nxt]}
+
+    caller = sample_unit("procedure", ref="IRM 1.1", text=texts[D1], doc_id=D1, body={"steps": [
+        step(1, "Refer to IRM 1.2 now.", "IRM 1.2", ["s2"]),
+        step(2, "Refer to IRM 1.3 now.", "IRM 1.3", ["s3"]),
+        {"id": "s3", "type": "end", "text": "", "span": None, "next": []}]})
+    other = sample_unit("procedure", ref="IRM 1.2", text=texts[D2], doc_id=D2,
+                        body={"steps": []})
+    local = sample_unit("procedure", ref="IRM 1.3", text="Step three.", doc_id=D1,
+                        body={"steps": []})
+    ctx = SimpleNamespace(units=[caller, other, local], applicability=None, cache={},
+                          text=texts.__getitem__)
+    _, edges, _ = procedure_steps(ctx)
+    calls = {e.dst: e for e in edges if e.predicate == "calls_procedure"}
+    far = calls[node_id("procedure", other.unit_id)]
+    assert far.evidence == (EvidenceRef(doc_id=D1, start=9, end=16),
+                            EvidenceRef(doc_id=D2, start=0, end=len(texts[D2])))
+    near = calls[node_id("procedure", local.unit_id)]
+    assert {r.doc_id for r in near.evidence} == {D1} and len(near.evidence) == 1
+    ends = [e for e in edges if e.predicate == "next_step" and e.dst.endswith("#s3")]
+    assert len(ends) == 1 and len(ends[0].evidence) == 1    # into the end step: its source only
+
+
+def test_inputs_record_the_index_dedup_and_patterns(gov_store, tmp_path):
+    import hashlib
+
+    from adr_store.graph.sources.common import PATTERNS_PATH
+
+    inputs = graph_inputs(gov_store.path)
+    assert inputs.index_fingerprint and inputs.dedup_id
+    assert inputs.patterns_sha256 == hashlib.sha256(PATTERNS_PATH.read_bytes()).hexdigest()
+    graph_id, m = write_graph(tmp_path, built(gov_store), None)
+    assert (m.index_fingerprint, m.dedup_id, m.patterns_sha256) == (
+        inputs.index_fingerprint, inputs.dedup_id, inputs.patterns_sha256)
+    # no index at all: absent, recorded as None, and no near-duplicates
+    bare = tmp_path / "bare"
+    shutil.copytree(gov_store.path, bare, ignore=shutil.ignore_patterns("graph", "index"))
+    none = graph_inputs(bare)
+    assert (none.index_fingerprint, none.dedup_id) == (None, None)
+    assert not edges_of(build_graph(none), "near_duplicate_of")
+
+
+@pytest.mark.parametrize("damage", ["dedup", "index"])
+def test_a_damaged_index_or_dedup_overlay_fails_the_build(gov_store, tmp_path, damage):
+    store = tmp_path / "s"
+    shutil.copytree(gov_store.path, store, ignore=shutil.ignore_patterns("graph"))
+    if damage == "dedup":
+        (overlay,) = (store / "dedup").rglob("*.json")
+        overlay.write_text("{}", encoding="utf-8")
+    else:
+        (store / "index" / "active.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(GraphError, match="cannot be read"):
+        graph_inputs(store)
 
 
 def test_supersedes_links_versions_and_as_of_picks_the_version_in_force(gov_store):  # T4

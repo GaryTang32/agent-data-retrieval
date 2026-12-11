@@ -53,7 +53,10 @@ class GraphManifest(BaseModel):
     snapshot: str
     tables_id: str | None
     units_id: str | None
+    index_fingerprint: str | None  # the active index whose chunks near-duplicates lift
+    dedup_id: str | None           # the dedup overlay of those chunks
     predicates_sha256: str
+    patterns_sha256: str           # config/graph/patterns.json
     code_version: str
     seq: int
     parent: str | None
@@ -73,6 +76,9 @@ class BuiltGraph:
     shards: dict[str, tuple[list[Node], list[Edge]]]
     cross: dict[str, list[Edge]]
     predicates_sha256: str
+    patterns_sha256: str
+    index_fingerprint: str | None = None
+    dedup_id: str | None = None
     code_version: str = CODE_VERSION
 
 
@@ -181,7 +187,9 @@ def write_graph(store_path: Path, built: BuiltGraph,
     files[lexicon.path] = data
     manifest = GraphManifest(
         corpus=built.corpus, snapshot=built.snapshot, tables_id=built.tables_id,
-        units_id=built.units_id, predicates_sha256=built.predicates_sha256,
+        units_id=built.units_id, index_fingerprint=built.index_fingerprint,
+        dedup_id=built.dedup_id, predicates_sha256=built.predicates_sha256,
+        patterns_sha256=built.patterns_sha256,
         code_version=built.code_version, seq=seq, parent=parent, shards=shards, cross=cross,
         history=history, lexicon=lexicon,
         counts={"nodes": len(nodes), "edges": len(seen), "history": len(kept),

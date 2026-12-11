@@ -54,7 +54,7 @@ E3 = edge("cites", P1.node_id, P3.node_id)
 
 def built(edges, nodes=(P1, P2, P3), doc="d1"):
     return BuiltGraph(corpus="c", snapshot="s", tables_id=None, units_id=None,
-                      predicates_sha256="0" * 64, cross={},
+                      predicates_sha256="0" * 64, patterns_sha256="1" * 64, cross={},
                       shards={doc: (list(nodes), list(edges))})
 
 
@@ -167,7 +167,7 @@ def test_reappearing_edge_keeps_its_closed_intervals(tmp_path):
 def test_same_node_with_different_content_in_two_shards_is_refused(tmp_path):
     other = node("provision", "a", labels=["different"])
     b = BuiltGraph(corpus="c", snapshot="s", tables_id=None, units_id=None,
-                   predicates_sha256="0" * 64, cross={},
+                   predicates_sha256="0" * 64, patterns_sha256="1" * 64, cross={},
                    shards={"d1": ([P1], []), "d2": ([other], [])})
     with pytest.raises(GraphError):
         write_graph(tmp_path, b, parent=None)

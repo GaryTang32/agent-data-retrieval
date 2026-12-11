@@ -12,6 +12,9 @@ document's shard, any other in the cross shard keyed by the first 16 hex of the 
 sorted evidence document ids, one per line. `docs` restricts the shards returned to those
 documents and the cross shards that touch them (incremental builds, Task 3); the whole graph is
 still built and checked. No model is called and nothing depends on the clock or on hash order.
+Every mutable input is recorded in `Inputs` and the manifest: the units and tables ids, the
+active index and dedup overlay whose chunks the near-duplicates lift (None only when absent;
+a damaged or mismatched one fails the build) and the hash of the pattern file.
 """
 
 from __future__ import annotations
@@ -35,7 +38,8 @@ from adr_store.graph.model import (
     load_predicates,
 )
 from adr_store.graph.overlay import BuiltGraph
-from adr_store.store import Store
+from adr_store.graph.sources.common import PATTERNS_PATH
+from adr_store.store import Store, StoreError
 from adr_store.tables import overlay as tables_overlay
 from adr_store.tables.overlay import TablesError
 from adr_store.tables.provenance import RowRecord
@@ -52,12 +56,40 @@ class Inputs:
     snapshot: str
     tables_id: str | None
     units_id: str
+    index_fingerprint: str | None   # the active index (None: the store has none)
+    dedup_id: str | None            # the dedup overlay of its chunks (None: there is none)
+    patterns_sha256: str            # config/graph/patterns.json
+
+
+def _index_and_dedup(store_path: Path, snapshot: str):
+    """(the active index, the dedup overlay of its chunks), each None only when absent: no
+    `index/active.json`, or no overlay for the index's chunks. Anything else (an index of
+    another snapshot, a damaged index or overlay) is a GraphError."""
+    from adr_store import dedup, tools
+    from adr_store.retrieval.index import chunk_content_sha256
+
+    if not (Path(store_path) / "index" / "active.json").is_file():
+        return None, None
+    try:
+        idx = tools.Tools(store_path).active_index()
+    except (tools.ToolError, StoreError, ValueError, OSError) as e:
+        raise GraphError(f"{store_path}: the active index cannot be read: {e}") from e
+    if idx.snapshot != snapshot:
+        raise GraphError(f"{store_path}: the active index is of snapshot {idx.snapshot[:12]}, "
+                         f"units/HEAD of {snapshot[:12]}; run `adr index` again")
+    try:
+        dd = dedup.load_overlay(store_path, snapshot, idx.chunker,
+                                chunk_content_sha256(idx.chunks.values()))
+    except (StoreError, ValueError, OSError) as e:
+        raise GraphError(f"{store_path}: the dedup overlay cannot be read: {e}") from e
+    return idx, dd
 
 
 def graph_inputs(store_path: Path) -> Inputs:
-    """The inputs of a graph build: the corpus and snapshot of `units/HEAD`, and `tables/HEAD`
-    when there is one. Refuses (GraphError NO_UNITS) a store without units/HEAD, and a
-    tables/HEAD of another snapshot."""
+    """The inputs of a graph build: the corpus and snapshot of `units/HEAD`, `tables/HEAD`
+    when there is one, the active index and its dedup overlay when there are (`_index_and_dedup`)
+    and the hash of the pattern file. Refuses (GraphError NO_UNITS) a store without units/HEAD,
+    and a tables/HEAD of another snapshot."""
     store_path = Path(store_path)
     units_id = units_overlay.read_units_head(store_path)
     if units_id is None:
@@ -71,8 +103,12 @@ def graph_inputs(store_path: Path) -> Inputs:
             raise GraphError(f"{store_path}: tables/HEAD {tables_id[:12]} describes snapshot "
                              f"{tm.snapshot[:12]}, units/HEAD {units_id[:12]} snapshot "
                              f"{m.snapshot[:12]}")
+    idx, dd = _index_and_dedup(store_path, m.snapshot)
     return Inputs(store_path=store_path, corpus=m.corpus, snapshot=m.snapshot,
-                  tables_id=tables_id, units_id=units_id)
+                  tables_id=tables_id, units_id=units_id,
+                  index_fingerprint=None if idx is None else idx.fingerprint,
+                  dedup_id=None if dd is None else dd.overlay_id,
+                  patterns_sha256=_sha256_file(PATTERNS_PATH))
 
 
 @dataclass
@@ -94,24 +130,17 @@ class SourceCtx:
         return texts[doc_id]
 
 
-def _dedup_of(store_path: Path, snapshot: str
-              ) -> tuple[DedupOverlay | None, dict[str, StoreChunk]]:
-    """The dedup overlay of the active index's chunks and those chunks, when the store has an
-    active index of `snapshot` with an overlay; else (None, {})."""
-    from adr_store import dedup, tools
-    from adr_store.retrieval.index import chunk_content_sha256
-
-    try:
-        idx = tools.Tools(store_path).active_index()
-    except (tools.ToolError, ValueError, OSError):
+def _dedup_of(inputs: Inputs) -> tuple[DedupOverlay | None, dict[str, StoreChunk]]:
+    """The recorded dedup overlay and the chunks of the recorded index; GraphError when either
+    is no longer the one `inputs` names."""
+    if inputs.index_fingerprint is None:
         return None, {}
-    if idx.snapshot != snapshot:
-        return None, {}
-    dd = dedup.load_overlay(store_path, snapshot, idx.chunker,
-                            chunk_content_sha256(idx.chunks.values()))
-    if dd is None:
-        return None, {}
-    return dd.overlay, dict(idx.chunks)
+    idx, dd = _index_and_dedup(inputs.store_path, inputs.snapshot)
+    found = (None if idx is None else idx.fingerprint, None if dd is None else dd.overlay_id)
+    if found != (inputs.index_fingerprint, inputs.dedup_id):
+        raise GraphError(f"{inputs.store_path}: the active index or dedup overlay changed since "
+                         f"the inputs were read")
+    return (None, {}) if dd is None else (dd.overlay, dict(idx.chunks))
 
 
 def load_ctx(inputs: Inputs, docs: frozenset[str] | None = None) -> SourceCtx:
@@ -128,7 +157,7 @@ def load_ctx(inputs: Inputs, docs: frozenset[str] | None = None) -> SourceCtx:
                 tables[t.table] = tables_overlay.load_rows(path, tm, t.table)
             except TablesError as e:
                 raise GraphError(str(e)) from e
-    dd, chunks = _dedup_of(path, inputs.snapshot)
+    dd, chunks = _dedup_of(inputs)
     return SourceCtx(inputs=inputs, store=store, units=units, tables=tables,
                      applicability=ap.load_overlay(path, inputs.snapshot), dedup=dd,
                      docs=docs, chunks=chunks)
@@ -172,8 +201,12 @@ def cross_key(edge: Edge) -> str:
     return hashlib.sha256("\n".join(docs).encode("utf-8")).hexdigest()[:16]
 
 
-def predicates_sha256(path: Path = PREDICATES_PATH) -> str:
+def _sha256_file(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def predicates_sha256(path: Path = PREDICATES_PATH) -> str:
+    return _sha256_file(path)
 
 
 def _sources() -> dict[str, tuple[Callable[[SourceCtx], Emitted], ...]]:
@@ -223,4 +256,6 @@ def build_graph(inputs: Inputs, *, docs: frozenset[str] | None = None) -> BuiltG
                       tables_id=inputs.tables_id, units_id=inputs.units_id,
                       shards={k: shards[k] for k in sorted(shards)},
                       cross={k: cross[k] for k in sorted(cross)},
-                      predicates_sha256=predicates_sha256())
+                      predicates_sha256=predicates_sha256(),
+                      patterns_sha256=inputs.patterns_sha256,
+                      index_fingerprint=inputs.index_fingerprint, dedup_id=inputs.dedup_id)
