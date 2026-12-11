@@ -1,9 +1,11 @@
 """Extractive evidence-first pages (Phase 5 spec §9.3, §14.1 `p5-pages`, §16.2 L5; rulings P8, P12
-and P23; Task 8): which concepts get a page (full-graph degree), what a page holds (claims that
-are verbatim spans, each with its source), pages in the graph build (`pages.jsonl`, listed in the
-manifest, recomputed by every full or incremental build), a caller's pages (only claims from
-visible evidence, no page without a visible concept and a visible claim), `/concepts/` in the
-navigation tree, and the `p5-pages` retrieval system with L5's item selection.
+and P23; Task 8): which concepts get a page (by degree in the caller's visible graph, chosen per
+view), what a page holds (claims that are verbatim spans, each with its source; labels and
+matches from the caller's view only), page candidates in the graph build (`pages.jsonl`, listed
+in the manifest, recomputed globally by every full or incremental build), a caller's pages (only
+claims from visible evidence, no page without a visible concept and a visible claim),
+`/concepts/` in the navigation tree and its N1 lint, and the `p5-pages` retrieval system with
+L5's item selection.
 
 The stores are `graph_fixtures.make_gov_graph_store` (per-document access: acme-0 lacks FR
 2025-20002, acme-1 FR 2025-20001, globex-0 sees the IRM chapter only) and its copies. Every index
@@ -214,8 +216,15 @@ def test_every_claim_reslices_and_no_free_text(gov_store):
     # Register title that names it (a heading that re-slices)
     bridge = next(p for p in g.pages if p.title == "Drawbridge"
                   and p.claims[0].evidence.doc_id == DOC_117_NEW)
-    by_kind = {k: [c for c in bridge.claims if c.kind == k] for k in pg.CLAIM_KINDS}
+    # the build stores no label: a definition's or use's other end by id, cited in a view
+    assert all(c.cite == "" and c.other for c in bridge.claims
+               if c.kind in ("definition", "used_by"))
+    assert all(c.keys for c in bridge.claims if c.kind == "named_in")
+    shown = pg.page_for_view(bridge, visible(g, None, as_of=None, include_superseded=True,
+                                             known_at=None))
+    by_kind = {k: [c for c in shown.claims if c.kind == k] for k in pg.CLAIM_KINDS}
     assert by_kind["definition"][0].text.startswith("Drawbridge means")
+    assert by_kind["definition"][0].cite == "§ 117.4 Definitions."
     cites = [c.cite for c in by_kind["used_by"]]
     assert "33 CFR 117.5(p1)" in cites and cites == sorted(cites)
     assert any(c.evidence.doc_id == DOC_FR1 and "Drawbridge" in c.text
@@ -259,10 +268,12 @@ def test_page_for_view_drops_hidden_claims_and_empty_pages(gov_store):
     assert seen is not None and seen.title == "Drawbridge"
     spans = [(c.evidence.doc_id, c.evidence.start, c.evidence.end) for c in seen.claims]
     assert len(spans) == len(set(spans)) <= pg.MAX_CLAIMS
-    first: dict[tuple, pg.Claim] = {}
-    for c in bridge.claims:      # every source visible here: the first claim of each span
-        first.setdefault((c.evidence.doc_id, c.evidence.start, c.evidence.end), c)
-    assert seen.claims == tuple(first.values())[:pg.MAX_CLAIMS]
+    # every source visible here: each stored span once, ordered with the view's citations
+    assert set(spans) == {(c.evidence.doc_id, c.evidence.start, c.evidence.end)
+                          for c in bridge.claims}
+    assert list(seen.claims) == sorted(seen.claims, key=pg._sort_key)
+    stored = {(c.kind, c.text, c.evidence, c.via) for c in bridge.claims}
+    assert all((c.kind, c.text, c.evidence, c.via) in stored for c in seen.claims)
     assert len(bridge.claims) > len(seen.claims)     # the defines span is the definition's
     # FR 2025-20001 hidden: its claims (a title naming the concept) go, the page stays
     no_fr1 = visible(g, docs - {DOC_FR1}, as_of=None, include_superseded=True, known_at=None)
@@ -300,17 +311,122 @@ def test_page_for_view_drops_hidden_claims_and_empty_pages(gov_store):
     doc = Node(node_id=node_id("document", "d"), kind="document", labels=("D",), evidence=(),
                attrs={"doc_id": "d"})
     page = pg.Page(node_id("page", c.node_id), c.node_id, "term 001", (
-        pg.Claim("used_by", "x", used.evidence[0], used.edge_id, "1 CFR 1.1"),
-        pg.Claim("used_by", "y", ended.evidence[0], ended.edge_id, "1 CFR 1.1")))
+        pg.Claim("used_by", "x", used.evidence[0], used.edge_id, other=p.node_id),
+        pg.Claim("used_by", "y", ended.evidence[0], ended.edge_id, other=p.node_id)))
     v = view_of("g", [c, p, doc], [used])
     assert [x.text for x in pg.page_for_view(page, v).claims] == ["x"]
     assert pg.page_for_view(page, view_of("g", [c, p, doc], [])) is None
     # the title is the visible label, and MAX_CLAIMS caps the claims
     many = pg.Page(page.page_id, c.node_id, "a hidden label", tuple(
         pg.Claim("used_by", "x", EvidenceRef(doc_id="d", start=i, end=i + 1), used.edge_id,
-                 "") for i in range(5, 5 + 2 * pg.MAX_CLAIMS)))
+                 other=p.node_id) for i in range(5, 5 + 2 * pg.MAX_CLAIMS)))
     capped = pg.page_for_view(many, view_of("g", [c, p, doc], [used]))
     assert capped.title == "term 001" and len(capped.claims) == pg.MAX_CLAIMS
+    assert {x.cite for x in capped.claims} == {"1 CFR 1.1"}     # the view's label of the card
+
+
+def _two_doc_graph(hidden_heading: str = "On the Secret matter"):
+    """A synthetic gov graph of documents d (visible) and h (hidden): a provision p stated in
+    both, whose byte-smallest label "A hidden cite" is h's only (its d label is "B visible
+    cite"), used by concept c (in d, labels "Term" from d and "Secret" from h); a section of d
+    titled `hidden_heading` (naming c only through the hidden label) and one titled
+    "Term rules"; d's document holds c's unit (its definition)."""
+    text = {"d": "Term means a thing.\nTerm rules\n" + hidden_heading + "\nB visible cite",
+            "h": "Secret means it.\nA hidden cite"}
+    td, th = text["d"], text["h"]
+
+    def ref(d, part):
+        i = text[d].index(part)
+        return EvidenceRef(doc_id=d, start=i, end=i + len(part))
+
+    def sec(key, title):
+        r = ref("d", title)
+        return Node(node_id=node_id("section", key), kind="section", labels=(title,),
+                    evidence=(), attrs={"doc_id": "d", "start": r.start, "end": r.end})
+
+    c_d = Node(node_id="concept:c", kind="concept", labels=("Term",),
+               evidence=(ref("d", "Term means a thing."),))
+    c_h = Node(node_id="concept:c", kind="concept", labels=("Secret",),
+               evidence=(ref("h", "Secret means it."),))
+    p_d = Node(node_id="provision:p", kind="provision", labels=("B visible cite",),
+               evidence=(ref("d", "B visible cite"),))
+    p_h = Node(node_id="provision:p", kind="provision", labels=("A hidden cite",),
+               evidence=(ref("h", "A hidden cite"),))
+    s1, s2 = sec("s1", "Term rules"), sec("s2", hidden_heading)
+    rows = [("d", _doc_node("d")), ("h", _doc_node("h")), ("d", c_d), ("h", c_h), ("d", p_d),
+            ("h", p_h), ("d", s1), ("d", s2)]
+    from adr_store.graph.model import merge_contributions
+
+    nodes = merge_contributions(rows)
+    ev = (ref("d", "B visible cite"),)
+    uses = Edge(edge_id=edge_id("uses_term", "provision:p", "concept:c", ev),
+                predicate="uses_term", src="provision:p", dst="concept:c", evidence=ev,
+                valid_from=None, valid_to=None, valid_reason="envelope", recorded_from=1)
+    dv = (ref("d", "Term means a thing."),)
+    unit = Edge(edge_id=edge_id("has_unit", "document:d", "concept:c", dv), predicate="has_unit",
+                src="document:d", dst="concept:c", evidence=dv, valid_from=None, valid_to=None,
+                valid_reason="envelope", recorded_from=1)
+    cands = pg.pages_of(nodes, [uses, unit], "gov", lambda d: {"d": td, "h": th}[d])
+    contributions: dict[str, list] = {}
+    for d, n in sorted(rows, key=lambda r: r[0]):
+        contributions.setdefault(n.node_id, []).append((d, n))
+    manifest = type("M", (), {"corpus": "gov"})()
+    return Graph("2" * 64, manifest, nodes, (uses, unit), {},
+                 {k: tuple(v) for k, v in contributions.items()}, tuple(cands))
+
+
+def test_page_content_comes_from_the_view_not_hidden_labels():
+    """A node several documents state has the byte-smallest label first in the whole graph,
+    possibly a hidden document's: a citation is the label the view shows; a title naming the
+    concept only through a label a hidden document gives it is not a claim for that caller;
+    the page equals the page built from the visible documents alone."""
+    g = _two_doc_graph()
+    assert g.nodes["provision:p"].labels[0] == "A hidden cite"        # hidden, byte-smallest
+    assert set(g.nodes["concept:c"].labels) == {"Term", "Secret"}
+    page = g.pages[0]
+    assert all("hidden cite" not in x.cite for x in page.claims)       # nothing stored
+    full = visible(g, None, as_of=None, include_superseded=True, known_at=None)
+    mine = visible(g, frozenset({"d"}), as_of=None, include_superseded=True, known_at=None)
+    cites = {x.cite for x in full.pages[0].claims if x.kind == "used_by"}
+    assert cites == {"A hidden cite"}
+    seen = mine.pages[0]
+    assert {x.cite for x in seen.claims if x.kind == "used_by"} == {"B visible cite"}
+    named = [x.text for x in seen.claims if x.kind == "named_in"]
+    assert named == ["Term rules"]                                 # not "On the Secret matter"
+    assert "On the Secret matter" in [x.text for x in full.pages[0].claims]
+    rendered = pg.render_page(seen)
+    assert "hidden" not in rendered.lower() and "Secret" not in rendered
+    # the same as the page of the graph of d alone, built from d alone
+    from adr_store.graph.model import merge_contributions
+
+    alone = merge_contributions((d, n) for rows in g.contributions.values() for d, n in rows
+                                if d == "d")
+    own = pg.pages_of(alone, g.edges, "gov", lambda d: {"d": _two_doc_text()}[d])
+    g_d = Graph("3" * 64, g.manifest, alone, g.edges, {},
+                {k: tuple(r for r in v if r[0] == "d") for k, v in g.contributions.items()},
+                tuple(own))
+    ref = visible(g_d, None, as_of=None, include_superseded=True, known_at=None)
+    assert ref.pages == mine.pages
+
+
+def _two_doc_text() -> str:
+    return "Term means a thing.\nTerm rules\nOn the Secret matter\nB visible cite"
+
+
+def test_lint_reads_page_titles_and_citations_not_quoted_claims():
+    """N1's hidden-title check reads a concept page's title, sources and citations but not its
+    quoted claim text (re-sliced from visible evidence): a visible document quoting a hidden
+    document's title passes; a citation showing it fails."""
+    g = _two_doc_graph()
+    view = visible(g, frozenset({"d"}), as_of=None, include_superseded=True, known_at=None)
+    tree._TREES.clear()
+    quoted = "Term means a thing"    # quoted verbatim by the page's definition claim only
+    assert any(quoted in x.text for x in view.pages[0].claims)
+    assert tree.lint(view, [], frozenset({quoted}))["hidden_titles"] == 0
+    cited = "B visible cite"         # shown as a citation (the card's label)
+    assert tree.lint(view, [], frozenset({cited}))["hidden_titles"] > 0
+    assert not tree.lint(view, [], frozenset({cited}))["ok"]
+    tree._TREES.clear()
 
 
 # -- the tree -------------------------------------------------------------------------------------

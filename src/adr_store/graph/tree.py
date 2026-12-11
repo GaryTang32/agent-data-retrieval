@@ -549,11 +549,25 @@ def browse_page(view: GraphView, facets: list[FacetCheck], path: object, page: o
     return tree_of(view, facets).page(path, page)
 
 
+def _scanned(path: str, text: str) -> str:
+    """What the hidden-title check reads of a file: all of it, except a concept page's quoted
+    claim text (`pages.QUOTE` lines), which is re-sliced from visible evidence and may quote any
+    title; its title, ids, headings, sources and citations are read."""
+    from adr_store.graph.pages import QUOTE
+
+    if not (path.startswith(f"/{CONCEPTS}/") and path.endswith(".md")) or \
+            path.rsplit("/", 1)[1].startswith("index"):
+        return text
+    return "\n".join(line for line in text.split("\n") if not line.startswith(QUOTE))
+
+
 def lint(view: GraphView, facets: list[FacetCheck], hidden_titles: frozenset[str]) -> dict:
     """N1 on the view's tree: page sizes, links (every link of every index page resolves to a
     page, directory or leaf), reachability from the root by links (every visible document's
     directory at level `MAX_DEPTH` or less) and hidden titles (none of `hidden_titles` occurs in
-    any file). Counts only; `ok` when every check holds."""
+    any file: listings, headers and titles, a concept page's title, sources and citations, but
+    not its quoted claim text, re-sliced from visible evidence, `_scanned`). Counts only; `ok`
+    when every check holds."""
     t = tree_of(view, facets)
     files = t.files()
     sizes = [len(text.encode("utf-8")) for path, listing in t.dirs.items()
@@ -579,7 +593,8 @@ def lint(view: GraphView, facets: list[FacetCheck], hidden_titles: frozenset[str
                 elif full not in files:
                     broken += 1
     docs = set(t.docs)
-    found = sum(1 for text in files.values() for x in hidden_titles if x and x in text)
+    found = sum(1 for path, text in files.items() for x in hidden_titles
+                if x and x in _scanned(path, text))
     report = {"directories": len(t.dirs), "pages": len(sizes), "leaves": len(t.leaves),
               "documents": len(docs), "reachable": len(docs & set(doc_level)),
               "unreachable": len(docs - set(doc_level)),

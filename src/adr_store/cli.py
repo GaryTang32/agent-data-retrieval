@@ -1456,6 +1456,8 @@ def _graph_build(a: argparse.Namespace) -> int:
                              "shards_rebuilt": list(cost.shards_rebuilt),
                              "cross_rebuilt": list(cost.cross_rebuilt),
                              "docs_processed": len(cost.docs_processed),
+                             "pages_total": cost.pages_total,
+                             "pages_changed": list(cost.pages_changed),
                              "seconds": round(cost.seconds, 3)}
         print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
@@ -1470,7 +1472,9 @@ def _graph_build(a: argparse.Namespace) -> int:
         print(f"  incremental since {a.since[:12]}: {len(cost.shards_rebuilt)} shard(s) and "
               f"{len(cost.cross_rebuilt)} cross shard(s) rebuilt, {len(cost.docs_processed)} "
               f"document(s) processed; rows recomputed {cost.rows_recomputed} of "
-              f"{cost.rows_total} ({100 * cost.ratio:.2f}%) in {cost.seconds:.1f} s")
+              f"{cost.rows_total} shard rows ({100 * cost.ratio:.2f}%) in {cost.seconds:.1f} s; "
+              f"pages recomputed globally {cost.pages_total}, {len(cost.pages_changed)} "
+              f"changed")
     _print_graph_counts(graph_overlay.load_graph(a.store, graph_id))
     return 0
 

@@ -14,11 +14,12 @@ an absent document node. The concept pages (Task 8) are probed through `browse` 
 calls name `/concepts/`, the page (in the operator's tree, `page_places`) of a concept the hidden
 document contributes to (a concept visible only through it must have no page) and of a page
 quoting it (its claims must never appear); an equivalence call on a concept node names
-`/concepts/` or its page. A reference store's page candidates are the store's build's, cut to
-the view's documents (`restrict`); which pages a caller has is chosen on the caller's view (by
-degree in the view, `pages.view_page_worthy`), so the store and the reference agree by
-construction, and the exported trees hold every page, so S1 compares the caller's `/concepts/`
-listing and pages byte for byte with the reference's.
+`/concepts/` or its page. A reference store's pages are built from the view's documents alone
+(`restrict`, `build.restricted_pages`), not cut from the store's, and which pages a caller has
+is chosen on each side's own view (by degree in the view, `pages.view_page_worthy`). The
+exported trees hold every page, so S1 compares the caller's `/concepts/` listing and pages
+byte for byte with pages that never saw a hidden document: a page whose content came from one
+(a label in a citation, a title matched through a hidden label) differs.
 
 **Exported trees** (`export_cases`, S1, run by the leak and equivalence runners when `browse` is
 probed). Each view's tree is exported (`Tools.tree_view`, `tree.export_tree`) on the store and on
@@ -35,7 +36,8 @@ files copied (`keep_fresh` writes the ACL), without its graph or log, so the pro
 the store. Its graph/HEAD is the store's full graph build restricted to the view's documents:
 `restrict(build_graph(graph_inputs(store)), view docs)`, which is `build_graph(..., docs=view
 docs)` (the shards of a full build, filtered) with the cross shards kept only when every document
-of their evidence is the view's (the whole graph is built once per run and restricted per view).
+of their evidence is the view's (the whole graph is built once per run and restricted per view),
+and pages built from those shards alone (`build.restricted_pages`), never cut from the store's.
 When the store's graph/HEAD has parents, each earlier build of the chain is written first,
 restricted the same way from its stored shards, so the reference has the same build numbers,
 recorded times and history (`graph_neighbors(history=True)`, `known_at`). `graph-view.json`,
@@ -185,7 +187,7 @@ from adr_store import tools_graph as tg
 from adr_store.graph import facets as facets_mod
 from adr_store.graph import tree as tree_mod
 from adr_store.graph import view as graph_view
-from adr_store.graph.build import build_graph, graph_inputs
+from adr_store.graph.build import build_graph, graph_inputs, restricted_pages
 from adr_store.graph.model import Edge, Node, load_predicates, node_id
 from adr_store.graph.overlay import (
     GRAPH_DIR,
@@ -200,7 +202,6 @@ from adr_store.graph.overlay import (
     read_graph_head,
     write_graph,
 )
-from adr_store.graph.pages import cut_pages
 from adr_store.store import Store
 from adr_store.tools import AccessDenied, ToolError, Tools
 
@@ -817,17 +818,19 @@ def stored_built(store_path: Path, graph_id: str) -> BuiltGraph:
                       code_version=m.code_version, pages=pages)
 
 
-def restrict(built: BuiltGraph, docs: frozenset[str]) -> BuiltGraph:
+def restrict(built: BuiltGraph, docs: frozenset[str], text: Callable[[str], str]
+             ) -> BuiltGraph:
     """`built` with the shards of `docs`, the cross shards whose every evidence document is
-    one of `docs` (`build_graph(docs=...)` keeps those touching `docs`) and its pages cut to
-    `docs` (`pages.cut_pages`: the claims in `docs`, the pages of the concepts those shards
-    hold). The pages are the full build's (P12: page-worthiness is the whole graph's), cut."""
+    one of `docs` (`build_graph(docs=...)` keeps those touching `docs`), and pages built from
+    those alone (`build.restricted_pages`, the stored text read through `text`), never cut from
+    `built`'s: a page whose content came from a hidden document (a label, a match) differs
+    from the reference's. A build without pages keeps none."""
     cross = {k: es for k, es in built.cross.items()
              if all(r.doc_id in docs for e in es for r in e.evidence)}
     shards = {d: v for d, v in built.shards.items() if d in docs}
-    held = {n.node_id for ns, _ in shards.values() for n in ns if n.kind == "concept"}
-    return dataclasses.replace(built, shards=shards, cross=cross,
-                               pages=cut_pages(built.pages, docs, held))
+    pages = None if built.pages is None else restricted_pages(shards, cross, docs,
+                                                              built.corpus, text)
+    return dataclasses.replace(built, shards=shards, cross=cross, pages=pages)
 
 
 WRITTEN = ("acl",)          # the store's directories a reference writes (`keep_fresh`): copied
@@ -909,10 +912,23 @@ class GraphReferences:
         self._view_of = {u: v for v in self.views for u in v.users}
         self._paths: dict[str, Path] = {}
         self._built: BuiltGraph | None = None
+        self._texts: dict[str, dict[str, str]] = {}
         self.offsets: dict[Path, int] = {}
         self.calls0: dict[Path, int] = {}
         self.info: list[dict] = []
         self.how: dict[str, str] = {}
+
+    def text(self, snapshot: str) -> Callable[[str], str]:
+        """A document's stored text in the store's content snapshot `snapshot` (memoised)."""
+        store = Store.open(self.ctx.store_path, snapshot)
+        texts: dict[str, str] = self._texts.setdefault(snapshot, {})
+
+        def text(doc_id: str) -> str:
+            if doc_id not in texts:
+                texts[doc_id] = store.text(doc_id)
+            return texts[doc_id]
+
+        return text
 
     def built(self) -> BuiltGraph:
         """The store's graph built by code (once per run)."""
@@ -962,9 +978,12 @@ class GraphReferences:
         _copy_store(self.ctx.store_path, path)
         parent = None
         for gid in self.ctx.chain[:-1]:
-            parent, _ = write_graph(path, restrict(stored_built(self.ctx.store_path, gid),
-                                                   v.docs), parent)
-        graph_id, _ = write_graph(path, restrict(self.built(), v.docs), parent)
+            old = stored_built(self.ctx.store_path, gid)
+            parent, _ = write_graph(path, restrict(old, v.docs, self.text(old.snapshot)),
+                                    parent)
+        built = self.built()
+        graph_id, _ = write_graph(path, restrict(built, v.docs, self.text(built.snapshot)),
+                                  parent)
         _set_graph_head(path, graph_id)
         tp.keep_fresh(path, self.directory, self.policy, self.clock)
         f.write_text(json.dumps({**rec, "graph": graph_id}, indent=2, sort_keys=True) + "\n",

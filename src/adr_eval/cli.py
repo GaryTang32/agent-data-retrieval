@@ -825,7 +825,10 @@ def _graph_update(a: argparse.Namespace) -> int:
     reasons = Counter(x["reason"] for x in res["excluded"])
     print(f"{out} (graph-update, {res['corpus']}): {len(res['draws'])} draw(s) of "
           f"{res['per_draw']} of {res['eligible']} eligible document(s); rows recomputed "
-          f"median {100 * res['median_ratio']:.2f}%, max {100 * res['max_ratio']:.2f}%; "
+          f"median {100 * res['median_ratio']:.2f}% (shard rows), max "
+          f"{100 * res['max_ratio']:.2f}%; pages recomputed globally every build "
+          f"{res['draws'][-1]['pages_total'] if res['draws'] else 0} (changed per draw: "
+          f"{', '.join(str(r['pages_changed']) for r in res['draws']) or '-'}); "
           f"locality {'ok' if res['locality_ok'] else 'BROKEN'}; identical to a full build "
           f"{'yes' if res['identical'] else 'NO'}; T5 {'passed' if res['passed'] else 'failed'}")
     print(f"  excluded {len(res['excluded'])}: " + (", ".join(

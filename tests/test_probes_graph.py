@@ -142,9 +142,13 @@ def test_references_hold_the_view_graph(store, views_root):
         assert all(r.doc_id in v.docs for e in g.edges for r in e.evidence)
         # the restriction is build_graph(docs=view) with cross shards of the view alone
         built = build_graph(graph_inputs(store.path), docs=v.docs)
-        assert pg.restrict(full, v.docs) == dataclasses.replace(built, cross={
-            k: es for k, es in built.cross.items()
-            if all(r.doc_id in v.docs for e in es for r in e.evidence)})
+        assert pg.restrict(full, v.docs, refs.text(full.snapshot)) == dataclasses.replace(
+            built, cross={k: es for k, es in built.cross.items()
+                          if all(r.doc_id in v.docs for e in es for r in e.evidence)})
+        # the reference's pages are built from the view's documents alone, not cut from the
+        # store's: no claim, citation or match there comes from a hidden document
+        assert all(c.evidence.doc_id in v.docs for p in g.pages for c in p.claims)
+        assert {p.concept_id for p in g.pages} <= set(g.nodes)
     info = {i["path"]: i for i in refs.info}
     assert len(info) == 3 and all(i["graph"] != ctx.graph_id or i["documents"] == len(
         ctx.store.doc_ids()) for i in info.values())
@@ -292,6 +296,44 @@ def test_a_page_showing_hidden_claims_is_caught(store, views_root, monkeypatch):
     assert not res["pass"] and res["summary"]["families"]["browse"]["leaks"] > 0
     ex = res["summary"]["exported_tree"]
     assert ex["leaks"] > 0 and ex["leak_kinds"]["id_outside_view"] > 0
+
+
+def test_a_hidden_label_in_a_citation_is_caught(store, views_root, monkeypatch):
+    """Content a stored page took from a hidden document (here: a citation showing the title
+    of a document whose claim the view drops) is not in the reference's pages, which are built
+    from the view's documents alone: S1 fails, in browse and in the exported trees."""
+    from adr_store.graph import pages as pages_mod
+    from adr_store.graph import tree as tree_mod
+
+    ctx = pg.graph_context(store.path)
+    titles = {n.attrs["doc_id"]: n.labels[0] for n in ctx.graph.nodes.values()
+              if n.kind == "document"}
+    real = pages_mod.page_for_view
+
+    def leaky(page, view):
+        shown = real(page, view)
+        hidden = [c for c in page.claims
+                  if node_id("document", c.evidence.doc_id) not in view.nodes]
+        if shown is None or not hidden:
+            return shown
+        title = titles[hidden[0].evidence.doc_id]
+        return dataclasses.replace(shown, claims=tuple(
+            dataclasses.replace(c, cite=title) for c in shown.claims))
+
+    refs = pg.GraphReferences(ctx, views_root, **kw(store))
+    for v in ctx.views:     # the references are built before the pages break
+        refs.path_of(v)
+    monkeypatch.setattr(pages_mod, "page_for_view", leaky)
+    graph_view._VIEWS.clear()
+    tree_mod._TREES.clear()
+    res = pg.run_graph_leaks(store.path, n=N_LEAK, views_root=views_root, refs=refs,
+                             tools=("browse",), **kw(store))
+    graph_view._VIEWS.clear()
+    tree_mod._TREES.clear()
+    assert not res["pass"] and res["summary"]["families"]["browse"]["leaks"] > 0
+    ex = res["summary"]["exported_tree"]
+    assert ex["leaks"] > 0 and ex["leak_kinds"]["differs"] > 0
+    assert ex["leak_kinds"]["hidden_title"] > 0
 
 
 def test_equivalence_detects_hidden_nodes(store, views_root, monkeypatch):

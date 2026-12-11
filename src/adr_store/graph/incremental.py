@@ -17,12 +17,15 @@ The builders run on exactly the documents of those shards (`SourceCtx.docs`), pl
 documents of the cross shards to redo; such a document's own shard, recomputed in passing, is
 compared with the stored one and rebuilt if it differs. This repeats until nothing more is
 rebuilt; every other shard is taken from the previous build as stored, and the merged graph
-passes `check_graph`. The pages (`pages.py`) are a global artifact: page-worthiness depends on
-the whole graph's degrees, so every build recomputes them from the merged graph, exactly as a full
-build does (`build.graph_pages`). `UpdateCost.rows_recomputed` counts every row the builders
-emitted over all rounds (node contributions plus edges) and each page that is new or differs
-from the parent's (`pages_changed`); `rows_total` counts the build's rows, pages included;
-`seconds` is wall time, reported only: it never enters an id or a build file. Locality (P22,
+passes `check_graph`. The pages (`pages.py`: a candidate per concept with a claim; which a
+caller sees is chosen per view, at serve time) are a global artifact recomputed on every build:
+every build, full or incremental, computes all of them from the merged graph
+(`build.graph_pages`), so an incremental build's pages are a full build's. T5 measures locality on
+the graph's shard rows only: `UpdateCost.rows_recomputed` counts every row the builders emitted
+over all rounds (node contributions plus edges) and `rows_total` the build's shard and cross-shard
+rows; the pages are reported beside them, never in either (`pages_total`, all recomputed, and
+`pages_changed`, the page ids new or different from the parent's). `seconds` is wall time,
+reported only: it never enters an id or a build file. Locality (P22,
 `locality_set`): nothing is rebuilt outside the added documents' shards, the shards holding a
 contribution touching a changed document or an edge to a vanished node, and the cross shards
 touching a changed document or holding an edge to a vanished node.
@@ -108,18 +111,20 @@ Shards = dict[str, tuple[list[Node], list[Edge]]]
 @dataclass(frozen=True)
 class UpdateCost:
     """What an incremental build recomputed: every row (node contribution or edge) the builders
-    emitted, over all its rounds, against the rows of the whole graph; the shards and cross
-    shards it rebuilt; the wall time (reported only); and the documents handed to the builders
+    emitted, over all its rounds, against the shard rows of the whole graph; the shards and
+    cross shards it rebuilt; the wall time (reported only); the documents handed to the builders
     (`SourceCtx.docs`; a builder also reads a document an edge's evidence shares with them,
-    such as a citing paper's)."""
+    such as a citing paper's); and, apart from the rows (T5 is on shard rows only), the pages:
+    all recomputed globally on every build (`pages_total`), and those new or changed."""
 
-    rows_recomputed: int
-    rows_total: int                       # node contributions, edges and pages
+    rows_recomputed: int                  # shard rows: node contributions and edges
+    rows_total: int                       # the build's shard and cross-shard rows
     shards_rebuilt: tuple[str, ...]
     cross_rebuilt: tuple[str, ...]
     seconds: float
     docs_processed: tuple[str, ...] = ()
     pages_changed: tuple[str, ...] = ()   # page ids new or changed in this build
+    pages_total: int = 0                  # pages in the build: every one recomputed
 
     @property
     def ratio(self) -> float:
@@ -262,12 +267,12 @@ def build_incremental(inputs: Inputs, prev_id: str) -> tuple[BuiltGraph, UpdateC
                           if old.get(p.page_id) != p)
     built = built_graph(inputs, shards, cross, pages)
     rows_total = sum(len(ns) + len(es) for ns, es in built.shards.values()) + sum(
-        len(es) for es in built.cross.values()) + len(pages)
-    cost = UpdateCost(rows_recomputed=emitted_rows + len(pages_changed), rows_total=rows_total,
+        len(es) for es in built.cross.values())
+    cost = UpdateCost(rows_recomputed=emitted_rows, rows_total=rows_total,
                       shards_rebuilt=tuple(sorted(d for d in rebuild if d in built.shards)),
                       cross_rebuilt=tuple(sorted(rebuilt_cross)),
                       seconds=time.perf_counter() - t0, docs_processed=tuple(sorted(docs)),
-                      pages_changed=pages_changed)
+                      pages_changed=pages_changed, pages_total=len(pages))
     return built, cost
 
 
@@ -554,8 +559,9 @@ def t5_run(store_path: Path, scratch: Path, draws: int = 10, base_seed: int = 20
     """T5 over `draws` seeded draws (module docstring), in `scratch` (an empty or new
     directory; the draw copies are removed after each draw): the eligible count and the
     excluded documents with their reasons; per draw the documents drawn and their new ids, rows
-    recomputed and in total, the ratio, the shards rebuilt, locality and identity, and the
-    times; over the draws the median and maximum ratio and whether T5 passed (locality and
+    recomputed and in total (shard rows only), the ratio, the shards rebuilt, the pages
+    (all recomputed globally: their number, and how many changed), locality and identity, and
+    the times; over the draws the median and maximum ratio and whether T5 passed (locality and
     identity in every draw, median ≤ 3%)."""
     store_path, scratch = Path(store_path).resolve(), Path(scratch).resolve()
     if scratch == store_path or store_path in scratch.parents:
@@ -595,6 +601,8 @@ def t5_run(store_path: Path, scratch: Path, draws: int = 10, base_seed: int = 20
                      "shards_rebuilt": list(cost.shards_rebuilt),
                      "cross_rebuilt": list(cost.cross_rebuilt),
                      "docs_processed": len(cost.docs_processed),
+                     "pages_total": cost.pages_total,
+                     "pages_changed": len(cost.pages_changed),
                      "locality_ok": not outside, "outside": outside,
                      "identical": inc_id == full_id, "graph_id": inc_id,
                      "seconds": round(cost.seconds, 3), "full_seconds": round(full_seconds, 3)})

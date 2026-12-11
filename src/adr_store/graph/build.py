@@ -20,9 +20,8 @@ they process only the records, units, table rows and chunks needed to emit every
 evidence (for a document or section node, its own document) touches one of them, and may emit more;
 `run_sources` runs them unchecked. No
 model is called and nothing depends on the clock or on hash order. The build's pages
-(`pages.py`) are computed from the merged, checked graph (`graph_pages`), whatever `docs` is;
-with `docs` they are cut to it (`pages.cut_pages`: the claims in `docs`, the pages of the concepts
-the returned shards hold).
+(`pages.py`) are computed from the merged, checked graph (`graph_pages`); with `docs` they are
+the pages of the graph of `docs` alone (`restricted_pages`).
 Every mutable input is recorded in `Inputs` and the manifest: the units and tables ids, the
 active index and dedup overlay whose chunks the near-duplicates lift (None only when absent;
 a damaged or mismatched one fails the build) and the hash of the pattern file.
@@ -51,7 +50,7 @@ from adr_store.graph.model import (
     merge_nodes,
 )
 from adr_store.graph.overlay import BuiltGraph
-from adr_store.graph.pages import Page, cut_pages, pages_of
+from adr_store.graph.pages import Page, pages_of
 from adr_store.graph.sources.common import PATTERNS_PATH
 from adr_store.store import Store, StoreError
 from adr_store.tables import overlay as tables_overlay
@@ -307,6 +306,20 @@ def build_graph(inputs: Inputs, *, docs: frozenset[str] | None = None) -> BuiltG
         elif docs is None or any(x.doc_id in docs for x in e.evidence):
             cross.setdefault(cross_key(e), []).append(e)
     if docs is not None:
-        held = {n.node_id for ns, _ in shards.values() for n in ns if n.kind == "concept"}
-        pages = cut_pages(pages, frozenset(docs), held)
+        pages = restricted_pages(shards, cross, frozenset(docs), inputs.corpus, ctx.text)
     return built_graph(inputs, shards, cross, pages)
+
+
+def restricted_pages(shards: Mapping[str, tuple[list[Node], list[Edge]]],
+                     cross: Mapping[str, list[Edge]], docs: frozenset[str], corpus: str,
+                     text: Callable[[str], str]) -> list[Page]:
+    """The pages of the graph of `docs` alone, built from it (`pages.pages_of`), not cut from
+    the whole graph's: the nodes merged from the contributions of the shards of `docs`, the
+    edges of those shards and of the cross shards whose every evidence document is one of
+    `docs`. What a build restricted to `docs` holds (`build_graph(docs=...)`, the probes'
+    reference stores), so a page built from hidden content differs from it."""
+    nodes = merge_contributions((d, n) for d, (ns, _) in sorted(shards.items()) if d in docs
+                                for n in ns)
+    edges = [e for d, (_, es) in shards.items() if d in docs for e in es] + [
+        e for es in cross.values() for e in es if all(r.doc_id in docs for r in e.evidence)]
+    return pages_of(nodes, edges, corpus, text)

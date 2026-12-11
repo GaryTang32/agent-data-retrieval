@@ -132,21 +132,23 @@ def test_incremental_equals_full_rebuild(gov_store, tmp_path):  # T5
         assert key in after.cross
     assert all(k in before.cross for k in after.cross if k not in cost.cross_rebuilt)
     assert ONE_FR_DOC not in after.shards
+    # T5 is on shard rows only: the pages are reported apart, never in the rows
     assert cost.rows_total == sum(f.rows for f in (*after.shards.values(),
-                                                   *after.cross.values(), after.pages))
-    # the pages are recomputed from the merged graph (a global artifact): identical to the full
-    # build's, and the ones that differ from the parent's count as recomputed rows; here the
-    # Federal Register title naming "Drawbridge" moved to the edited document's id
+                                                   *after.cross.values()))
+    # the pages are recomputed globally from the merged graph on every build: identical to the
+    # full build's, all of them recomputed (`pages_total`) and those that differ from the
+    # parent's listed; here the Federal Register title naming "Drawbridge" moved to the edited
+    # document's id
     old_pages = {p.page_id: p for p in load_graph(copy, prev).pages}
     new_pages = load_graph(copy, inc_id).pages
     assert new_pages and list(new_pages) == inc.pages == full.pages
     assert cost.pages_changed == tuple(p.page_id for p in new_pages
                                        if old_pages.get(p.page_id) != p)
     assert cost.pages_changed and all("drawbridge" in i for i in cost.pages_changed)
+    assert cost.pages_total == len(new_pages) == after.pages.rows
     # every row the builders emitted counts (one round here), far below the whole graph
     assert cost.docs_processed == (new[ONE_FR_DOC],)
-    assert cost.rows_recomputed == emitted_rows(copy, cost.docs_processed) + len(
-        cost.pages_changed)
+    assert cost.rows_recomputed == emitted_rows(copy, cost.docs_processed)
     assert cost.rows_recomputed >= sum(after.shards[d].rows for d in cost.shards_rebuilt)
     assert 0 < cost.ratio < 0.15 and cost.ratio == cost.rows_recomputed / cost.rows_total
     assert cost.seconds >= 0 and isinstance(cost, UpdateCost)
@@ -310,6 +312,8 @@ def test_t5_run_reports_median_and_max_over_draws(gov_store, tmp_path):
     assert res["locality_ok"] and res["identical"]
     for d in res["draws"]:
         assert len(d["drawn"]) == 1 and d["rows_recomputed"] <= d["rows_total"]
+        # the pages: all recomputed globally every build, reported apart from the shard rows
+        assert d["pages_total"] > 0 and 0 <= d["pages_changed"] <= d["pages_total"]
     after = {p: p.read_bytes() for p in sorted(gov_store.path.rglob("*")) if p.is_file()}
     assert after == before                    # the store itself, log/ included, is never written
 
@@ -344,7 +348,7 @@ def test_cli_build_since_and_graph_update(gov_store, tmp_path, capsys):
     graph_id = out.split()[0]
     full_id, _ = write_graph(copy, build_graph(graph_inputs(copy)), prev)
     assert graph_id == full_id
-    assert "rows recomputed" in out
+    assert "rows recomputed" in out and "pages recomputed globally" in out
     config = tmp_path / "gov-config.json"
     config.write_text(json.dumps(UNITS_GOV_CONFIG), encoding="utf-8")
     scratch = tmp_path / "t5"
@@ -354,3 +358,4 @@ def test_cli_build_since_and_graph_update(gov_store, tmp_path, capsys):
     assert len(totals["draws"]) == 2 and totals["locality_ok"] and totals["identical"]
     out = capsys.readouterr().out
     assert "median" in out and "excluded 1: procedure units 1" in out
+    assert "pages recomputed globally every build" in out
