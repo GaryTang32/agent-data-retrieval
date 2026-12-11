@@ -18,7 +18,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from adr_eval import phase5
+from adr_eval import phase4, phase5
 from adr_eval.phase4 import budget_cut, n_tokens
 from adr_store import tools
 from adr_store import tools_graph as tg
@@ -105,8 +105,9 @@ def synthetic(corpus: str) -> Graph:
 
 
 def test_page_worthy_selection():
-    """P12 by full-graph degree, ties by id: the top `TOP_GOV` gov and `TOP_RESEARCH` research
-    concepts, plus every concept with at least `MIN_USES` `uses_term` edges (any corpus)."""
+    """P12 by degree, ties by id: the top `TOP_GOV` gov and `TOP_RESEARCH` research concepts,
+    plus every concept with at least `MIN_USES` `uses_term` edges (any corpus); on a whole graph
+    (`page_worthy`) and on a view (`view_page_worthy`) alike."""
     assert (pg.TOP_GOV, pg.TOP_RESEARCH, pg.MIN_USES, pg.MAX_CLAIMS) == (50, 30, 10, 40)
     g = synthetic("gov")
     deg = pg.degrees(g.edges)
@@ -121,8 +122,56 @@ def test_page_worthy_selection():
     gone = g.edges[0].model_copy(update={"recorded_to": 2})
     g2 = Graph(g.graph_id, None, g.nodes, (gone, *g.edges[1:]), {})
     assert pg.degrees(g2.edges)[g.edges[0].src] == 19
-    # the degree is the full graph's, not a view's: a view never changes the selection
-    assert pg.page_worthy(g, "gov") == gov
+    # the same rule on the view of every node and edge
+    v = view_of("g", g.nodes.values(), g.edges)
+    for corpus in ("gov", "research", "bench"):
+        assert pg.view_page_worthy(v, corpus) == pg.page_worthy(g, corpus)
+
+
+def _doc_node(d: str) -> Node:
+    return Node(node_id=node_id("document", d), kind="document", labels=(f"Doc {d}",),
+                evidence=(), attrs={"doc_id": d})
+
+
+def test_selection_is_by_degree_in_the_callers_view(monkeypatch):
+    """Selection runs on the caller's view (§9.3 "visible-graph degree"): a concept whose
+    `uses_term` edges come mostly from a hidden document is page-worthy in the full view and
+    not in the restricted view, where it has no page and no `/concepts/` entry, although its
+    definition is visible there; the top-N ranks by visible degree too."""
+    text = "x" * 2000
+    c, other = _concept(1, doc="d"), _concept(2, doc="d")
+    provs = [_provision(i, doc="h" if i < 7 else "d") for i in range(10)]
+    edges = [_edge("uses_term", p.node_id, c.node_id, doc=p.evidence[0].doc_id, at=100 + i)
+             for i, p in enumerate(provs)]                      # 7 in the hidden h, 3 in d
+    edges += [_edge("has_unit", node_id("document", "d"), n.node_id, doc="d", at=10 + k)
+              for k, n in enumerate((c, other))]
+    nodes = {n.node_id: n for n in (c, other, *provs, _doc_node("d"), _doc_node("h"))}
+    cands = pg.pages_of(nodes, edges, "bench", lambda d: text)
+    assert {p.concept_id for p in cands} == {c.node_id, other.node_id}   # every concept
+    contributions = {n.node_id: tuple((d, n) for d in sorted(
+        {r.doc_id for r in n.evidence} | ({n.attrs["doc_id"]} if n.kind == "document"
+                                           else set()))) for n in nodes.values()}
+    manifest = type("M", (), {"corpus": "bench"})()
+    g = Graph("1" * 64, manifest, nodes, tuple(edges), {}, contributions, tuple(cands))
+    full = visible(g, None, as_of=None, include_superseded=True, known_at=None)
+    mine = visible(g, frozenset({"d"}), as_of=None, include_superseded=True, known_at=None)
+    assert pg.view_page_worthy(full, "bench") == [c.node_id]           # 10 uses_term edges
+    assert pg.view_page_worthy(mine, "bench") == []                    # 3 visible
+    assert [p.concept_id for p in full.pages] == [c.node_id]
+    assert mine.pages == () and pg.page_for_view(cands[0], mine) is not None
+    monkeypatch.setattr(tg, "LAYERS_PATH", tg.LAYERS_PATH)
+    tree._TREES.clear()
+    assert [x.node_id for x in tree.tree_of(full, []).leaves.values()] == [c.node_id]
+    assert "/concepts/" not in tree.tree_of(mine, []).dirs
+    assert not any(k.startswith("/concepts/") for k in tree.tree_of(mine, []).files())
+    tree._TREES.clear()
+    # top-N by visible degree: with TOP_GOV 1, the concept the view sees most edges of wins
+    monkeypatch.setattr(pg, "TOP", {"gov": 1})
+    assert pg.view_page_worthy(full, "gov") == [c.node_id]
+    hidden_more = view_of("g", [c, other, *provs, _doc_node("d")],
+                          [e for e in edges if e.evidence[0].doc_id == "d"
+                           and e.dst == other.node_id])
+    assert pg.view_page_worthy(hidden_more, "gov") == [other.node_id]
 
 
 # -- pages of the gov fixture ---------------------------------------------------------------------
@@ -140,7 +189,9 @@ def test_every_claim_reslices_and_no_free_text(gov_store):
     store = Store.open(gov_store.path, g.manifest.snapshot)
     assert g.pages and [p.page_id for p in g.pages] == sorted(p.page_id for p in g.pages)
     assert list(g.pages) == pg.build_pages(g, store)
-    assert [p.concept_id for p in g.pages] == sorted(pg.page_worthy(g, "gov"))
+    # a candidate for every concept with a claim (selection is per view)
+    assert [p.concept_id for p in g.pages] == sorted(
+        n.node_id for n in g.nodes.values() if n.kind == "concept")
     for page in g.pages:
         assert page.page_id == node_id("page", page.concept_id)
         assert g.nodes[page.concept_id].kind == "concept"
@@ -366,11 +417,13 @@ def test_p5_pages_counts_pieces_by_quoted_spans(p5):  # noqa: F811
     assert rc["unit_search"] == units.config()
 
 
-def test_select_l5_items_is_deterministic(gov_store):
+def test_select_l5_items_is_deterministic(gov_store, monkeypatch):
     """P23: the items whose question names a page-worthy concept by a lexicon match (the
     longest-match scan of `tools_graph`), chosen by code before any result, in item order."""
+    monkeypatch.setattr(phase4, "CLOCK", lambda: NOW)
     g = head_graph(gov_store)
-    worthy = pg.page_worthy(g, "gov")
+    worthy = phase5.auditor_page_worthy(Store.open(gov_store.path), g, "gov")
+    assert worthy == pg.view_page_worthy(tools_as(gov_store).tree_view().view, "gov")
 
     def item(i, q):
         return phase5.P5Item(f"i{i}", q, None, "test")

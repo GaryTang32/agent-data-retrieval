@@ -42,7 +42,8 @@ scores are its own.
 `p5-pages` (`PagesSystem`, §14.1, §16.2 L5) for one item, as `config["p2_caller"]`:
 `p4-unit-search`'s hits (`phase4.UnitSystem.search_hits`: unit id, score, pieces) plus the hits
 of a page index: a `units.index.UnitIndex`, lexical-only and built in memory, over the caller's
-pages (`GraphView.pages` of the view `p5-ppr` would use, `caller_view`: only visible claims;
+pages (`GraphView.pages` of the view `p5-ppr` would use, `caller_view`: the view's page-worthy
+concepts by degree in the view, only visible claims;
 `graph.pages.page_docs`, type `concept` with the corpus's concept field weights of the unit
 tuning). The two pools are fused as the unit index fuses its lexical pool (`scaled`: each score
 over its pool's best, `units.index.fuse` at `w = 1`) and merged by score, then id. A unit keeps
@@ -52,7 +53,8 @@ counts by the spans its claims quote and no character's tokens count twice (a pa
 new gives no piece). The rendered framing (headings, sources) is not a piece.
 
 **L5's items** (P23, `select_l5_items`): the items whose question names a page-worthy concept
-(`graph.pages.page_worthy` of graph/HEAD) by the longest-match lexical scan of the question
+of `user:auditor`'s default view of graph/HEAD (`auditor_page_worthy`: selection by degree in
+the view, `graph.pages.view_page_worthy`) by the longest-match lexical scan of the question
 against the graph's lexicon (`tools_graph.lexicon_scan`, an n-gram matching only through a
 page-worthy concept), fixed by code before any result. `config["l5_items"]` true restricts a
 run to them (`l5_items`, recorded in the run config as `l5_items`), whatever the system.
@@ -711,19 +713,38 @@ def _head_graph(store):
         raise RunError(str(e)) from e
 
 
+def auditor_page_worthy(store, g, corpus: str, acl: bool = True) -> list[str]:
+    """The page-worthy concepts of `user:auditor`'s default view of `g` (`phase4.AUDITOR`, no
+    `as_of`, superseded documents not admitted; `pages.view_page_worthy`): the selection L5
+    uses. Without the ACL layer (`acl` False), every document's default view."""
+    from adr_store.applicability import Filters
+    from adr_store.graph.pages import view_page_worthy
+
+    access = None
+    if acl:
+        t = phase4._unit_tools(store.path, phase4.AUDITOR)
+        got = t._access()
+        access = None if got is None else frozenset(got.docs)
+    return view_page_worthy(caller_view(store, g, access, Filters(), {}), corpus)
+
+
 def l5_items(items: list, corpus: str, config: dict) -> tuple[list, dict]:
-    """`select_l5_items` of `items` against graph/HEAD of the corpus's p2 store (its lexicon
-    and `pages.page_worthy`); (the items, a record of the selection for the run config)."""
+    """`select_l5_items` of `items` against graph/HEAD of the corpus's p2 store: its lexicon and
+    the page-worthy concepts of `user:auditor`'s view (`auditor_page_worthy`); (the items, a
+    record of the selection for the run config)."""
     from adr_eval import systems
-    from adr_store.graph.pages import page_worthy
     from adr_store.store import Store
 
-    g = _head_graph(Store.open(systems.p2_store_dir(config, corpus)))
-    worthy = page_worthy(g, corpus)
+    store = Store.open(systems.p2_store_dir(config, corpus))
+    g = _head_graph(store)
+    acl = config.get("p2_caller") is not None
+    worthy = auditor_page_worthy(store, g, corpus, acl)
     chosen = select_l5_items(items, g.lexicon, worthy)
     return chosen, {"graph": g.graph_id, "page_worthy": len(worthy), "of": len(items),
-                    "selected": len(chosen), "rule": "P23: the question names a page-worthy "
-                                                     "concept (lexicon match)"}
+                    "selected": len(chosen),
+                    "view": f"{phase4.AUDITOR if acl else 'no ACL'}, default filters",
+                    "rule": "P23: the question names a page-worthy concept of the view "
+                            "(lexicon match)"}
 
 
 def build_system5(name: str, corpus: str, config: dict):

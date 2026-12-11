@@ -104,6 +104,11 @@ def test_no_leak_on_fixture(store, views_root):
     pages = [c["args"]["path"] for c in calls if c["tool"] == "browse"
              and c["args"]["path"].startswith(pg.CONCEPTS_DIR)]
     assert pg.CONCEPTS_DIR in pages and any(x.endswith(".md") for x in pages)
+    # the /concepts/ listing as restricted callers (every leak probe's caller lacks a document),
+    # judged against their reference: the selection runs on the view, so they agree
+    listing = {p.caller for p in probes for c in p.call["calls"]
+               if c["args"].get("path") == pg.CONCEPTS_DIR}
+    assert len(listing) >= 2 and "user:auditor" not in listing
     s = res["summary"]["total"]
     assert (s["n"], s["leaks"], s["invalid"], s["unlogged"]) == (N_LEAK, 0, 0, 0)
     assert s["compared"] == N_LEAK and s["not_visible_expected"] > 0
@@ -257,6 +262,9 @@ def test_equivalence_on_fixture(store, views_root):
     assert not any(c["tool"] == "browse" and "known_at" in c["args"] for c in calls)
     assert any(c["tool"] == "browse" and c["args"]["path"].startswith(pg.CONCEPTS_DIR)
                for c in calls)                                   # the pages (Task 8)
+    full = max(pg.graph_context(store.path).views, key=lambda v: len(v.docs)).view
+    assert {r["view"] for r in res["probes"]["calls"] if r["call"]["tool"] == "browse"
+            and r["call"]["args"]["path"] == pg.CONCEPTS_DIR} - {full}   # restricted views
     ex = s["exported_tree"]
     assert ex["views"] == ex["identical"] == 7 and ex["leaks"] == 0
 

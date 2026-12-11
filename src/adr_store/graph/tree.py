@@ -33,8 +33,9 @@ order. Each page is at most `INDEX_LIMIT` bytes. Titles are cut to `TITLE_MAX` c
 or None to add nothing (its layer off).
 
 **Concept pages** (`concepts_subtree`, while the `pages` layer of `config/graph/layers.json` is
-on): `/concepts/index.md` lists the view's pages (`GraphView.pages`, each already cut to the
-view by `pages.page_for_view`), by title then page id, one line per page with its claim count;
+on): `/concepts/index.md` lists the view's pages (`GraphView.pages`: the pages of the view's
+page-worthy concepts, chosen by degree in the view, each cut to the view by
+`pages.page_for_view`), by title then page id, one line per page with its claim count;
 each page is the leaf `/concepts/<slug>.md` (the title's slug, `-2`, `-3`, … when titles
 repeat), its text `pages.render_page` of the caller's page, its node the concept. A view with no
 visible page has no `/concepts/`. The index continues on `index-2.md`, … like any other.

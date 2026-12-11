@@ -14,9 +14,11 @@ an absent document node. The concept pages (Task 8) are probed through `browse` 
 calls name `/concepts/`, the page (in the operator's tree, `page_places`) of a concept the hidden
 document contributes to (a concept visible only through it must have no page) and of a page
 quoting it (its claims must never appear); an equivalence call on a concept node names
-`/concepts/` or its page. A reference store's pages are the store's build's, cut to the view's
-documents (`restrict`), and the exported trees hold every page, so S1 compares the caller's
-pages byte for byte with the reference's.
+`/concepts/` or its page. A reference store's page candidates are the store's build's, cut to
+the view's documents (`restrict`); which pages a caller has is chosen on the caller's view (by
+degree in the view, `pages.view_page_worthy`), so the store and the reference agree by
+construction, and the exported trees hold every page, so S1 compares the caller's `/concepts/`
+listing and pages byte for byte with the reference's.
 
 **Exported trees** (`export_cases`, S1, run by the leak and equivalence runners when `browse` is
 probed). Each view's tree is exported (`Tools.tree_view`, `tree.export_tree`) on the store and on

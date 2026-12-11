@@ -13,7 +13,8 @@ document) may see it:
   current build (edges not invalidated); a build number k keeps the edges asserted in build k
   (`recorded_from <= k` and not invalidated by k). `history` holds the visible edges invalidated
   by then (`recorded_to` set, at most k), for `graph_neighbors(history=True)`;
-- **pages**: the graph's evidence-first pages as the view sees them (`pages.page_for_view`: only
+- **pages**: the evidence-first pages of the view's page-worthy concepts, chosen by degree in
+  the view (`pages.view_page_worthy`), each as the view sees it (`pages.page_for_view`: only
   claims of visible documents and visible sources; none for a hidden concept), in `pages`.
 
 So a hidden document is nonexistent: the view equals the graph built from `docs` alone, and a
@@ -130,7 +131,8 @@ def visible(g: Graph, docs: frozenset[str] | None, *, as_of: date | None,
                    (e for e in g.edges if known(e, known_at) and shown(e)),
                    (e for e in g.edges if invalidated(e, known_at) and shown(e)))
     if g.pages:
-        view = replace(view, pages=pages_for_view(g.pages, view))
+        corpus = getattr(g.manifest, "corpus", "")
+        view = replace(view, pages=pages_for_view(g.pages, view, corpus))
     with _LOCK:
         _VIEWS[key] = view
         while len(_VIEWS) > VIEW_CACHE:

@@ -1,14 +1,16 @@
 """Extractive evidence-first pages (Phase 5 spec §9.3, §14.1, rulings P8 and P12; §2.3: no
 model-written text).
 
-**Which concepts** (`page_worthy`, P12). By degree in the full graph (every live edge touching
-the concept, in or out; `degrees`), ties by id: the `TOP_GOV` gov and `TOP_RESEARCH` research
-concepts with the highest degree, plus every concept, in any corpus, with at least `MIN_USES`
-`uses_term` edges. The selection is the build's, made on the full graph, so a page exists for
-the same concepts whoever reads it; what a caller sees of a page is cut to the caller's view
-(below).
+**Which concepts** (`view_page_worthy`, P12, §9.3 "visible-graph degree"). Selection runs per
+view, at serve time: by degree in the caller's visible graph (`GraphView.degree`: the view's
+edges touching the concept, in or out), ties by id, the `TOP_GOV` gov and `TOP_RESEARCH`
+research concepts with the highest degree, plus every concept, in any corpus, with at least
+`MIN_USES` visible `uses_term` edges. So whether a caller has a page for a concept depends only
+on what the caller can see: a concept whose degree comes from hidden documents is not selected
+for that caller. `page_worthy(g, corpus)` is the same rule on a whole graph (its live edges).
 
-**What a page holds** (`build_pages`, `pages_of`). A page per page-worthy concept, its id
+**What a page holds** (`build_pages`, `pages_of`). The build stores a page candidate for every
+concept with at least one claim (selection happens later, per view), its id
 `page:<concept id>`, its title the concept's first label, and its claims, each one verbatim
 span of a stored document (`Claim.text` is the stored text at `Claim.evidence`, re-sliced, never
 written) with its source (`via`) and a code-derived citation (`cite`), in `CLAIM_KINDS` order:
@@ -35,16 +37,18 @@ document node is in the view) and whose source is visible in the view (the edge 
 concept's edges of the view, so every valid-time and recorded-time filter applies; the document
 or section node among the view's nodes), each span once (the first claim quoting it), at most
 `MAX_CLAIMS`; None when the concept node is not visible or no claim is left. The title is the
-concept's visible first label. A hidden document's claim never appears, a concept visible only
-through a hidden document has no page, and the page reveals nothing the view does not hold
-beyond the build's selection itself.
+concept's visible first label. A view's pages (`pages_for_view`, `GraphView.pages`) are those
+of its page-worthy concepts (`view_page_worthy`) that keep a claim. A hidden document's claim
+never appears, a concept visible only through a hidden document has no page, and neither the
+selection nor a page reveals anything the view does not hold.
 
-**Where pages live.** `build.build_graph` and `incremental.build_incremental` compute them from
-the merged graph on every build (a global artifact: page-worthiness depends on the whole graph's
-degrees) into `BuiltGraph.pages`; `overlay.write_graph` writes them as `pages.jsonl` (one page
-per line, sorted by page id), listed in the manifest, so they share the graph id and its merge
-gate. `overlay.load_graph` gives them as `Graph.pages`, `view.visible` gives a view's own
-(`GraphView.pages`), and the navigation tree serves them under `/concepts/` (`tree.py`).
+**Where pages live.** `build.build_graph` and `incremental.build_incremental` compute the
+candidates from the merged graph on every build (a global artifact: a candidate per concept with
+a claim, `named_in` claims scanned over the whole graph) into `BuiltGraph.pages`;
+`overlay.write_graph` writes them as `pages.jsonl` (one page per line, sorted by page id), listed
+in the manifest, so they share the graph id and its merge gate. `overlay.load_graph` gives them
+as `Graph.pages`, `view.visible` gives a view's own, selected and cut (`GraphView.pages`), and
+the navigation tree serves those under `/concepts/` (`tree.py`).
 
 **Rendering** (`render_page`): a fixed template (title, ids, a count, one heading per claim kind,
 one `source:` line per claim with its citation) and the claims' text as quoted lines (`  > `):
@@ -115,21 +119,34 @@ def degrees(edges: Iterable[Edge]) -> Counter:
     return deg
 
 
+def _select(concepts: Iterable[str], deg: Mapping[str, int], uses: Mapping[str, int],
+            corpus: str) -> list[str]:
+    """The P12 rule (module docstring) on these degrees and `uses_term` counts: the concept
+    ids, by degree (descending) then id."""
+    ranked = sorted(concepts, key=lambda i: (-deg.get(i, 0), i))
+    top = set(ranked[:TOP.get(corpus, 0)])
+    return [i for i in ranked if i in top or uses.get(i, 0) >= MIN_USES]
+
+
 def worthy(nodes: Mapping[str, Node], edges: Iterable[Edge], corpus: str) -> list[str]:
-    """The page-worthy concepts of these nodes and edges (module docstring), by degree
-    (descending) then id."""
+    """The page-worthy concepts of these nodes and (live) edges, by degree then id."""
     edges = [e for e in edges if e.recorded_to is None]
-    deg = degrees(edges)
-    uses = Counter(e.dst for e in edges if e.predicate == USES)
-    concepts = sorted((n.node_id for n in nodes.values() if n.kind == "concept"),
-                      key=lambda i: (-deg[i], i))
-    top = set(concepts[:TOP.get(corpus, 0)])
-    return [i for i in concepts if i in top or uses[i] >= MIN_USES]
+    return _select((n.node_id for n in nodes.values() if n.kind == "concept"), degrees(edges),
+                   Counter(e.dst for e in edges if e.predicate == USES), corpus)
 
 
 def page_worthy(g: Graph, corpus: str) -> list[str]:
-    """P12 on the full graph `g` (module docstring): the concept ids, by degree then id."""
+    """P12 on a whole graph `g` (its live edges): the concept ids, by degree then id."""
     return worthy(g.nodes, g.edges, corpus)
+
+
+def view_page_worthy(view: GraphView, corpus: str) -> list[str]:
+    """P12 on the caller's visible graph (module docstring): the visible concepts by their
+    degree in the view, then id, with their visible `uses_term` edges."""
+    concepts = [i for i, n in view.nodes.items() if n.kind == "concept"]
+    return _select(concepts, {i: view.degree(i) for i in concepts},
+                   {i: sum(e.predicate == USES for e in view.inn.get(i, ())) for i in concepts},
+                   corpus)
 
 
 # -- building -------------------------------------------------------------------------------------
@@ -176,10 +193,11 @@ def _sort_key(c: Claim) -> tuple:
 
 def pages_of(nodes: Mapping[str, Node], edges: Iterable[Edge], corpus: str,
              text: Callable[[str], str]) -> list[Page]:
-    """The pages of the graph of these nodes and (live) edges (module docstring), sorted by
-    page id; `text(doc_id)` is a document's stored text."""
+    """The page candidates of the graph of these nodes and (live) edges (module docstring): one
+    per concept with at least one claim, sorted by page id; `text(doc_id)` is a document's
+    stored text. (`corpus` is not used: selection is per view.)"""
     edges = [e for e in edges if e.recorded_to is None]
-    concepts = worthy(nodes, edges, corpus)
+    concepts = sorted(n.node_id for n in nodes.values() if n.kind == "concept")
     wanted = set(concepts)
     touching: dict[str, list[Edge]] = {}
     for e in edges:
@@ -206,6 +224,8 @@ def pages_of(nodes: Mapping[str, Node], edges: Iterable[Edge], corpus: str,
                            for r in e.evidence]
         claims += named.get(c, [])
         claims = sorted(dict.fromkeys(claims), key=_sort_key)
+        if not claims:
+            continue
         pages.append(Page(page_id_of(c), c, nodes[c].labels[0], tuple(claims)))
     return sorted(pages, key=lambda p: p.page_id)
 
@@ -255,9 +275,12 @@ def page_for_view(page: Page, view: GraphView) -> Page | None:
                 tuple(keep))
 
 
-def pages_for_view(pages: Iterable[Page], view: GraphView) -> tuple[Page, ...]:
-    """The view's pages, in the order given (`page_for_view`, the empty ones left out)."""
-    return tuple(p for p in (page_for_view(x, view) for x in pages) if p is not None)
+def pages_for_view(pages: Iterable[Page], view: GraphView, corpus: str) -> tuple[Page, ...]:
+    """The view's pages, in the order given: the pages of the view's page-worthy concepts
+    (`view_page_worthy`), each as `page_for_view` gives it, the empty ones left out."""
+    chosen = set(view_page_worthy(view, corpus))
+    return tuple(p for p in (page_for_view(x, view) for x in pages if x.concept_id in chosen)
+                 if p is not None)
 
 
 def cut_pages(pages: Iterable[Page] | None, docs: frozenset[str],
