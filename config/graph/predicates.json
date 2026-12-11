@@ -1,0 +1,278 @@
+[
+  {
+    "name": "contains",
+    "domain": [
+      "document",
+      "section"
+    ],
+    "range": [
+      "section"
+    ],
+    "versioned": true,
+    "source": "element trees, irm_sections"
+  },
+  {
+    "name": "cites",
+    "domain": [
+      "provision"
+    ],
+    "range": [
+      "provision"
+    ],
+    "versioned": true,
+    "source": "cross_refs (resolved only)"
+  },
+  {
+    "name": "exception_of",
+    "domain": [
+      "provision"
+    ],
+    "range": [
+      "provision"
+    ],
+    "versioned": true,
+    "source": "closure"
+  },
+  {
+    "name": "context_of",
+    "domain": [
+      "provision"
+    ],
+    "range": [
+      "provision"
+    ],
+    "versioned": true,
+    "source": "closure"
+  },
+  {
+    "name": "defines",
+    "domain": [
+      "provision"
+    ],
+    "range": [
+      "concept"
+    ],
+    "versioned": true,
+    "source": "closure, defined_terms"
+  },
+  {
+    "name": "uses_term",
+    "domain": [
+      "provision"
+    ],
+    "range": [
+      "concept"
+    ],
+    "versioned": true,
+    "source": "closure, defined_terms"
+  },
+  {
+    "name": "supersedes",
+    "domain": [
+      "document",
+      "provision",
+      "concept",
+      "procedure",
+      "faq",
+      "table_record"
+    ],
+    "range": [
+      "document",
+      "provision",
+      "concept",
+      "procedure",
+      "faq",
+      "table_record"
+    ],
+    "versioned": true,
+    "source": "applicability overlay, envelopes"
+  },
+  {
+    "name": "amends_part",
+    "domain": [
+      "fr_document"
+    ],
+    "range": [
+      "cfr_part"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables"
+  },
+  {
+    "name": "issued_by",
+    "domain": [
+      "fr_document"
+    ],
+    "range": [
+      "agency"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables"
+  },
+  {
+    "name": "in_docket",
+    "domain": [
+      "fr_document"
+    ],
+    "range": [
+      "docket"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables"
+  },
+  {
+    "name": "part_of_agency",
+    "domain": [
+      "agency"
+    ],
+    "range": [
+      "agency"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables"
+  },
+  {
+    "name": "names_waterway",
+    "domain": [
+      "fr_document",
+      "section"
+    ],
+    "range": [
+      "waterway"
+    ],
+    "versioned": false,
+    "source": "waterways"
+  },
+  {
+    "name": "authored_by",
+    "domain": [
+      "paper"
+    ],
+    "range": [
+      "author"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables, manifest"
+  },
+  {
+    "name": "published_in",
+    "domain": [
+      "paper"
+    ],
+    "range": [
+      "venue"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables, manifest"
+  },
+  {
+    "name": "in_topic",
+    "domain": [
+      "paper"
+    ],
+    "range": [
+      "topic"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables, manifest"
+  },
+  {
+    "name": "also_listed_in",
+    "domain": [
+      "paper"
+    ],
+    "range": [
+      "topic"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables, manifest"
+  },
+  {
+    "name": "cites_paper",
+    "domain": [
+      "paper",
+      "document"
+    ],
+    "range": [
+      "paper"
+    ],
+    "versioned": false,
+    "source": "regex on arXiv id or DOI"
+  },
+  {
+    "name": "next_step",
+    "domain": [
+      "step"
+    ],
+    "range": [
+      "step"
+    ],
+    "versioned": false,
+    "source": "procedure IR"
+  },
+  {
+    "name": "calls_system",
+    "domain": [
+      "step"
+    ],
+    "range": [
+      "system_code"
+    ],
+    "versioned": false,
+    "source": "procedure IR"
+  },
+  {
+    "name": "calls_procedure",
+    "domain": [
+      "step"
+    ],
+    "range": [
+      "procedure"
+    ],
+    "versioned": false,
+    "source": "procedure IR"
+  },
+  {
+    "name": "mentions",
+    "domain": [
+      "step",
+      "document"
+    ],
+    "range": [
+      "form",
+      "irm_ref",
+      "ticket",
+      "email",
+      "channel",
+      "user"
+    ],
+    "versioned": false,
+    "source": "regex"
+  },
+  {
+    "name": "near_duplicate_of",
+    "domain": [
+      "section"
+    ],
+    "range": [
+      "section"
+    ],
+    "versioned": false,
+    "source": "dedup overlay (section level)"
+  },
+  {
+    "name": "has_unit",
+    "domain": [
+      "document",
+      "section"
+    ],
+    "range": [
+      "concept",
+      "procedure",
+      "faq",
+      "table_record"
+    ],
+    "versioned": true,
+    "source": "unit envelopes"
+  }
+]
