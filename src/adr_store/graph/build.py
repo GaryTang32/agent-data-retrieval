@@ -1,0 +1,226 @@
+"""Build the statement graph of a store by code (Phase 5 spec §5, P2): read the HEADs
+(`graph_inputs`), run the source builders of the corpus in a fixed order (`SOURCES`), merge
+what they emit, check it against the closed vocabulary and shard it (`build_graph`).
+
+Every builder takes a `SourceCtx` (the stores, read once) and returns nodes and edges. Nodes
+that several builders or documents emit under one id are merged: the kind must agree, labels
+keep their first-seen order, evidence is the sorted union, attrs the first-seen values. Equal
+edges (one id) are kept once. The result must pass `check_graph`. A node is stored in the shard
+of its home document (a document node its own, a section its document's, any other node the
+first document of its evidence); an edge whose evidence lies in one document in that
+document's shard, any other in the cross shard keyed by the first 16 hex of the SHA-256 of its
+sorted evidence document ids, one per line. `docs` restricts the shards returned to those
+documents and the cross shards that touch them (incremental builds, Task 3); the whole graph is
+still built and checked. No model is called and nothing depends on the clock or on hash order.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from adr_store import applicability as ap
+from adr_store.applicability import Applicability
+from adr_store.chunking import StoreChunk
+from adr_store.dedup import DedupOverlay
+from adr_store.graph.model import (
+    PREDICATES_PATH,
+    Edge,
+    GraphError,
+    Node,
+    check_graph,
+    load_predicates,
+)
+from adr_store.graph.overlay import BuiltGraph
+from adr_store.store import Store
+from adr_store.tables import overlay as tables_overlay
+from adr_store.tables.overlay import TablesError
+from adr_store.tables.provenance import RowRecord
+from adr_store.units import overlay as units_overlay
+from adr_store.units.envelope import Unit
+
+Emitted = tuple[list[Node], list[Edge]]
+
+
+@dataclass(frozen=True)
+class Inputs:
+    store_path: Path
+    corpus: str
+    snapshot: str
+    tables_id: str | None
+    units_id: str
+
+
+def graph_inputs(store_path: Path) -> Inputs:
+    """The inputs of a graph build: the corpus and snapshot of `units/HEAD`, and `tables/HEAD`
+    when there is one. Refuses (GraphError NO_UNITS) a store without units/HEAD, and a
+    tables/HEAD of another snapshot."""
+    store_path = Path(store_path)
+    units_id = units_overlay.read_units_head(store_path)
+    if units_id is None:
+        raise GraphError(f"NO_UNITS: {store_path} has no units/HEAD; build and promote units "
+                         f"first (`adr units build`, `adr units gate`)")
+    m = units_overlay.load_units_manifest(store_path, units_id)
+    tables_id = tables_overlay.read_head(store_path)
+    if tables_id is not None:
+        tm = tables_overlay.load_manifest(store_path, tables_id)
+        if tm.snapshot != m.snapshot:
+            raise GraphError(f"{store_path}: tables/HEAD {tables_id[:12]} describes snapshot "
+                             f"{tm.snapshot[:12]}, units/HEAD {units_id[:12]} snapshot "
+                             f"{m.snapshot[:12]}")
+    return Inputs(store_path=store_path, corpus=m.corpus, snapshot=m.snapshot,
+                  tables_id=tables_id, units_id=units_id)
+
+
+@dataclass
+class SourceCtx:
+    inputs: Inputs
+    store: Store
+    units: list[Unit]
+    tables: dict[str, list[RowRecord]]
+    applicability: Applicability | None
+    dedup: DedupOverlay | None
+    docs: frozenset[str] | None          # None: every document; else only these (Task 3)
+    chunks: Mapping[str, StoreChunk] = field(default_factory=dict)  # the dedup overlay's
+    cache: dict[str, Any] = field(default_factory=dict)             # per-build memo
+
+    def text(self, doc_id: str) -> str:
+        texts = self.cache.setdefault("texts", {})
+        if doc_id not in texts:
+            texts[doc_id] = self.store.text(doc_id)
+        return texts[doc_id]
+
+
+def _dedup_of(store_path: Path, snapshot: str
+              ) -> tuple[DedupOverlay | None, dict[str, StoreChunk]]:
+    """The dedup overlay of the active index's chunks and those chunks, when the store has an
+    active index of `snapshot` with an overlay; else (None, {})."""
+    from adr_store import dedup, tools
+    from adr_store.retrieval.index import chunk_content_sha256
+
+    try:
+        idx = tools.Tools(store_path).active_index()
+    except (tools.ToolError, ValueError, OSError):
+        return None, {}
+    if idx.snapshot != snapshot:
+        return None, {}
+    dd = dedup.load_overlay(store_path, snapshot, idx.chunker,
+                            chunk_content_sha256(idx.chunks.values()))
+    if dd is None:
+        return None, {}
+    return dd.overlay, dict(idx.chunks)
+
+
+def load_ctx(inputs: Inputs, docs: frozenset[str] | None = None) -> SourceCtx:
+    """Read the stores a build needs, once."""
+    path = inputs.store_path
+    store = Store.open(path, inputs.snapshot)
+    m = units_overlay.load_units_manifest(path, inputs.units_id)
+    units = units_overlay.load_units(path, m)
+    tables: dict[str, list[RowRecord]] = {}
+    if inputs.tables_id is not None:
+        tm = tables_overlay.load_manifest(path, inputs.tables_id)
+        for t in tm.tables:
+            try:
+                tables[t.table] = tables_overlay.load_rows(path, tm, t.table)
+            except TablesError as e:
+                raise GraphError(str(e)) from e
+    dd, chunks = _dedup_of(path, inputs.snapshot)
+    return SourceCtx(inputs=inputs, store=store, units=units, tables=tables,
+                     applicability=ap.load_overlay(path, inputs.snapshot), dedup=dd,
+                     docs=docs, chunks=chunks)
+
+
+# -- merge, check, shard -----------------------------------------------------------------------
+
+def merge_nodes(emitted: Iterable[Node]) -> dict[str, Node]:
+    """Nodes by id, merged as the module docstring says; GraphError on a kind conflict."""
+    out: dict[str, Node] = {}
+    for n in emitted:
+        old = out.get(n.node_id)
+        if old is None:
+            out[n.node_id] = n
+            continue
+        if old.kind != n.kind:
+            raise GraphError(f"node {n.node_id!r} is emitted as {old.kind} and as {n.kind}")
+        labels = tuple(dict.fromkeys((*old.labels, *n.labels)))
+        evidence = tuple(sorted(set(old.evidence) | set(n.evidence),
+                                key=lambda e: (e.doc_id, e.start, e.end)))
+        out[n.node_id] = old.model_copy(update={"labels": labels, "evidence": evidence,
+                                                "attrs": {**n.attrs, **old.attrs}})
+    return out
+
+
+def home(n: Node) -> str:
+    """The document whose shard holds node `n`."""
+    if n.kind in ("document", "section"):
+        return n.attrs["doc_id"]
+    return min(e.doc_id for e in n.evidence)
+
+
+def shard_key(edge: Edge) -> str | None:
+    """The doc id when every evidence document of `edge` is one document; None → cross."""
+    docs = {e.doc_id for e in edge.evidence}
+    return next(iter(docs)) if len(docs) == 1 else None
+
+
+def cross_key(edge: Edge) -> str:
+    docs = sorted({e.doc_id for e in edge.evidence})
+    return hashlib.sha256("\n".join(docs).encode("utf-8")).hexdigest()[:16]
+
+
+def predicates_sha256(path: Path = PREDICATES_PATH) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _sources() -> dict[str, tuple[Callable[[SourceCtx], Emitted], ...]]:
+    from adr_store.graph.sources import bench, common, gov, research
+
+    shared = (common.structure, common.units_nodes, common.supersedes, common.near_duplicates)
+    return {
+        "gov": (*shared, gov.provisions_and_closure, gov.fr_links, gov.waterways,
+                gov.procedures),
+        "research": (*shared, research.papers, research.paper_citations),
+        "bench": (*shared, bench.procedures, bench.mentions),
+    }
+
+
+SOURCES: dict[str, tuple[Callable[[SourceCtx], Emitted], ...]] = _sources()
+
+
+def build_graph(inputs: Inputs, *, docs: frozenset[str] | None = None) -> BuiltGraph:
+    """The graph of `inputs` by code (module docstring); `docs` restricts the shards returned."""
+    if inputs.corpus not in SOURCES:
+        raise GraphError(f"no graph sources for corpus {inputs.corpus!r}")
+    preds = load_predicates()
+    ctx = load_ctx(inputs, docs)
+    all_nodes: list[Node] = []
+    edges: dict[str, Edge] = {}
+    for source in SOURCES[inputs.corpus]:
+        ns, es = source(ctx)
+        all_nodes += ns
+        for e in es:
+            edges.setdefault(e.edge_id, e)
+    nodes = merge_nodes(all_nodes)
+    check_graph(nodes, edges.values(), preds)
+    shards: dict[str, tuple[list[Node], list[Edge]]] = {}
+    cross: dict[str, list[Edge]] = {}
+    for n in nodes.values():
+        d = home(n)
+        if docs is None or d in docs:
+            shards.setdefault(d, ([], []))[0].append(n)
+    for e in edges.values():
+        d = shard_key(e)
+        if d is not None:
+            if docs is None or d in docs:
+                shards.setdefault(d, ([], []))[1].append(e)
+        elif docs is None or any(x.doc_id in docs for x in e.evidence):
+            cross.setdefault(cross_key(e), []).append(e)
+    return BuiltGraph(corpus=inputs.corpus, snapshot=inputs.snapshot,
+                      tables_id=inputs.tables_id, units_id=inputs.units_id,
+                      shards={k: shards[k] for k in sorted(shards)},
+                      cross={k: cross[k] for k in sorted(cross)},
+                      predicates_sha256=predicates_sha256())

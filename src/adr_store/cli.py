@@ -53,7 +53,11 @@ the profile's fails the run after writing), `adr bindings promote --store S --bi
 bindings show`, the gate (Phase 4 spec §12.6, code in `adr_store.gate`): `adr gate serve
 --store S --bindings ID --log DIR --socket PATH --key-fd N` (the out-of-process gate; the key on
 an inherited file descriptor, never an argument), `adr gate verify --log DIR` (the hash chain
-and G1) and `adr gate replay --store S --log DIR` (G3), and the four unit tools
+and G1) and `adr gate replay --store S --log DIR` (G3), the statement graph
+(Phase 5 spec §5, code in `adr_store.graph`): `adr graph build --store S` (the graph of
+units/HEAD and tables/HEAD built by code as a candidate; graph/HEAD does not move; it
+prints its id and counts) and `adr graph stats --store S [--graph ID]` (nodes per kind and
+edges per predicate, default graph/HEAD), and the four unit tools
 (Phase 4 spec §11.2, code in `adr_store.tools`): `adr units define TERM`, `adr units rules
 [QUERY] [--rule-id ID]`, `adr units procedures [TASK] [--id ID --view V]` and `adr units search
 QUERY [--type T]`, each with `--store`, `--as-of`, `--as USER` and `--json`. `adr`
@@ -113,7 +117,7 @@ import os
 import stat
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
@@ -126,6 +130,8 @@ from adr_eval.corpora.toolret import ToolRetMissing
 from adr_eval.runner import RunError, load_checked_corpus
 from adr_store import acl, applicability, dedup, mcp_server, tool_catalog, tool_records, tools
 from adr_store.gate import server as gate_server
+from adr_store.graph import build as graph_build
+from adr_store.graph import overlay as graph_overlay
 from adr_store.store import (
     Added,
     ConformanceError,
@@ -1403,6 +1409,66 @@ def _units_show(a: argparse.Namespace) -> int:
     return 0
 
 
+def _print_graph_counts(g: graph_overlay.Graph) -> None:
+    """Nodes per kind and edges per predicate, each name then its count."""
+    kinds = Counter(n.kind for n in g.nodes.values())
+    preds = Counter(e.predicate for e in g.edges)
+    print(f"  nodes: {len(g.nodes)}")
+    for k, n in sorted(kinds.items()):
+        print(f"    {k:<20} {n}")
+    print(f"  edges: {len(g.edges)} ({len(g.manifest.cross)} cross shard(s))")
+    for k, n in sorted(preds.items()):
+        print(f"    {k:<20} {n}")
+
+
+def _graph_build(a: argparse.Namespace) -> int:
+    """`adr graph build`: the graph of units/HEAD (and tables/HEAD) by code, written as a
+    candidate whose parent is graph/HEAD; graph/HEAD does not move."""
+    inputs = graph_build.graph_inputs(a.store)
+    built = graph_build.build_graph(inputs)
+    head = graph_overlay.read_graph_head(a.store)
+    graph_id, m = graph_overlay.write_graph(a.store, built, head)
+    if a.json:
+        print(json.dumps({"graph_id": graph_id, "head": head,
+                          "manifest": m.model_dump(mode="json")}, indent=2, ensure_ascii=False))
+        return 0
+    print(graph_id)
+    print(f"candidate graph of {m.corpus} for snapshot {m.snapshot[:12]} (units "
+          f"{m.units_id[:12] if m.units_id else 'none'}, tables "
+          f"{m.tables_id[:12] if m.tables_id else 'none'}): build {m.seq}, parent "
+          f"{head[:12] if head else 'none'}; {m.counts['shards']} shard(s); graph/HEAD "
+          f"{'is this build' if head == graph_id else head[:12] if head else 'none'} "
+          f"(a build never moves it)")
+    _print_graph_counts(graph_overlay.load_graph(a.store, graph_id))
+    return 0
+
+
+def _graph_stats(a: argparse.Namespace) -> int:
+    """`adr graph stats`: counts per node kind and edge predicate of a graph build."""
+    head = graph_overlay.read_graph_head(a.store)
+    graph_id = a.graph or head
+    if graph_id is None:
+        raise tools.ToolError(f"{a.store}: no current graph (graph/HEAD); give --graph ID "
+                              f"(the id `adr graph build` printed)")
+    g = graph_overlay.load_graph(a.store, graph_id)
+    if a.json:
+        print(json.dumps({"graph_id": graph_id, "head": head,
+                          "nodes": dict(sorted(Counter(n.kind for n in g.nodes.values())
+                                               .items())),
+                          "edges": dict(sorted(Counter(e.predicate for e in g.edges)
+                                               .items())),
+                          "manifest": g.manifest.model_dump(mode="json")},
+                         indent=2, ensure_ascii=False))
+        return 0
+    m = g.manifest
+    print(f"graph {graph_id[:12]} ({'HEAD' if graph_id == head else 'not HEAD'}) of "
+          f"{m.corpus} for snapshot {m.snapshot[:12]}: build {m.seq}, units "
+          f"{m.units_id[:12] if m.units_id else 'none'}, tables "
+          f"{m.tables_id[:12] if m.tables_id else 'none'}, code {m.code_version}")
+    _print_graph_counts(g)
+    return 0
+
+
 def _units_gate(a: argparse.Namespace) -> int:
     """`adr units gate`: with `--gold DIR` (unit golden sets), gov-rules items are rule cases
     and procedure items procedure cases (`adr_eval.phase4.gold_cases`), each hit as
@@ -2232,6 +2298,23 @@ def _parser() -> argparse.ArgumentParser:
     unq.add_argument("--type", dest="types", action="append", default=None,
                      choices=tools.UNIT_TYPES, help="only this unit type (repeatable)")
     unit_limit(unq, 10)
+    gr = sub.add_parser("graph", help="the statement graph (Phase 5): build and stats",
+                        description="The statement graph of the store's units/HEAD and "
+                                    "tables/HEAD, built by code: `build` writes a candidate "
+                                    "(graph/HEAD does not move), `stats` prints counts per "
+                                    "node kind and edge predicate. " + NOT_A_BOUNDARY)
+    gr_sub = gr.add_subparsers(dest="action", required=True)
+    grb = gr_sub.add_parser("build", help="build the graph by code as a candidate (graph/HEAD "
+                                          "does not move)")
+    grb.add_argument("--store", type=Path, required=True, help="store directory")
+    grb.add_argument("--json", action="store_true", help="print the result as JSON")
+    grb.set_defaults(fn=_graph_build)
+    grs = gr_sub.add_parser("stats", help="nodes per kind and edges per predicate of a graph "
+                                          "(default: graph/HEAD)")
+    grs.add_argument("--store", type=Path, required=True, help="store directory")
+    grs.add_argument("--graph", default=None, metavar="ID", help="a graph id (default HEAD)")
+    grs.add_argument("--json", action="store_true", help="print the result as JSON")
+    grs.set_defaults(fn=_graph_stats)
     bd = sub.add_parser("bindings", help="the rule bindings (Phase 4): build, promote and "
                                          "show", description="Rule bindings of a gov store: "
                         "`build` writes candidates (compiled, tested, analysed; needs the "

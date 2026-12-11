@@ -1,0 +1,25 @@
+{
+  "mentions": {
+    "ticket": {"kind": "ticket", "pattern": "\\b[A-Z][A-Z0-9]{1,9}-\\d{1,6}\\b", "key": "as_is"},
+    "email": {"kind": "email", "pattern": "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}\\b", "key": "lower"},
+    "channel": {"kind": "channel", "pattern": "(?<![\\w&/#])#[a-z][a-z0-9_-]*[a-z0-9]", "key": "lower"},
+    "user": {"kind": "user", "pattern": "(?<![\\w.+-])@[A-Za-z][A-Za-z0-9._-]*[A-Za-z0-9]", "key": "lower"},
+    "irm_ref": {"kind": "irm_ref", "pattern": "\\bIRM \\d+(?:\\.\\d+)+", "key": "as_is"},
+    "form": {"kind": "form", "pattern": "\\bForm \\d+[A-Z-]*", "key": "as_is"},
+    "letter": {"kind": "form", "pattern": "\\bLetter \\d+[A-Z]*", "key": "as_is"}
+  },
+  "corpora": {
+    "gov": {"over": "procedure steps", "patterns": ["irm_ref", "form", "letter"]},
+    "bench": {"over": "documents", "patterns": ["ticket", "email", "channel", "user"]}
+  },
+  "citations": {
+    "scan": {"pdf": "references", "md": "list_items"},
+    "patterns": {
+      "arxiv": "(?i)\\barxiv(?:\\.org/(?:abs|pdf)/|:\\s*)(\\d{4}\\.\\d{4,5})(?:v\\d+)?",
+      "doi": "\\b10\\.\\d{4,9}/[^\\s\"<>,;]+",
+      "references_heading": "(?im)^[ \\t]*(?:\\d+\\.?[ \\t]+)?(?:references|bibliography)[ \\t]*$",
+      "list_item": "(?m)^[ \\t]*(?:[-*+]|\\d{1,9}[.)])[ \\t]+.*$"
+    },
+    "doi_trailing": ".)]"
+  }
+}
