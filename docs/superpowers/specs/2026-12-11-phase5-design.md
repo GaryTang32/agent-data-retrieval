@@ -5,7 +5,8 @@ Status: written by the assistant after the user said "just dive in, start with t
 design" (section 1). Every choice the user did not make is listed in section 18 as a ruling made
 without the user, with its reason and what it costs if it is wrong. Nothing here is built yet.
 The model-call budget in section 15 needs the user's approval before any call is made; everything
-else in part 5A makes no model calls and can be built first.
+else in part 5A makes no model calls and can be built first. Rulings P22–P25 were made after the
+builder check of this spec (2026-12-11) and are reflected in every section they touch.
 Sources: `reports/Agent data retrieval research summary.md` (the Phase 5 row of the roadmap, "Graphs:
 worth it for multi-hop and global questions…", "What goes where", the Phase 5 known unknown);
 `reports/Agent ready data lake toolkit.md` (HippoRAG2 as the default graph path, Graphiti's
@@ -267,9 +268,9 @@ with `known_at` (a build number, default current).
   builds/<graph_id>/
     manifest.json              # inputs (snapshot, tables id, units id), predicate file hash,
                                # code version, counts, sequence number, parent graph id
-    nodes/<shard>.jsonl        # sharded by evidence document chain (§5.5)
+    nodes/<shard>.jsonl        # sharded by evidence document (§5.5)
     edges/<shard>.jsonl
-    cross/<shard>.jsonl        # edges whose evidence spans more than one chain
+    cross/<shard>.jsonl        # edges whose evidence spans more than one document
     history.jsonl              # invalidated edges
     lexicon.json               # label → node ids, for graph_find and PPR seeds
 ```
@@ -282,10 +283,20 @@ candidate, and promotion is refused if any item correct on HEAD is wrong on the 
 
 ### 5.5 Incremental builds
 
-Shards are keyed by document chain, so an edit to one document rebuilds its chain's node and edge
-shards and the cross shards that touch it; the lexicon is rebuilt from shard summaries. The cost
-measure is rows recomputed (nodes plus edges) over rows in a full build, plus wall time reported
-beside it. T5 requires the incremental result to be byte-identical to a full rebuild.
+Shards are keyed by document (`doc_id`), so an edit to one document rebuilds that document's node
+and edge shards and the cross shards that touch it (including `supersedes` edges to the other
+versions of its chain); the lexicon is rebuilt from shard summaries. Node and edge ids keep
+depending on `doc_id`: content addressing is the Phase 1 invariant, so an edited document's rows
+are genuinely new and are part of the update's true cost (P22).
+
+**What T5 edits (P22).** An edit is a deterministic byte change to one document: one sentence
+appended to its last paragraph, which gives a new `doc_id` in the same chain. Upstream overlays
+(Phase 1 records, Phase 2 overlays, 3A tables, Phase 4 units) are rebuilt for the edited copy with
+`--max-calls 0` in a scratch store. Documents whose upstream rebuild would need a model call (IRM
+and bench documents with procedure units, whose procedure pass would miss the cache) are excluded
+from the draw and listed. The draw is uniform over the remaining documents, 1% per corpus rounded
+up, ten seeded draws (seeds 20261108 + i). The cost measure is rows recomputed (nodes plus edges)
+over rows in a full build, with wall time reported beside it.
 
 ## 6. Graph tools
 
@@ -327,8 +338,14 @@ resolution 1.0) over the visible subgraph without `contains` and `next_step` edg
 write-once file keyed by those four values (P14). Never on build or insert.
 
 A community summary is extractive and bounded (P15): its top nodes by degree, its top units by PPR
-from those nodes, and the predicates that connect it, at most 300 tokens; a listing of a scope's
-communities at most 2,000 tokens.
+from those nodes with a quoted excerpt of each (a verbatim span), and the predicates that connect
+it, at most 300 tokens; a listing of a scope's communities at most 2,000 tokens.
+
+**For retrieval (`p5-communities`, P24).** An item's communities are those containing its `p5-ppr`
+seed nodes (§7, step 1), computed at corpus scope for the caller's view; the two with the most seed
+mass are used. Their summaries take the first two places of the ranked list, ahead of
+`p2-default`'s chunks, and count against the 2,000-token budget and against the 10 places of
+Recall@10. A summary touches the gold evidence that its quoted excerpts overlap, and nothing else.
 
 ## 9. Navigation tree, facets and pages
 
@@ -456,8 +473,9 @@ gate execute plans; the agent comparison G does not see them.
 
 - **Graph evidence recall at 2,000 tokens** on gov-graph and research-graph test items: the share
   of `gold_evidence` spans touched by returned text (the Phase 0 `touches` rule).
-- On existing sets, each set's Phase 4 metric: rule-ID recall (gov-rules), Hit@5 (procedures),
-  Recall@10 and nDCG@10 (gov v0.2), plus tokens at the cut.
+- On existing sets, each set's Phase 4 metric: rule-ID recall (gov-rules), Hit@5 (procedures);
+  on gov v0.2, evidence recall at 2,000 tokens (every piece type counts by the spans it quotes),
+  with Recall@10 and nDCG@10 reported beside it; tokens at the cut throughout.
 - Agent comparisons: §12.
 - Latency: per-query wall time, median and p95 over three runs on the same machine, reported beside
   `p2-default` (not deterministic, so never part of T2).
@@ -491,7 +509,9 @@ answered. Shares per command, retries included.
 
 Fixed now, before any Phase 5 result. Paired intervals as §14.2; margins 0.02 as in Phases 2–4.
 
-### 16.1 Criteria that must pass
+### 16.1 Build criteria (must pass before the Phase 5 write-up)
+
+These are properties of the code and the builds. A failure is a defect to fix.
 
 | # | Criterion | How measured | Threshold |
 |---|---|---|---|
@@ -499,10 +519,9 @@ Fixed now, before any Phase 5 result. Paired intervals as §14.2; margins 0.02 a
 | T2 | Identical results | Every retrieval run, probe set and tool replay twice in fresh processes; agent runs replayed from the cache | Identical |
 | T3 | Evidence and vocabulary | Every node, edge and page claim | 100% carry evidence that re-slices; 100% of predicates in the closed vocabulary with domain and range respected |
 | T4 | Bitemporal behaviour | Every edge; fixture with a superseded version; `as_of` probes on the 7 gov chains | 100% carry valid and recorded time (or `no_valid_time`); invalidated edges kept in history, none deleted; `as_of` returns the version in force in 100% of probes |
-| T5 | Cheap updates | Edit 1% of documents per corpus (seeded), incremental build | ≤ 3% of rows recomputed; byte-identical to a full rebuild |
+| T5 | Cheap updates | Ten seeded 1% edits per corpus as §5.5 | Locality: no shard recomputed beyond the edited documents' shards and the cross shards touching them, in every draw; median over the ten draws ≤ 3% of rows recomputed (maximum reported); byte-identical to a full rebuild |
 | T6 | The graph merge gate blocks regressions | Fixture candidate with a flip | Refused; `graph/HEAD` unchanged |
 | K0 | The graph exposes its sources | Every gov-graph and research-graph item's plan executed on the promoted graph | ≥ 98% exact `gold_ids`; every miss listed with its reason |
-| K2 | Typed tools answer held-out graph questions | Comparison G, graph arm, test items | Exact-set accuracy ≥ 0.90, with no free query language available |
 | N1 | The tree is small and sound | Lint over every view | Every `index.md` ≤ 10 KB; every visible document reachable within 4 levels; 0 broken links; 0 hidden titles |
 | F1 | Facets are coherent | Coherence report | Only passing facets used; every failure listed |
 | S1 | No leak | Graph and tree leak probes (≥ 500 per corpus across the five tools and exported trees); equivalence with a graph built from allowed documents only | 0 leaks; 1,000 of 1,000 equivalent |
@@ -510,7 +529,16 @@ Fixed now, before any Phase 5 result. Paired intervals as §14.2; margins 0.02 a
 | D1 | MCP and handles | MCP tests for the five tools; handle replays | All pass; every handle names the graph id |
 | X1 | No regression | The 13 existing tools; one `p2-default` and one `p4-units` run per corpus; `tables/HEAD`, `units/HEAD` | Identical to committed runs; unchanged |
 
-### 16.2 Layer gates (keep or drop)
+### 16.2 Result criteria and layer gates (measured once and recorded)
+
+Like Phase 4's R1, these are measured once on the test items and recorded as pass or fail; a failure
+drops a layer, it does not block the phase (P25). Tool descriptions, result formats, prompts and
+every tuned value are frozen before the test run; dev items are used for tuning and canaries only,
+and there is no iteration loop on test results.
+
+| # | Criterion | How measured | Threshold |
+|---|---|---|---|
+| K2 | Typed tools answer held-out graph questions | Comparison G, graph arm, test items | Exact-set accuracy ≥ 0.90, with no free query language available |
 
 Each layer gets a recorded verdict. "Beats" means: accuracy — the lower bound of the paired 95%
 interval of the difference above +0.02 on its target set, with no point loss above 0.02 on any
@@ -522,9 +550,9 @@ most 3× the reference's on the same machine.
 |---|---|---|---|
 | L1 Graph tools | Comparison G: exact-set accuracy; tokens per item | Flat arm | Beats, and K2 passes |
 | L2 PPR path | Graph evidence recall at 2,000 tokens on both graph sets; also gov-rules, procedures, gov v0.2 | Best of `p2-default`, `p4-unit-search` per set | Beats, at acceptable latency |
-| L3 Communities | gov v0.2 overview items: Recall@10 and tokens | `p2-default` | Beats |
+| L3 Communities | gov v0.2 overview test items: evidence recall at 2,000 tokens (Recall@10 reported) | `p2-default` | Beats |
 | L4 Navigation tree and facets | Comparison N: gold evidence opened; tokens | Flat arm | Beats; N1 and F1 pass |
-| L5 Pages | gov v0.2 definition and overview items, gov-rules: their metrics | `p4-unit-search` | Beats |
+| L5 Pages | gov v0.2 test items whose question names a page-worthy concept (lexicon match, any type), evidence recall at 2,000 tokens; gov-rules test, rule-ID recall at 2,000 tokens | `p4-unit-search` | Beats (P23) |
 
 A dropped layer stays in the code and its tests, is off in `config/graph/layers.json`, and is not
 served by `adr mcp` by default. If an agent comparison is not approved, its layer's verdict is "not
@@ -583,6 +611,10 @@ scoring protocol before any call.
 | P19 | Agent comparisons score answers and evidence by code, never by a judge | Phase 4's anti-goal | Free-text answers outside the answer types are not scored |
 | P20 | Phase 5 reads the current units (gov on 3A tables); gov is rebuilt with zero calls and re-measured when 3B returns | The user's order: Phase 5 before 4B | gov figures carry a caveat until then |
 | P21 | A dropped layer stays in code and tests, off by default | Keeps the experiment reproducible; "each must earn its place" | Dead code until Phase 6 decides |
+| P22 | Shards by document; ids keep depending on `doc_id`; T5 edits are appended sentences in documents whose upstream rebuild is zero-call, ten uniform 1% draws, judged on locality in every draw and on the median ratio | Content addressing is a Phase 1 invariant; a large document's edit genuinely changes its rows; the roadmap's concern is global recomputation | An edit to one eCFR version or the research manifest costs well over 3% on its own (reported as the maximum) |
+| P23 | L5 is judged on gov v0.2 items that name a page-worthy concept (selected by code before any result) and on gov-rules | No golden set has definition items; no budget for a new one | The page layer is judged on questions it may help only indirectly |
+| P24 | Community summaries take the first two places and count only the evidence they quote; communities chosen by `p5-ppr` seed mass | A rule fixed in advance under which L3 can win or lose on the merits | Summaries that help a reader without quoting gold evidence score nothing |
+| P25 | K2 and the layer gates are result criteria, measured once and recorded; failure drops the layer, not the phase; no tuning on test results | Phase 4's R1 precedent; the budget covers one measured run | A layer that small tool changes would have saved is dropped |
 
 ## 19. Build order
 
