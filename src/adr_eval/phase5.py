@@ -11,9 +11,8 @@ scores are its own.
   p5-retrieval` reports the run skipped and `tune_ppr` leaves the set out.
 - `gov-rules`, `gov-procedures`, `bench-procedures`: `phase4.load_items` (`P4Item`s).
 - `gov-v0.2` (`V02_PATH`, the committed gov v0.2 items, rejected ones left out): `P5Item`s
-  whose gold is the item's `evidence`; `groups` are its evidence groups (`scoring.
-  evidence_groups`, the copies Phase 1 credits) when the gov corpus loads (`phase4._v01`), else
-  one group per span.
+  whose gold is the item's `evidence`; `groups` are one group per span until a run
+  attaches the copy groups (`v02_groups`, below).
 
 **Systems** (`SYSTEMS`, `build_system5`). `p2-default`, `p4-units` and `p4-unit-search` are
 `phase4.build_system`'s, run as `run_p4` runs them (the same rankings for the same items);
@@ -28,17 +27,21 @@ scores are its own.
    whose labels occur in the question, longest match first (`w_lex` each), and the section nodes
    of the top `k_seed` chunks of `p2-default`'s ranking for the item (after its dedup;
    `w_dense` times the score over the best score).
-3. **Walk.** `graph.ppr.ppr` on the view: `damping`, the per-predicate weights of
-   `config/graph/ppr.json`, `ITERATIONS` (30) fixed steps.
+3. **Walk.** `graph.ppr.ppr` on the view: `damping`, `ITERATIONS` (30) fixed steps, the
+   predicates `contains` and `near_duplicate_of` (`STRUCTURAL`) weighted `structural` and every
+   other predicate 1.0 (`predicate_weights`; `config/graph/ppr.json` stays the defaults of the
+   `related` tool, whose two weights are those of `structural` 0.5).
 4. **Rank.** The section and unit nodes (`tools_graph.RELATED_KINDS`) by mass, then id. A
    section gives the chunks of the store's active index that start inside it (in document
    order), a unit node its visible evidence spans; a piece lying inside a piece already given
-   is not given again, and a node with nothing new is passed over. Nodes are taken while fewer
+   is not given again and one overlapping pieces already given is trimmed to its uncovered
+   parts (`uncovered`; each a piece, the verbatim slice), so no character is given twice; a
+   node with nothing new is passed over. Nodes are taken while fewer
    than `depth` (`DEPTH`, 100) ranked items are out or their tokens are under `budget`.
 
-The parameters (`PARAMS`: `damping`, `w_lex`, `w_dense`, `k_seed`) are the corpus's entry of
-`config/graph/tuning.json` (`load_tuning`; `DEFAULT_PARAMS` when it has none), or
-`config["ppr_params"]` when given.
+The parameters (`damping`, `w_lex`, `k_seed`, `structural`, and `w_dense`, fixed at 1.0) are the
+corpus's entry of `config/graph/tuning.json` (`load_tuning`; `DEFAULT_PARAMS` when it has none),
+or `config["ppr_params"]` when given.
 
 **Metrics** (`score_item`, §14.2; tokens at the cut, `tokens`, everywhere):
 - `gov-graph`, `research-graph`: `recall`, evidence recall at 2,000 tokens: the share of
@@ -50,20 +53,29 @@ The parameters (`PARAMS`: `damping`, `w_lex`, `w_dense`, `k_seed`) are the corpu
   `recall@10` and `ndcg@10`, the Phase 1 functions (`scoring.retrieval_metrics`) over the
   item's evidence groups and the first ten pieces of the ranked list (each piece standing for
   a chunk: for `p2-default` they are its chunks). An item without evidence (`insufficient`) has
-  None for each.
+  None for each. The groups are a recorded choice (`config["v02_groups"]`, run config
+  `groups`): `copy-groups` (the default; `v02_groups`: each span with its identical copies in
+  the gov corpus, `scoring.evidence_groups` over the items of `V02_PATH`, as Phase 1 credits
+  them; the gov corpus must load) or `per-span` (one group per span, no corpus needed).
 
 **Runs** (`run_p5`) write `<out_root>/<golden>-<system>-<split>-p5-<started>/p5.json` (config,
 summary, rows) under `runs/` (local, gitignored; `OUT_ROOT`, which the tests redirect).
 
-**Tuning** (`tune_ppr`, §7): every point of `PPR_GRID` (in `PARAMS` order, values as listed) is
-scored on the dev items of the goldens given, by the pooled mean of each set's headline metric
-(`HEADLINE`: evidence or rule-ID recall, Hit@5); the best mean wins, ties to the earlier point.
-The corpus's entry of `TUNING_PATH` is written with the parameters, `edge` (the names of those
-at the smallest or largest value of their grid: the 4A lesson), the score and the dev counts.
+**Tuning** (`tune_ppr`, §7): every point of `PPR_GRID` (216: in `PARAMS` order, values as
+listed; `w_dense` is not a dimension, it is fixed at 1.0, `FIXED`, since the walk normalises
+the seeds and only the w_lex : w_dense ratio matters, so each point is a distinct effective
+configuration) is scored on the dev items of the goldens given (`OBJECTIVE`): the macro mean of
+the per-set means of each set's headline metric (`HEADLINE`: evidence or rule-ID recall, Hit@5),
+each set weighing equally; the best wins, ties to the earlier point. The corpus's entry of
+`TUNING_PATH` is written with the parameters, `fixed`, `edge` (the tuned parameters at the
+smallest or largest value of their grid: the 4A lesson), the score, the per-set means, the
+objective and the dev counts. Recall at 2,000 tokens reads spans only, so tuning reads gov v0.2
+per span.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import itertools
 import json
@@ -107,10 +119,16 @@ HEADLINE = {"evidence": "recall", "rule": "recall", "procedure": f"hit@{HIT_K}"}
 EVIDENCE_METRICS = ("recall", "tokens")
 V02_METRICS = ("recall", "recall@10", "ndcg@10", "tokens")
 PROCEDURE_METRICS = (*phase4.PROCEDURE_METRICS, "tokens")
-PPR_GRID = {"damping": (0.5, 0.65, 0.8, 0.9), "w_lex": (0.0, 0.5, 1.0),
-            "w_dense": (0.5, 1.0), "k_seed": (5, 10, 20)}
-PARAMS = ("damping", "w_lex", "w_dense", "k_seed")
-DEFAULT_PARAMS = {"w_lex": 1.0, "w_dense": 1.0, "k_seed": 10, "damping": 0.65}
+PPR_GRID = {"damping": (0.5, 0.65, 0.8, 0.9), "w_lex": (0.0, 0.25, 0.5, 1.0, 2.0, 4.0),
+            "k_seed": (5, 10, 20), "structural": (0.25, 0.5, 1.0)}
+PARAMS = ("damping", "w_lex", "k_seed", "structural")     # the tuned parameters, grid order
+FIXED = {"w_dense": 1.0}    # ppr() normalises the seeds: only w_lex / w_dense matters
+STRUCTURAL = ("contains", "near_duplicate_of")   # weighted `structural`; every other one 1.0
+DEFAULT_PARAMS = {"w_lex": 1.0, "w_dense": 1.0, "k_seed": 10, "damping": 0.65,
+                  "structural": 0.5}
+GROUPS = ("copy-groups", "per-span")   # gov v0.2 evidence groups for Recall@10 / nDCG@10
+OBJECTIVE = ("macro mean over the golden sets given of each set's mean headline metric on its "
+             "dev items (each set weighs equally; items without a gold left out)")
 LATER = {"p5-pages": "pages", "p5-communities": "communities"}
 GRAPH_DIRS = {"gov-graph": REPO_ROOT / "golden" / "gov-graph" / "v0.1",
               "research-graph": REPO_ROOT / "golden" / "research-graph" / "v0.1"}
@@ -194,11 +212,21 @@ def load_items(golden: str) -> list:
     return sorted(items, key=lambda i: i.id)
 
 
-def _with_groups(items: list[P5Item]) -> list[P5Item]:
-    """gov v0.2 items with their evidence groups (the copies Phase 1 credits) when the gov
-    corpus loads (`phase4._v01`), else as they are (one group per span)."""
-    _, _, groups = phase4._v01("gov", missing_ok=True)
-    groups = groups or {}
+def v02_groups(items: list[P5Item], how: str) -> list[P5Item]:
+    """gov v0.2 items with the evidence groups `how` (`GROUPS`) names: `per-span` as loaded
+    (one group per span); `copy-groups` each span with its identical copies in the gov corpus
+    (`scoring.evidence_groups.build_all` over the non-rejected items of `V02_PATH` and the
+    loaded corpus's documents). RunError when the corpus does not load."""
+    from adr_eval.models import load_items as load_golden_items
+    from adr_eval.scoring import evidence_groups
+
+    if how not in GROUPS:
+        raise RunError(f"v02_groups must be one of {', '.join(GROUPS)}, got {how!r}")
+    if how == "per-span":
+        return items
+    loaded = runner.load_checked_corpus("gov")
+    golden = [i for i in load_golden_items(V02_PATH) if i.status != "rejected"]
+    groups = evidence_groups.build_all(golden, loaded.docs)
     return [replace(i, groups=tuple(tuple(g) for g in groups[i.id])) if groups.get(i.id)
             else i for i in items]
 
@@ -278,11 +306,13 @@ def summarize5(rows: list[dict], golden: str) -> dict:
 # -- parameters --------------------------------------------------------------------------------
 
 def check_params(params: dict) -> dict:
-    """The four PPR parameters of `params` (others ignored), checked; RunError naming the
-    first bad one."""
+    """The PPR parameters of `params` (`DEFAULT_PARAMS`' keys; `w_dense` 1.0 when absent;
+    others ignored), checked; RunError naming the first bad one."""
+    if not isinstance(params, dict):
+        raise RunError(f"PPR parameters must be an object, got {params!r}")
     out = {}
-    for k in PARAMS:
-        v = params.get(k) if isinstance(params, dict) else None
+    for k in DEFAULT_PARAMS:
+        v = params.get(k, FIXED.get(k))
         if k == "k_seed":
             ok = isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= DEPTH
         else:
@@ -294,7 +324,27 @@ def check_params(params: dict) -> dict:
                               "a number from 0 to 1" if k == "damping" else
                               "a number of at least 0") + f", got {v!r}")
         out[k] = v
-    return {k: out[k] for k in DEFAULT_PARAMS}
+    return out
+
+
+def predicate_weights(structural: float) -> dict[str, float]:
+    """Every predicate's walk weight: `structural` for `STRUCTURAL`, 1.0 for the others."""
+    return {p: float(structural) if p in STRUCTURAL else 1.0 for p in _predicate_names()}
+
+
+@functools.cache
+def _predicate_names() -> tuple[str, ...]:
+    from adr_store.graph.model import load_predicates
+
+    return tuple(sorted(load_predicates()))
+
+
+def effective(params: dict) -> tuple:
+    """What a parameter set changes in the walk: damping, the w_lex : w_dense ratio (the seeds
+    are normalised), k_seed and the predicate weights."""
+    p = check_params(params)
+    ratio = math.inf if p["w_dense"] == 0 else p["w_lex"] / p["w_dense"]
+    return (p["damping"], ratio, p["k_seed"], tuple(predicate_weights(p["structural"]).items()))
 
 
 def _read_tuning(path: Path) -> dict:
@@ -328,6 +378,23 @@ def write_tuning(corpus: str, entry: dict, path: Path | None = None) -> Path:
 
 # -- the p5-ppr system -------------------------------------------------------------------------
 
+def uncovered(start: int, end: int, taken: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The parts of [start, end) that no span of `taken` covers, in order (empty when one
+    holds it all)."""
+    out, pos = [], start
+    for a, b in sorted(taken):
+        if b <= pos or a >= end:
+            continue
+        if a > pos:
+            out.append((pos, a))
+        pos = max(pos, b)
+        if pos >= end:
+            break
+    if pos < end:
+        out.append((pos, end))
+    return out
+
+
 @dataclass
 class PprSystem:
     """`p5-ppr` (module docstring) over the p2 store of a corpus, seeded from `base`
@@ -336,8 +403,7 @@ class PprSystem:
     name: str
     base: ChunkSystem       # p2-default: the ranking the dense seeds come from
     graph: object           # adr_store.graph.overlay.Graph: graph/HEAD of the store
-    params: dict            # PARAMS
-    weights: dict           # every predicate's weight (config/graph/ppr.json)
+    params: dict            # DEFAULT_PARAMS' keys
     access: frozenset[str] | None   # the caller's documents (None: no ACL layer)
     caller: str | None
     budget: int = TOKEN_BUDGET
@@ -348,6 +414,11 @@ class PprSystem:
     @property
     def store(self):
         return self.base.store
+
+    @property
+    def weights(self) -> dict[str, float]:
+        """Every predicate's walk weight (`predicate_weights` of `structural`)."""
+        return predicate_weights(self.params["structural"])
 
     def with_params(self, params: dict) -> PprSystem:
         """This system with other PPR parameters (the caches shared)."""
@@ -437,7 +508,8 @@ class PprSystem:
                       node.node_id) for r in node.evidence]
 
     def ranked_nodes(self, item) -> list[tuple[str, list[Piece]]]:
-        """(node id, its pieces) in rank order, cut as the module docstring says."""
+        """(node id, its pieces) in rank order, cut as the module docstring says: no character
+        of a document is given twice (`uncovered`)."""
         view = self.view(item)
         given: dict[str, list[tuple[int, int]]] = {}
         out: list[tuple[str, list[Piece]]] = []
@@ -448,10 +520,12 @@ class PprSystem:
             pieces = []
             for p in self._pieces(view.nodes[nid]):
                 spans = given.setdefault(p.doc_id, [])
-                if any(a <= p.char_start and p.char_end <= b for a, b in spans):
-                    continue
+                for a, b in uncovered(p.char_start, p.char_end, spans):
+                    part = p if (a, b) == (p.char_start, p.char_end) else Piece(
+                        p.doc_id, a, b, self.base.text(p.doc_id, a, b), p.source)
+                    if n_tokens(part.text):
+                        pieces.append(part)
                 spans.append((p.char_start, p.char_end))
-                pieces.append(p)
             if pieces:
                 out.append((nid, pieces))
                 tokens += sum(n_tokens(p.text) for p in pieces)
@@ -463,7 +537,8 @@ class PprSystem:
     def run_config(self) -> dict:
         from adr_store.graph.ppr import ITERATIONS
 
-        return {"params": dict(self.params), "predicate_weights": dict(self.weights),
+        return {"params": dict(self.params), "fixed": dict(FIXED),
+                "predicate_weights": self.weights,
                 "iterations": ITERATIONS, "graph": self.graph.graph_id,
                 "graph_seq": self.graph.manifest.seq, "caller": self.caller,
                 "budget": self.budget, "depth": self.depth, "as_of_applied": True,
@@ -485,7 +560,6 @@ def build_system5(name: str, corpus: str, config: dict):
     from adr_store import handles
     from adr_store.graph import view as graph_view
     from adr_store.graph.model import GraphError
-    from adr_store.graph.ppr import load_ppr_config
 
     base = phase4.build_system("p2-default", corpus, config, "rule")
     store = base.store
@@ -496,23 +570,22 @@ def build_system5(name: str, corpus: str, config: dict):
                        f"promote it")
     try:
         g = graph_view.load(store.path, graph_id)
-        weights = load_ppr_config().all_weights()
-    except (GraphError, ValueError) as e:
+    except GraphError as e:
         raise RunError(str(e)) from e
     params = check_params(config["ppr_params"]) if config.get("ppr_params") else \
         load_tuning(corpus)
     searcher = base.base.searcher
     access = searcher._access() if getattr(searcher, "acl", False) else None
-    return PprSystem(name, base, g, params, weights,
+    return PprSystem(name, base, g, params,
                      None if access is None else frozenset(access.docs),
                      getattr(searcher, "caller", None) if access is not None else None)
 
 
 # -- runs --------------------------------------------------------------------------------------
 
-def _items_for(golden: str) -> list:
+def _items_for(golden: str, groups: str | None) -> list:
     items = load_items(golden)
-    return _with_groups(items) if golden == "gov-v0.2" else items
+    return v02_groups(items, groups) if golden == "gov-v0.2" else items
 
 
 def _row(golden: str, item, ranked: list[list[Piece]], built, sections: dict) -> dict:
@@ -544,7 +617,10 @@ def run_p5(golden: str, system: str, split: Literal["dev", "test"], config: dict
     if system == "p4-units" and kind == "evidence":
         raise RunError(f"p4-units routes rule and procedure sets only (P21); {golden} is "
                        f"neither: use p4-unit-search")
-    items = [i for i in _items_for(golden) if i.split == split]
+    groups = config.get("v02_groups", "copy-groups") if golden == "gov-v0.2" else None
+    if groups is not None and groups not in GROUPS:
+        raise RunError(f"v02_groups must be one of {', '.join(GROUPS)}, got {groups!r}")
+    items = [i for i in _items_for(golden, groups) if i.split == split]
     if not items:
         raise RunError(f"{golden}: no items in split {split!r}")
     built = build_system5(system, corpus, config)
@@ -559,6 +635,7 @@ def run_p5(golden: str, system: str, split: Literal["dev", "test"], config: dict
            "budget": TOKEN_BUDGET, "depth": DEPTH, "unit_depth": UNIT_DEPTH, "hit_k": HIT_K,
            "store": runner._display_path(store_path), "store_snapshot": built.store.snapshot_id,
            "caller": config.get("p2_caller"), "system_config": built.config(),
+           **({"groups": groups} if groups is not None else {}),
            "golden_file": runner._display_path(gfile),
            "golden_sha256": hashlib.sha256(gfile.read_bytes()).hexdigest(),
            "started": started.isoformat(), "finished": datetime.now(UTC).isoformat(),
@@ -585,8 +662,8 @@ def load_run(run: Path) -> dict:
 
 def grid_points() -> list[dict]:
     """Every point of `PPR_GRID`, in `PARAMS` order with each parameter's values as listed
-    (the last parameter varies fastest)."""
-    return [dict(zip(PARAMS, combo, strict=True))
+    (the last parameter varies fastest), with `FIXED` added."""
+    return [{**dict(zip(PARAMS, combo, strict=True)), **FIXED}
             for combo in itertools.product(*(PPR_GRID[k] for k in PARAMS))]
 
 
@@ -610,7 +687,7 @@ def tune_ppr(corpus: str, goldens: tuple[str, ...], *, config: dict | None = Non
     skipped: dict[str, str] = {}
     for g in goldens:
         try:
-            every = _items_for(g)
+            every = _items_for(g, "per-span")     # recall reads spans only
         except GoldenMissing as e:
             skipped[g] = str(e)
             continue
@@ -621,22 +698,23 @@ def tune_ppr(corpus: str, goldens: tuple[str, ...], *, config: dict | None = Non
     system = build_system5("p5-ppr", corpus, config)
     sections = (phase4.irm_section_map(system.store)
                 if any(KIND[g] == "procedure" for g in dev) else {})
-    best, best_score = None, None
+    best, best_score, best_sets = None, None, None
     for params in grid_points():
         s = system.with_params(params)
-        vals = []
+        means = {}
         for g, items in dev.items():
-            for item in items:
-                v = score_item(g, item, s.ranked(item), sections=sections)[HEADLINE[KIND[g]]]
-                if v is not None:
-                    vals.append(float(v))
-        if not vals:
+            vals = [v for item in items if (v := score_item(
+                g, item, s.ranked(item), sections=sections)[HEADLINE[KIND[g]]]) is not None]
+            if vals:
+                means[g] = sum(float(v) for v in vals) / len(vals)
+        if not means:
             raise RunError(f"no dev item of {', '.join(dev)} has a gold to score")
-        mean = sum(vals) / len(vals)
-        if best_score is None or mean > best_score:          # ties keep the earlier point
-            best, best_score = params, mean
+        score = sum(means.values()) / len(means)
+        if best_score is None or score > best_score:         # ties keep the earlier point
+            best, best_score, best_sets = params, score, means
     edge = [k for k in PARAMS if best[k] in (min(PPR_GRID[k]), max(PPR_GRID[k]))]
-    entry = {**best, "edge": edge, "score": best_score, "source": "tuned",
+    entry = {**check_params(best), "fixed": dict(FIXED), "edge": edge, "score": best_score,
+             "by_golden": best_sets, "objective": OBJECTIVE, "source": "tuned",
              "dev": {g: len(items) for g, items in dev.items()},
              "metric": {g: HEADLINE[KIND[g]] for g in dev},
              "grid": {k: list(PPR_GRID[k]) for k in PARAMS}}

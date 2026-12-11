@@ -768,8 +768,11 @@ def _p5_retrieval(a: argparse.Namespace) -> int:
     not there yet (the graph sets before Task 10) is reported skipped."""
     t0 = time.perf_counter()
     out = phase5.OUT_ROOT if a.out is None else a.out
+    config = runner.load_config()
+    if a.v02_groups is not None:
+        config = {**config, "v02_groups": a.v02_groups}
     try:
-        run_dir = phase5.run_p5(a.golden, a.system, a.split, runner.load_config(), out)
+        run_dir = phase5.run_p5(a.golden, a.system, a.split, config, out)
     except phase5.GoldenMissing as e:
         print(f"skipped {a.golden} ({a.system}, {a.split}): {e}")
         return 0
@@ -792,9 +795,10 @@ def _p5_tune(a: argparse.Namespace) -> int:
     entry = phase5.tune_ppr(a.corpus, tuple(a.golden), config=runner.load_config(),
                             path=a.out, report=report)
     params = ", ".join(f"{k} {entry[k]}" for k in phase5.PARAMS)
-    print(f"{a.corpus}: {params}; dev mean {entry['score']:.4f} over {entry['dev']} "
+    print(f"{a.corpus}: {params}; dev macro mean {entry['score']:.4f} over {entry['dev']} "
           f"({report['points']} grid points); written to {report['path']}")
-    print(f"  at a grid edge: {', '.join(entry['edge']) or 'none'}")
+    print(f"  fixed: {entry['fixed']}; at a grid edge: {', '.join(entry['edge']) or 'none'}; "
+          f"per set: { {g: round(v, 4) for g, v in entry['by_golden'].items()} } (macro mean)")
     for g, why in report["skipped"].items():
         print(f"  skipped {g}: {why}")
     return 0
@@ -2574,13 +2578,17 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--golden", required=True, choices=phase5.GOLDENS)
     p.add_argument("--system", required=True, choices=phase5.SYSTEMS)
     p.add_argument("--split", choices=("dev", "test"), default="test")
+    p.add_argument("--v02-groups", choices=phase5.GROUPS, default=None,
+                   help="gov-v0.2: the evidence groups of Recall@10 and nDCG@10, the span with "
+                        "its copies in the gov corpus (copy-groups, the default; needs the "
+                        "corpus) or each span alone (per-span); recorded in the run")
     p.add_argument("--out", type=Path, default=None, help="run output root (default runs)")
     p.set_defaults(fn=_p5_retrieval)
 
     p = sub.add_parser("p5-tune",
-                       help="tune p5-ppr (damping, w_lex, w_dense, k_seed) on dev items over a "
-                            "fixed grid and write the corpus's entry of the tuning file, edge "
-                            "values flagged (no model calls)")
+                       help="tune p5-ppr (damping, w_lex, k_seed, structural) on dev items "
+                            "over a fixed grid and write the corpus's entry of the tuning file, "
+                            "edge values flagged (no model calls)")
     p.add_argument("--corpus", required=True, choices=sorted(set(phase5.CORPUS.values())))
     p.add_argument("--golden", action="append", required=True, choices=phase5.GOLDENS,
                    help="golden sets of the corpus whose dev items score the grid")
