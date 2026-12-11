@@ -1,7 +1,6 @@
 """Incremental graph builds and the T5 update measure (Phase 5 Task 3; spec §5.4-§5.5, §16.1
 T5, P22). Every store here is a fixture copy under `tmp_path`; no model is called."""
 
-import io
 import json
 import shutil
 import statistics
@@ -17,7 +16,6 @@ from adr_store.graph.build import (
     graph_inputs,
     load_ctx,
     run_sources,
-    shard_key,
 )
 from adr_store.graph.incremental import (
     EDIT_SENTENCE,
@@ -27,6 +25,7 @@ from adr_store.graph.incremental import (
     draw_edits,
     edit_documents,
     edit_raw,
+    locality_set,
     t5_run,
 )
 from adr_store.graph.model import GraphError
@@ -34,6 +33,7 @@ from adr_store.graph.overlay import (
     _set_graph_head,
     load_graph,
     load_graph_manifest,
+    load_graph_shards,
     write_graph,
 )
 from adr_store.store import Store
@@ -43,6 +43,7 @@ from tests.store.graph_fixtures import (
     DOC_117_OLD,
     DOC_INCIDENT,
     DOC_MANIFEST,
+    DOC_PAPER,
     DOC_READING,
     GRAPH_FR_DOCS,
     MAKERS,
@@ -88,27 +89,25 @@ def written(store: Path, built, parent: str) -> tuple[str, dict[str, bytes]]:
 
 
 def neighbours_of(store: Path, graph_id: str, doc: str) -> set[str]:
-    """The documents whose shard in `graph_id` holds a node with evidence in `doc`, or an edge
-    whose evidence or endpoint node is in `doc` (the locality set of P22 besides `doc`)."""
+    """The documents whose shard in `graph_id` holds a contribution with evidence in `doc`, or
+    an edge whose endpoint node has evidence in `doc` (the locality set of P22 besides
+    `doc`)."""
     g = load_graph(store, graph_id)
+    _, shards, _ = load_graph_shards(store, graph_id)
 
     def docs_of(n) -> set[str]:
         own = {n.attrs["doc_id"]} if n.kind in ("document", "section") else set()
         return own | {r.doc_id for r in n.evidence}
 
-    out = set()
-    for n in g.nodes.values():
-        home = n.attrs["doc_id"] if n.kind in ("document", "section") else min(
-            r.doc_id for r in n.evidence)
-        if doc in docs_of(n) and home != doc:
-            out.add(home)
-    for e in g.edges:
-        d = shard_key(e)
-        if d is None or d == doc:
-            continue
-        if any(doc in docs_of(g.nodes[x]) for x in (e.src, e.dst)):
-            out.add(d)
-    return out
+    return {d for d, (ns, es) in shards.items() if d != doc and (
+        any(doc in docs_of(n) for n in ns)
+        or any(doc in docs_of(g.nodes[x]) for e in es for x in (e.src, e.dst)))}
+
+
+def emitted_rows(store: Path, docs) -> int:
+    """The rows the builders emit for `docs` (node contributions plus edges)."""
+    contribs, edges = run_sources(load_ctx(graph_inputs(store), frozenset(docs)))
+    return sum(len(cs) for cs in contribs.values()) + len(edges)
 
 
 def test_incremental_equals_full_rebuild(gov_store, tmp_path):  # T5
@@ -135,10 +134,55 @@ def test_incremental_equals_full_rebuild(gov_store, tmp_path):  # T5
     assert ONE_FR_DOC not in after.shards
     assert cost.rows_total == sum(f.rows for f in (*after.shards.values(),
                                                    *after.cross.values()))
-    assert cost.rows_recomputed == sum(after.shards[d].rows for d in cost.shards_rebuilt) + sum(
-        after.cross[k].rows for k in cost.cross_rebuilt)
-    assert 0 < cost.ratio < 1 and cost.ratio == cost.rows_recomputed / cost.rows_total
+    # every row the builders emitted counts (one round here), far below the whole graph
+    assert cost.docs_processed == (new[ONE_FR_DOC],)
+    assert cost.rows_recomputed == emitted_rows(copy, cost.docs_processed)
+    assert cost.rows_recomputed >= sum(after.shards[d].rows for d in cost.shards_rebuilt)
+    assert 0 < cost.ratio < 0.15 and cost.ratio == cost.rows_recomputed / cost.rows_total
     assert cost.seconds >= 0 and isinstance(cost, UpdateCost)
+
+
+def test_a_hub_node_merges_identically_after_an_edit_to_one_contributor(stores, tmp_path):
+    """The Coast Guard agency is named by two FR documents: each shard holds its own
+    contribution, and an edit to one rebuilds that shard alone, the merged node as in a full
+    build."""
+    base = tmp_path / "base"
+    shutil.copytree(stores["gov"].path, base)
+    prev, _ = write_graph(base, build_graph(graph_inputs(base)), None)
+    g = load_graph(base, prev)
+    coast = next(n for n in g.nodes.values() if n.kind == "agency"
+                 and "Coast Guard" in n.labels)
+    _, shards, _ = load_graph_shards(base, prev)
+    holding = {d for d, (ns, _) in shards.items() if coast.node_id in {n.node_id for n in ns}}
+    assert holding == {GRAPH_FR_DOCS[0][0].doc_id, GRAPH_FR_DOCS[1][0].doc_id}
+    copy, new = edit_copy(Store.open(base), tmp_path, [ONE_FR_DOC])
+    inc, cost = build_incremental(graph_inputs(copy), prev)
+    inc_id, files = written(copy, inc, prev)
+    assert (inc_id, files) == written(copy, build_graph(graph_inputs(copy)), prev)
+    assert cost.shards_rebuilt == (new[ONE_FR_DOC],)        # not the other FR document's
+    merged = load_graph(copy, inc_id).nodes[coast.node_id]
+    assert merged.labels == coast.labels
+    assert {r.doc_id for r in merged.evidence} == {new[ONE_FR_DOC], GRAPH_FR_DOCS[1][0].doc_id}
+
+
+def test_several_documents_in_one_edit(stores, tmp_path):
+    """Both 33 CFR 117 versions in one draw: they share the supersedes cross shard."""
+    base = tmp_path / "base"
+    shutil.copytree(stores["gov"].path, base)
+    prev, _ = write_graph(base, build_graph(graph_inputs(base)), None)
+    shared = [k for k, es in load_graph_shards(base, prev)[2].items()
+              if {r.doc_id for r in es[0].evidence} == {DOC_117_OLD, DOC_117_NEW}]
+    assert shared
+    copy, new = edit_copy(Store.open(base), tmp_path, [DOC_117_OLD, DOC_117_NEW, ONE_FR_DOC])
+    inc, cost = build_incremental(graph_inputs(copy), prev)
+    inc_id, files = written(copy, inc, prev)
+    full_id, _ = write_graph(copy, build_graph(graph_inputs(copy)), prev)
+    assert inc_id == full_id
+    allowed, allowed_cross, changed = locality_set(copy, prev, full_id)
+    assert changed == {*new, *new.values()}
+    assert set(cost.shards_rebuilt) <= allowed and set(cost.cross_rebuilt) <= allowed_cross
+    assert set(new.values()) <= set(cost.shards_rebuilt)
+    assert not set(shared) & set(load_graph_manifest(copy, inc_id).cross)
 
 
 @pytest.mark.parametrize("corpus,doc", [
@@ -158,24 +202,25 @@ def test_incremental_is_identical_for_every_kind_of_edit(stores, tmp_path, corpu
     assert written(copy, inc, prev) == written(copy, build_graph(graph_inputs(copy)), prev)
     assert new[doc] in cost.shards_rebuilt and doc not in cost.shards_rebuilt
     assert set(cost.shards_rebuilt) <= {new[doc]} | neighbours_of(base, prev, doc)
+    allowed, allowed_cross, _ = locality_set(copy, prev, written(copy, inc, prev)[0])
+    assert set(cost.shards_rebuilt) <= allowed and set(cost.cross_rebuilt) <= allowed_cross
 
 
 def test_builders_honour_docs(gov_store):
     """With `docs`, the builders read only those documents (and documents an edge's evidence
     shares with them), yet emit every node and edge whose evidence touches them."""
     inputs = graph_inputs(gov_store.path)
-    full_nodes, full_edges = run_sources(load_ctx(inputs))
+    full_contribs, full_edges = run_sources(load_ctx(inputs))
     ctx = load_ctx(inputs, frozenset({ONE_FR_DOC}))
-    nodes, edges = run_sources(ctx)
+    contribs, edges = run_sources(ctx)
     assert set(ctx.cache["texts"]) <= {ONE_FR_DOC}
-    assert len(nodes) < len(full_nodes) and len(edges) < len(full_edges)
+    assert len(edges) < len(full_edges)
+    assert set(contribs) == {ONE_FR_DOC}               # its own contributions, and no more
+    assert contribs[ONE_FR_DOC] == full_contribs[ONE_FR_DOC]
     touching = {i for i, e in full_edges.items() if ONE_FR_DOC in {r.doc_id for r in e.evidence}}
     assert touching and touching <= set(edges)
     for i in touching:
         assert edges[i] == full_edges[i]
-    for i, n in full_nodes.items():
-        if {r.doc_id for r in n.evidence} == {ONE_FR_DOC} or n.attrs.get("doc_id") == ONE_FR_DOC:
-            assert nodes[i] == n
 
 
 def test_edit_documents_appends_the_sentence_and_rebuilds_upstream(gov_store, tmp_path):
@@ -221,35 +266,32 @@ def test_edit_raw_per_format(tmp_path):
         assert EDIT_SENTENCE in after and EDIT_SENTENCE not in before
         assert len(after) > len(before)
         assert edit_raw(raw, fmt) == edited                            # deterministic
-    from pypdf import PdfWriter
-
-    buf = io.BytesIO()
-    w = PdfWriter()
-    w.add_blank_page(200, 200)
-    w.write(buf)
-    pdf = edit_raw(buf.getvalue(), "pdf")
-    assert pdf.startswith(buf.getvalue())                    # an incremental update
-    assert extract_text(pdf, "pdf").strip() == EDIT_SENTENCE
-    with pytest.raises(GraphError, match="no paragraph"):
+    for raw, fmt, why in ((b"%PDF-1.4", "pdf", "format pdf: no deterministic edit"),
+                          (b"<R><X>a</X></R>", "xml", "xml: no <P>"),
+                          (b"<html><div>a</div></html>", "html", "html: no <p>"),
+                          (b"  \n", "md", "md: empty")):
+        with pytest.raises(GraphError, match=why):
+            edit_raw(raw, fmt)
+    with pytest.raises(GraphError, match="json: no abstract or action"):
         edit_raw(b'{"title": "T"}', "json")
 
 
 def test_draw_edits_excludes_procedure_documents_and_is_seeded(gov_store):
     drawn, excluded = draw_edits(gov_store.path, 20261108)
-    assert excluded == [DOC_IRM]                       # the IRM chapter's procedure units
+    assert excluded == [(DOC_IRM, "procedure units")]  # the IRM chapter's procedure units
     assert len(drawn) == 1                             # 1% of six documents, rounded up
-    assert not set(drawn) & set(excluded)
+    assert not set(drawn) & {d for d, _ in excluded}
     assert draw_edits(gov_store.path, 20261108) == (drawn, excluded)
     seen = {d for s in range(40) for d in draw_edits(gov_store.path, s)[0]}
     assert seen == set(Store.open(gov_store.path).doc_ids()) - {DOC_IRM}   # uniform over rest
 
 
 def test_t5_run_reports_median_and_max_over_draws(gov_store, tmp_path):
-    before = {p: p.read_bytes() for p in sorted(gov_store.path.rglob("*")) if p.is_file()
-              and "log" not in p.relative_to(gov_store.path).parts}
+    before = {p: p.read_bytes() for p in sorted(gov_store.path.rglob("*")) if p.is_file()}
     res = t5_run(gov_store.path, tmp_path / "t5", draws=3, gov_config=UNITS_GOV_CONFIG)
     assert [d["seed"] for d in res["draws"]] == [20261108, 20261109, 20261110]
-    assert res["excluded"] == [DOC_IRM]
+    assert res["excluded"] == [{"doc_id": DOC_IRM, "reason": "procedure units"}]
+    assert res["eligible"] == 6 and res["per_draw"] == 1
     ratios = [d["ratio"] for d in res["draws"]]
     assert res["median_ratio"] == statistics.median(ratios)
     assert res["max_ratio"] == max(ratios)
@@ -257,9 +299,15 @@ def test_t5_run_reports_median_and_max_over_draws(gov_store, tmp_path):
     assert res["locality_ok"] and res["identical"]
     for d in res["draws"]:
         assert len(d["drawn"]) == 1 and d["rows_recomputed"] <= d["rows_total"]
-    after = {p: p.read_bytes() for p in sorted(gov_store.path.rglob("*")) if p.is_file()
-             and "log" not in p.relative_to(gov_store.path).parts}
-    assert after == before                             # the store itself is never written
+    after = {p: p.read_bytes() for p in sorted(gov_store.path.rglob("*")) if p.is_file()}
+    assert after == before                    # the store itself, log/ included, is never written
+
+
+def test_t5_run_on_research_excludes_the_pdf(stores, tmp_path):
+    res = t5_run(stores["research"].path, tmp_path / "t5", draws=2)
+    assert {"doc_id": DOC_PAPER, "reason": "format pdf: no deterministic edit"} in res["excluded"]
+    assert res["eligible"] == 2 and len(res["draws"]) == 2
+    assert res["locality_ok"] and res["identical"]
 
 
 def test_incremental_refuses_a_parent_with_other_build_inputs(gov_store, tmp_path):
@@ -276,7 +324,10 @@ def test_cli_build_since_and_graph_update(gov_store, tmp_path, capsys):
     base = tmp_path / "base"
     shutil.copytree(gov_store.path, base)
     prev, _ = write_graph(base, build_graph(graph_inputs(base)), None)
+    _set_graph_head(base, prev)
     copy, _ = edit_copy(Store.open(base), tmp_path, [ONE_FR_DOC])
+    assert cli.main(["graph", "build", "--store", str(copy), "--since", "0" * 64]) == 2
+    assert "not graph/HEAD" in capsys.readouterr().err
     assert cli.main(["graph", "build", "--store", str(copy), "--since", prev]) == 0
     out = capsys.readouterr().out
     graph_id = out.split()[0]
@@ -290,4 +341,5 @@ def test_cli_build_since_and_graph_update(gov_store, tmp_path, capsys):
                           str(scratch), "--draws", "2", "--gov-config", str(config)]) == 0
     totals = json.loads((scratch / "t5.json").read_text(encoding="utf-8"))
     assert len(totals["draws"]) == 2 and totals["locality_ok"] and totals["identical"]
-    assert "median" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "median" in out and "excluded 1: procedure units 1" in out

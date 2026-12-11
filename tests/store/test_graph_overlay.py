@@ -164,12 +164,36 @@ def test_reappearing_edge_keeps_its_closed_intervals(tmp_path):
     assert intervals(h, E2) == [(1, 2), (3, 4)] and intervals(h, E1) == [(1, None)]
 
 
-def test_same_node_with_different_content_in_two_shards_is_refused(tmp_path):
-    other = node("provision", "a", labels=["different"])
+def two_shards(first, second):
+    return BuiltGraph(corpus="c", snapshot="s", tables_id=None, units_id=None,
+                      predicates_sha256="0" * 64, patterns_sha256="1" * 64, cross={},
+                      shards={"d1": ([first], []), "d2": ([second], [])})
+
+
+def test_contributions_of_one_node_in_two_shards_merge(tmp_path):
+    """A node two documents emit is a contribution in each shard; the loaded node is their
+    merge, ordered by first label then document: labels first-seen, evidence the union."""
+    a = node("waterway", "w", labels=["smith river", "Smith River"], evidence=[ev("d1", 0, 5)])
+    b = node("waterway", "w", labels=["Smith River"], evidence=[ev("d2", 3, 9)])
+    g, m = write_graph(tmp_path, two_shards(a, b), parent=None)
+    got = load_graph(tmp_path, g).nodes[a.node_id]
+    assert got.labels == ("Smith River", "smith river")       # byte-smallest first label first
+    assert got.evidence == (ev("d1", 0, 5), ev("d2", 3, 9))
+    assert m.counts["nodes"] == 1 and m.shards["d1"].rows == m.shards["d2"].rows == 1
+    assert load_graph(tmp_path, g).lexicon["smith river"] == (a.node_id,)
+
+
+def test_contributions_that_disagree_are_refused(tmp_path):
+    kind = Node(node_id=P1.node_id, kind="concept", labels=("a",), evidence=(ev(),))
+    attrs = (P1.model_copy(update={"attrs": {"version": "1"}}),
+             P1.model_copy(update={"attrs": {"version": "2"}}))
+    for first, second in ((P1, kind), attrs):
+        with pytest.raises(GraphError, match="emitted as|conflicting attrs"):
+            write_graph(tmp_path, two_shards(first, second), parent=None)
     b = BuiltGraph(corpus="c", snapshot="s", tables_id=None, units_id=None,
                    predicates_sha256="0" * 64, patterns_sha256="1" * 64, cross={},
-                   shards={"d1": ([P1], []), "d2": ([other], [])})
-    with pytest.raises(GraphError):
+                   shards={"d1": ([P1, P1], [])})
+    with pytest.raises(GraphError, match="twice"):
         write_graph(tmp_path, b, parent=None)
 
 

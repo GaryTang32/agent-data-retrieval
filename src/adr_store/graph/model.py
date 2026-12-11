@@ -102,6 +102,41 @@ def edge_id(predicate: str, src: str, dst: str, evidence: tuple[EvidenceRef, ...
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
+def merge_nodes(emitted: Iterable[Node]) -> dict[str, Node]:
+    """Nodes by id, the rows of one id merged in the order given: the kind must agree, labels
+    keep their first-seen order, evidence is the sorted union, attrs the union (a key given two
+    different values is refused). GraphError on a conflict. A build merges what its builders
+    emit for one document this way (that document's contribution); `merge_contributions`
+    merges the contributions of several documents."""
+    out: dict[str, Node] = {}
+    for n in emitted:
+        old = out.get(n.node_id)
+        if old is None:
+            out[n.node_id] = n
+            continue
+        if old.kind != n.kind:
+            raise GraphError(f"node {n.node_id!r} is emitted as {old.kind} and as {n.kind}")
+        clash = sorted(k for k in old.attrs.keys() & n.attrs.keys() if old.attrs[k] != n.attrs[k])
+        if clash:
+            raise GraphError(f"node {n.node_id!r} is given conflicting attrs {clash}")
+        labels = tuple(dict.fromkeys((*old.labels, *n.labels)))
+        evidence = tuple(sorted(set(old.evidence) | set(n.evidence),
+                                key=lambda e: (e.doc_id, e.start, e.end)))
+        out[n.node_id] = old.model_copy(update={"labels": labels, "evidence": evidence,
+                                                "attrs": {**n.attrs, **old.attrs}})
+    return out
+
+
+def merge_contributions(rows: Iterable[tuple[str, Node]]) -> dict[str, Node]:
+    """The graph's nodes from per-document contributions, (doc_id, node) pairs: the
+    contributions of one id merged (`merge_nodes`) in a fixed order, by their first label's
+    bytes, then document id. So a node's first label is the byte-smallest first label of its
+    contributions (a waterway's display name, Phase 3 P3) whatever documents hold it."""
+    ordered = sorted(rows, key=lambda r: (r[1].node_id, r[1].labels[0].encode("utf-8")
+                                          if r[1].labels else b"", r[0]))
+    return merge_nodes(n for _, n in ordered)
+
+
 def check_graph(nodes: Mapping[str, Node], edges: Iterable[Edge],
                 preds: Mapping[str, Predicate]) -> None:
     """Raise GraphError naming every violation: a node under a wrong key, of an unknown kind,

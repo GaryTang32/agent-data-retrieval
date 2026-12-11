@@ -1431,6 +1431,10 @@ def _graph_build(a: argparse.Namespace) -> int:
     head = graph_overlay.read_graph_head(a.store)
     cost = None
     if a.since is not None:
+        if a.since != head:     # recorded time (P9) and the merge gate compare with HEAD
+            raise tools.ToolError(f"--since {a.since[:12]} is not graph/HEAD "
+                                  f"({head[:12] if head else 'none'}); an incremental build "
+                                  f"starts from the current graph")
         built, cost = incremental.build_incremental(inputs, a.since)
         parent = a.since
     else:
@@ -2328,8 +2332,9 @@ def _parser() -> argparse.ArgumentParser:
                                           "does not move)")
     grb.add_argument("--store", type=Path, required=True, help="store directory")
     grb.add_argument("--since", default=None, metavar="GRAPH_ID",
-                     help="build incrementally from this build (then its parent): only the "
-                          "shards the documents added or removed since then reach are rebuilt")
+                     help="build incrementally from graph/HEAD, which must be GRAPH_ID: only "
+                          "the shards the documents added or removed since then reach are "
+                          "rebuilt")
     grb.add_argument("--json", action="store_true", help="print the result as JSON")
     grb.set_defaults(fn=_graph_build)
     grs = gr_sub.add_parser("stats", help="nodes per kind and edges per predicate of a graph "

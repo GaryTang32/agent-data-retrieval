@@ -772,17 +772,19 @@ def _graph_update(a: argparse.Namespace) -> int:
 
     try:
         res = t5_run(a.store, a.scratch, a.draws, a.base_seed, gov_config=a.gov_config)
-    except StoreError as e:            # GraphError included: what blocked the measure
+    except StoreError as e:   # GraphError included: an upstream step names itself in it
         raise runner.RunError(str(e)) from e
     out = a.scratch / "t5.json" if a.out is None else a.out
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(res, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    reasons = Counter(x["reason"] for x in res["excluded"])
     print(f"{out} (graph-update, {res['corpus']}): {len(res['draws'])} draw(s) of "
-          f"{res['per_draw']} of {res['eligible']} document(s) ({len(res['excluded'])} "
-          f"excluded); rows recomputed median {100 * res['median_ratio']:.2f}%, max "
-          f"{100 * res['max_ratio']:.2f}%; locality {'ok' if res['locality_ok'] else 'BROKEN'}"
-          f"; identical to a full build {'yes' if res['identical'] else 'NO'}; T5 "
-          f"{'passed' if res['passed'] else 'failed'}")
+          f"{res['per_draw']} of {res['eligible']} eligible document(s); rows recomputed "
+          f"median {100 * res['median_ratio']:.2f}%, max {100 * res['max_ratio']:.2f}%; "
+          f"locality {'ok' if res['locality_ok'] else 'BROKEN'}; identical to a full build "
+          f"{'yes' if res['identical'] else 'NO'}; T5 {'passed' if res['passed'] else 'failed'}")
+    print(f"  excluded {len(res['excluded'])}: " + (", ".join(
+        f"{why} {n}" for why, n in sorted(reasons.items())) or "none"))
     return 0 if res["locality_ok"] and res["identical"] else 1
 
 

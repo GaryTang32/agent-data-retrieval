@@ -2,19 +2,23 @@
 (`graph_inputs`), run the source builders of the corpus in a fixed order (`SOURCES`), merge
 what they emit, check it against the closed vocabulary and shard it (`build_graph`).
 
-Every builder takes a `SourceCtx` (the stores, read once) and returns nodes and edges. Nodes
-that several builders or documents emit under one id are merged: the kind must agree, labels
-keep their first-seen order, evidence is the sorted union, attrs the first-seen values. Equal
-edges (one id) are kept once. The result must pass `check_graph`. A node is stored in the shard
-of its home document (a document node its own, a section its document's, any other node the
-first document of its evidence); an edge whose evidence lies in one document in that
-document's shard, any other in the cross shard keyed by the first 16 hex of the SHA-256 of its
-sorted evidence document ids, one per line. `build_graph(docs=...)` restricts the shards
-returned to those documents and the cross shards that touch them; the whole graph is still
-built and checked. The builders themselves honour `SourceCtx.docs` (incremental builds,
-`incremental.py`): with a set of documents they process only the records, units, table rows and
-chunks needed to emit every node and edge whose evidence (for a document or section node, its
-own document) touches one of them, and may emit more; `run_sources` runs them unchecked. No
+Every builder takes a `SourceCtx` (the stores, read once) and returns nodes and edges. A node row is
+stored as per-document contributions: the rows emitted for one id are grouped by their home document
+(a document node's own, a section's document, any other the first document of the row's evidence)
+and merged within it (`model.merge_nodes`: the kind must agree, labels keep their first-seen order,
+evidence is the sorted union, attrs the union, a conflicting attr refused); that document's shard
+holds the contribution. A node that several documents emit (an agency named in many Federal Register
+documents) is therefore in each of their shards, and the graph's node is the merge of its
+contributions by first label, then document (`merged`, as `overlay.load_graph` does). An edit thus
+changes only the shards of the documents it touches. Equal edges (one id) are kept once. The merged
+graph must pass `check_graph`. An edge whose evidence lies in one document is in that document's
+shard, any other in the cross shard keyed by the first 16 hex of the SHA-256 of its sorted evidence
+document ids, one per line. `build_graph(docs=...)` restricts the shards returned to those documents
+and the cross shards that touch them; the whole graph is still built and checked. The builders
+themselves honour `SourceCtx.docs` (incremental builds, `incremental.py`): with a set of documents
+they process only the records, units, table rows and chunks needed to emit every node and edge whose
+evidence (for a document or section node, its own document) touches one of them, and may emit more;
+`run_sources` runs them unchecked. No
 model is called and nothing depends on the clock or on hash order.
 Every mutable input is recorded in `Inputs` and the manifest: the units and tables ids, the
 active index and dedup overlay whose chunks the near-duplicates lift (None only when absent;
@@ -40,6 +44,8 @@ from adr_store.graph.model import (
     Node,
     check_graph,
     load_predicates,
+    merge_contributions,
+    merge_nodes,
 )
 from adr_store.graph.overlay import BuiltGraph
 from adr_store.graph.sources.common import PATTERNS_PATH
@@ -174,26 +180,25 @@ def load_ctx(inputs: Inputs, docs: frozenset[str] | None = None) -> SourceCtx:
 
 # -- merge, check, shard -----------------------------------------------------------------------
 
-def merge_nodes(emitted: Iterable[Node]) -> dict[str, Node]:
-    """Nodes by id, merged as the module docstring says; GraphError on a kind conflict."""
-    out: dict[str, Node] = {}
+def contributions(emitted: Iterable[Node]) -> dict[str, dict[str, Node]]:
+    """What each document contributes to each node: the emitted rows grouped by their home
+    document (`home`), the rows of one id in one document merged in emission order
+    (`merge_nodes`). doc_id -> node id -> node."""
+    by_doc: dict[str, list[Node]] = {}
     for n in emitted:
-        old = out.get(n.node_id)
-        if old is None:
-            out[n.node_id] = n
-            continue
-        if old.kind != n.kind:
-            raise GraphError(f"node {n.node_id!r} is emitted as {old.kind} and as {n.kind}")
-        labels = tuple(dict.fromkeys((*old.labels, *n.labels)))
-        evidence = tuple(sorted(set(old.evidence) | set(n.evidence),
-                                key=lambda e: (e.doc_id, e.start, e.end)))
-        out[n.node_id] = old.model_copy(update={"labels": labels, "evidence": evidence,
-                                                "attrs": {**n.attrs, **old.attrs}})
-    return out
+        by_doc.setdefault(home(n), []).append(n)
+    return {d: merge_nodes(ns) for d, ns in by_doc.items()}
+
+
+def merged(contribs: Mapping[str, Mapping[str, Node]]) -> dict[str, Node]:
+    """The graph's nodes: every document's contributions merged (`merge_contributions`), as
+    `overlay.load_graph` merges the shards."""
+    return merge_contributions((d, n) for d, cs in contribs.items() for n in cs.values())
 
 
 def home(n: Node) -> str:
-    """The document whose shard holds node `n`."""
+    """The document whose shard holds an emitted node row: a document node's own, a
+    section's document, any other the first document of the row's evidence."""
     if n.kind in ("document", "section"):
         return n.attrs["doc_id"]
     return min(e.doc_id for e in n.evidence)
@@ -233,9 +238,10 @@ def _sources() -> dict[str, tuple[Callable[[SourceCtx], Emitted], ...]]:
 SOURCES: dict[str, tuple[Callable[[SourceCtx], Emitted], ...]] = _sources()
 
 
-def run_sources(ctx: SourceCtx) -> tuple[dict[str, Node], dict[str, Edge]]:
-    """Every source builder of the corpus on `ctx`, in `SOURCES` order: the merged nodes and
-    the edges by id, unchecked (with `ctx.docs` an edge may name a node not emitted)."""
+def run_sources(ctx: SourceCtx) -> tuple[dict[str, dict[str, Node]], dict[str, Edge]]:
+    """Every source builder of the corpus on `ctx`, in `SOURCES` order: the node contributions
+    by document (`contributions`) and the edges by id, unchecked (with `ctx.docs` an edge may
+    name a node not emitted)."""
     if ctx.inputs.corpus not in SOURCES:
         raise GraphError(f"no graph sources for corpus {ctx.inputs.corpus!r}")
     all_nodes: list[Node] = []
@@ -245,7 +251,7 @@ def run_sources(ctx: SourceCtx) -> tuple[dict[str, Node], dict[str, Edge]]:
         all_nodes += ns
         for e in es:
             edges.setdefault(e.edge_id, e)
-    return merge_nodes(all_nodes), edges
+    return contributions(all_nodes), edges
 
 
 def built_graph(inputs: Inputs, shards: Mapping[str, tuple[list[Node], list[Edge]]],
@@ -270,14 +276,13 @@ def build_graph(inputs: Inputs, *, docs: frozenset[str] | None = None) -> BuiltG
     if inputs.corpus not in SOURCES:
         raise GraphError(f"no graph sources for corpus {inputs.corpus!r}")
     preds = load_predicates()
-    nodes, edges = run_sources(load_ctx(inputs))
-    check_graph(nodes, edges.values(), preds)
+    contribs, edges = run_sources(load_ctx(inputs))
+    check_graph(merged(contribs), edges.values(), preds)
     shards: dict[str, tuple[list[Node], list[Edge]]] = {}
     cross: dict[str, list[Edge]] = {}
-    for n in nodes.values():
-        d = home(n)
+    for d, cs in contribs.items():
         if docs is None or d in docs:
-            shards.setdefault(d, ([], []))[0].append(n)
+            shards.setdefault(d, ([], []))[0].extend(cs.values())
     for e in edges.values():
         d = shard_key(e)
         if d is not None:

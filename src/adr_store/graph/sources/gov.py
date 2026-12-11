@@ -228,12 +228,13 @@ def waterways(ctx: SourceCtx) -> Emitted:
                 if section is not None:
                     found.append((section, span))
         for src, span in found:
-            got = named.setdefault(row["entity_id"], (row["key"], set(), []))
+            got = named.setdefault((row["entity_id"], doc), (row["key"], set(), []))
             got[1].add(row["raw"])
             got[2].append(span)
             edges.append(edge(ctx, "names_waterway", src, node_id("waterway", row["entity_id"]),
                               [span]))
-    for eid, (key, raws, spans) in sorted(named.items()):   # the display name first (P3 rule)
+    # one row per waterway and document (that document's contribution), its names byte-sorted
+    for (eid, _), (key, raws, spans) in sorted(named.items()):
         nodes.append(node("waterway", eid, sorted(raws, key=lambda x: x.encode()), spans,
                           entity_key=key))
     return nodes, edges

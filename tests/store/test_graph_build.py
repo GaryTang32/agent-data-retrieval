@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from adr_store import cli
-from adr_store.graph.build import build_graph, graph_inputs, merge_nodes, shard_key
+from adr_store.graph.build import build_graph, graph_inputs, merged, shard_key
 from adr_store.graph.model import GraphError, check_graph, load_predicates, node_id
 from adr_store.graph.overlay import load_graph, read_graph_head, write_graph
 from adr_store.graph.sources.common import load_patterns, mention_key
@@ -67,7 +67,8 @@ def built(store: Store):
 
 
 def nodes_of(g) -> dict:
-    return merge_nodes(n for ns, _ in g.shards.values() for n in ns)
+    """The graph's nodes: its shards' contributions merged as `load_graph` merges them."""
+    return merged({d: {n.node_id: n for n in ns} for d, (ns, _) in g.shards.items()})
 
 
 def edges_of(g, predicate: str | None = None) -> list:

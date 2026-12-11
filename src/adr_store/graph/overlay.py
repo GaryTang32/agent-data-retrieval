@@ -9,12 +9,15 @@
     <store>/graph/HEAD                                   the current graph id
 
 Every file is canonical JSON (one object per line, sorted by id); the manifest lists each file's
-SHA-256, and the **graph id** is the SHA-256 of the manifest. A shard line is
-`{"node": ...}` or `{"edge": ...}`. Recorded time is the build sequence number: a new build keeps
-`recorded_from` of unchanged edges (by edge id), stamps new ones with its `seq`, and moves edges
-missing from it to `history.jsonl` with `recorded_to = seq`; nothing is deleted. An existing file
-with other bytes is refused. `HEAD` moves only through the graph merge gate (`gate.py` calls
-`_set_graph_head`).
+SHA-256, and the **graph id** is the SHA-256 of the manifest. A shard line is `{"node": ...}` or
+`{"edge": ...}`. A shard's node lines are that document's contributions (`build.contributions`): a
+node several documents emit has a line in each of their shards, and the graph's node is their merge
+(`model.merge_contributions`; contributions that disagree in kind or in an attr are
+refused, by `write_graph` and `load_graph` alike). Recorded time is the build sequence number: a new
+build keeps `recorded_from` of unchanged edges (by edge id), stamps new ones with its `seq`, and
+moves edges missing from it to `history.jsonl` with `recorded_to = seq`; nothing is deleted. An
+existing file with other bytes is refused. `HEAD` moves only through the graph merge gate (`gate.py`
+calls `_set_graph_head`).
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from adr_store.graph.model import Edge, GraphError, Node
+from adr_store.graph.model import Edge, GraphError, Node, merge_contributions
 from adr_store.records import _HEX64
 from adr_store.store import write_atomic
 from adr_store.tables.overlay import TablesError, _write_once
@@ -153,12 +156,12 @@ def write_graph(store_path: Path, built: BuiltGraph,
         return e.model_copy(update={"recorded_from": keep, "recorded_to": None})
 
     files: dict[str, bytes] = {}
-    nodes: dict[str, Node] = {}
+    contribs: list[tuple[str, Node]] = []
     shards: dict[str, ShardFile] = {}
     for doc_id, (ns, es) in sorted(built.shards.items()):
-        for n in ns:
-            if nodes.setdefault(n.node_id, n) != n:
-                raise GraphError(f"node {n.node_id!r} is defined twice with different content")
+        if len({n.node_id for n in ns}) != len(ns):
+            raise GraphError(f"shard {doc_id[:12]} holds a node twice")
+        contribs += [(doc_id, n) for n in ns]
         sf, data = _file(f"shards/{_sha256(doc_id.encode())[:16]}.jsonl",
                          _shard_lines(ns, [stamp(e) for e in es]))
         shards[doc_id] = sf
@@ -170,6 +173,7 @@ def write_graph(store_path: Path, built: BuiltGraph,
         sf, data = _file(f"cross/{key}.jsonl", _edge_lines([stamp(e) for e in es]))
         cross[key] = sf
         files[sf.path] = data
+    nodes = merge_contributions(contribs)      # the contributions must agree (kind, attrs)
     gone = [e.model_copy(update={"recorded_to": seq})
             for i, e in sorted(prev.items()) if i not in seen]
     kept = sorted(closed + gone, key=lambda e: (e.edge_id, e.recorded_from))
@@ -240,12 +244,11 @@ def load_graph_manifest(store_path: Path, graph_id: str) -> GraphManifest:
     return m
 
 
-def _rows(data: bytes, nodes: dict[str, Node], edges: list[Edge]) -> None:
+def _rows(data: bytes, nodes: list[Node], edges: list[Edge]) -> None:
     for line in data.splitlines():
         row = json.loads(line)
         if "node" in row:
-            n = Node.model_validate(row["node"])
-            nodes.setdefault(n.node_id, n)
+            nodes.append(Node.model_validate(row["node"]))
         else:
             edges.append(Edge.model_validate(row["edge"]))
 
@@ -255,33 +258,39 @@ def load_graph(store_path: Path, graph_id: str, *, history: bool = False) -> Gra
     by edge id); with `history=True` the invalidated edges follow, with `recorded_to` set."""
     m = load_graph_manifest(store_path, graph_id)
     directory = _build_dir(store_path, graph_id)
-    nodes: dict[str, Node] = {}
+    contribs: list[tuple[str, Node]] = []
     edges: list[Edge] = []
-    for f in (*(m.shards[k] for k in sorted(m.shards)), *(m.cross[k] for k in sorted(m.cross))):
-        _rows(_read_file(directory, f), nodes, edges)
+    for k in sorted(m.shards):
+        nodes: list[Node] = []
+        _rows(_read_file(directory, m.shards[k]), nodes, edges)
+        contribs += [(k, n) for n in nodes]
+    for k in sorted(m.cross):
+        _rows(_read_file(directory, m.cross[k]), [], edges)
     if history and m.history:
-        _rows(_read_file(directory, m.history), nodes, edges)
+        _rows(_read_file(directory, m.history), [], edges)
     lex = {k: tuple(v) for k, v in json.loads(_read_file(directory, m.lexicon)).items()}
-    return Graph(graph_id=graph_id, manifest=m, nodes=nodes, edges=tuple(edges), lexicon=lex)
+    return Graph(graph_id=graph_id, manifest=m, nodes=merge_contributions(contribs),
+                 edges=tuple(edges), lexicon=lex)
 
 
 def load_graph_shards(store_path: Path, graph_id: str
                       ) -> tuple[GraphManifest, dict[str, tuple[list[Node], list[Edge]]],
                                  dict[str, list[Edge]]]:
     """The manifest of `graph_id` and its shards as stored, one file at a time: (manifest,
-    doc_id -> (nodes, edges), cross key -> edges). Edges keep their recorded time."""
+    doc_id -> (node contributions, edges), cross key -> edges). Edges keep their recorded
+    time."""
     m = load_graph_manifest(store_path, graph_id)
     directory = _build_dir(store_path, graph_id)
     shards: dict[str, tuple[list[Node], list[Edge]]] = {}
     for doc_id, f in m.shards.items():
-        nodes: dict[str, Node] = {}
+        nodes: list[Node] = []
         edges: list[Edge] = []
         _rows(_read_file(directory, f), nodes, edges)
-        shards[doc_id] = (list(nodes.values()), edges)
+        shards[doc_id] = (nodes, edges)
     cross: dict[str, list[Edge]] = {}
     for key, f in m.cross.items():
         edges = []
-        _rows(_read_file(directory, f), {}, edges)
+        _rows(_read_file(directory, f), [], edges)
         cross[key] = edges
     return m, shards, cross
 
