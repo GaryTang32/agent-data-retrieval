@@ -56,8 +56,11 @@ an inherited file descriptor, never an argument), `adr gate verify --log DIR` (t
 and G1) and `adr gate replay --store S --log DIR` (G3), the statement graph
 (Phase 5 spec §5, code in `adr_store.graph`): `adr graph build --store S` (the graph of
 units/HEAD and tables/HEAD built by code as a candidate; graph/HEAD does not move; it
-prints its id and counts) and `adr graph stats --store S [--graph ID]` (nodes per kind and
-edges per predicate, default graph/HEAD), and the four unit tools
+prints its id and counts), `adr graph stats --store S [--graph ID]` (nodes per kind and
+edges per predicate, default graph/HEAD) and, for debugging, the graph tools `adr graph find
+TEXT [--kind K]`, `adr graph neighbors NODE [--predicate P] [--direction D] [--history]` and `adr
+graph paths START --predicate P... [--end NODE] [--max-hops N]` (each with `--store`, `--as-of`,
+`--include-superseded`, `--known-at`, `--as USER` and `--json`), and the four unit tools
 (Phase 4 spec §11.2, code in `adr_store.tools`): `adr units define TERM`, `adr units rules
 [QUERY] [--rule-id ID]`, `adr units procedures [TASK] [--id ID --view V]` and `adr units search
 QUERY [--type T]`, each with `--store`, `--as-of`, `--as USER` and `--json`. `adr`
@@ -129,6 +132,7 @@ from adr_eval.corpora.registry import NAMES, LocalFilesMissing, check_local_file
 from adr_eval.corpora.toolret import ToolRetMissing
 from adr_eval.runner import RunError, load_checked_corpus
 from adr_store import acl, applicability, dedup, mcp_server, tool_catalog, tool_records, tools
+from adr_store import tools_graph as tg_mod
 from adr_store.gate import server as gate_server
 from adr_store.graph import build as graph_build
 from adr_store.graph import overlay as graph_overlay
@@ -1493,6 +1497,75 @@ def _graph_stats(a: argparse.Namespace) -> int:
     return 0
 
 
+def _graph_head(res, what: str) -> None:
+    f = res.applicability_filters
+    shown = f"as_of {f['as_of']}" if f["as_of"] else \
+        "include_superseded" if f["include_superseded"] else "default"
+    print(f"snapshot {res.snapshot[:12]}  graph {res.graph[:12]} (build {res.known_at})  "
+          f"filters {shown}  {what}")
+
+
+def _graph_kw(a: argparse.Namespace) -> dict:
+    return {"as_of": a.as_of, "include_superseded": a.include_superseded,
+            "known_at": a.known_at}
+
+
+def _graph_node_line(n) -> str:
+    docs = sorted({e["doc_id"][:12] for e in n.evidence})
+    return f"{n.node_id}  [{n.kind}]  {_cut(' | '.join(n.labels), 80)}" + (
+        f"  docs {', '.join(docs)}" if docs else "")
+
+
+def _graph_edge_line(e) -> str:
+    when = f"valid {e.valid_from or '-'}..{e.valid_to or '-'}  recorded {e.recorded_from}.." + (
+        str(e.recorded_to) if e.recorded_to is not None else "")
+    return f"{e.predicate:<18} {e.src} -> {e.dst}  {when}"
+
+
+def _graph_find(a: argparse.Namespace) -> int:
+    """`adr graph find`: the graph_find tool."""
+    res = _unit_tools(a).graph_find(a.text, a.kinds, **_graph_kw(a))
+    if a.json:
+        _print_json(res)
+        return 0
+    _graph_head(res, f"{len(res.nodes)} node(s){' (truncated)' if res.truncated else ''}")
+    for n, m in zip(res.nodes, res.match, strict=True):
+        print(f"  {m:<6} {_graph_node_line(n)}")
+    return 0
+
+
+def _graph_neighbors(a: argparse.Namespace) -> int:
+    """`adr graph neighbors`: the graph_neighbors tool (one page)."""
+    res = _unit_tools(a).graph_neighbors(a.node, a.predicates, direction=a.direction,
+                                         history=a.history, cursor=a.cursor, **_graph_kw(a))
+    if a.json:
+        _print_json(res)
+        return 0
+    _graph_head(res, f"{len(res.edges)} edge(s) {res.direction}")
+    print(f"  {_graph_node_line(res.node)}")
+    for e in res.edges:
+        print(f"    {_graph_edge_line(e)}")
+    if res.next_cursor is not None:
+        print(f"  next cursor: {res.next_cursor}")
+    return 0
+
+
+def _graph_paths(a: argparse.Namespace) -> int:
+    """`adr graph paths`: the graph_paths tool (one page)."""
+    res = _unit_tools(a).graph_paths(a.start, a.predicates, end=a.end, max_hops=a.max_hops,
+                                     cursor=a.cursor, **_graph_kw(a))
+    if a.json:
+        _print_json(res)
+        return 0
+    _graph_head(res, f"{len(res.paths)} path(s)")
+    for p in res.paths:
+        print("  " + " -> ".join(p["nodes"]) + "  (" + ", ".join(
+            e["predicate"] for e in p["edges"]) + ")")
+    if res.next_cursor is not None:
+        print(f"  next cursor: {res.next_cursor}")
+    return 0
+
+
 def _units_gate(a: argparse.Namespace) -> int:
     """`adr units gate`: with `--gold DIR` (unit golden sets), gov-rules items are rule cases
     and procedure items procedure cases (`adr_eval.phase4.gold_cases`), each hit as
@@ -1903,7 +1976,8 @@ def _sql(a: argparse.Namespace) -> int:
 def _mcp(a: argparse.Namespace) -> int:
     """`adr mcp`: the server of `adr_store.mcp_server` (which imports the `mcp` package only
     when it builds the server, so the rest of `adr` runs without the `[mcp]` extra)."""
-    return mcp_server.serve(a.store, a.as_user, a.emb_cache)
+    return mcp_server.serve(a.store, a.as_user, a.emb_cache, layers=a.layers,
+                            all_layers=a.all_layers)
 
 
 def _non_negative(s: str) -> int:
@@ -2322,11 +2396,14 @@ def _parser() -> argparse.ArgumentParser:
     unq.add_argument("--type", dest="types", action="append", default=None,
                      choices=tools.UNIT_TYPES, help="only this unit type (repeatable)")
     unit_limit(unq, 10)
-    gr = sub.add_parser("graph", help="the statement graph (Phase 5): build and stats",
+    gr = sub.add_parser("graph", help="the statement graph (Phase 5): build, stats and the "
+                                      "graph tools",
                         description="The statement graph of the store's units/HEAD and "
                                     "tables/HEAD, built by code: `build` writes a candidate "
                                     "(graph/HEAD does not move), `stats` prints counts per "
-                                    "node kind and edge predicate. " + NOT_A_BOUNDARY)
+                                    "node kind and edge predicate, `find`, `neighbors` and "
+                                    "`paths` run the graph tools (for debugging). "
+                                    + NOT_A_BOUNDARY)
     gr_sub = gr.add_subparsers(dest="action", required=True)
     grb = gr_sub.add_parser("build", help="build the graph by code as a candidate (graph/HEAD "
                                           "does not move)")
@@ -2343,6 +2420,45 @@ def _parser() -> argparse.ArgumentParser:
     grs.add_argument("--graph", default=None, metavar="ID", help="a graph id (default HEAD)")
     grs.add_argument("--json", action="store_true", help="print the result as JSON")
     grs.set_defaults(fn=_graph_stats)
+
+    def graph_tool(name: str, help: str, fn) -> argparse.ArgumentParser:
+        p = gr_sub.add_parser(name, help=help, description=f"{help}. {NOT_A_BOUNDARY}")
+        p.add_argument("--store", type=Path, required=True, help="store directory")
+        p.add_argument("--as-of", default=None, metavar="YYYY-MM-DD",
+                       help="only documents in force on this date, and edges valid then "
+                            "(default: superseded documents and ended edges excluded)")
+        p.add_argument("--include-superseded", action="store_true",
+                       help="keep superseded documents and ended edges")
+        p.add_argument("--known-at", type=_positive, default=None, metavar="N",
+                       help="read the edges as graph build N asserted them (default: the "
+                            "current build)")
+        p.add_argument("--as", dest="as_user", default=None, metavar="USER",
+                       help=AS_HELP + NOT_A_BOUNDARY)
+        p.add_argument("--json", action="store_true", help="print the result as JSON")
+        p.set_defaults(fn=fn)
+        return p
+
+    grf = graph_tool("find", "the nodes a name resolves to (the graph_find tool)", _graph_find)
+    grf.add_argument("text")
+    grf.add_argument("--kind", dest="kinds", action="append", default=None,
+                     help="only nodes of this kind (repeatable)")
+    grn = graph_tool("neighbors", "one typed hop from a node (the graph_neighbors tool)",
+                     _graph_neighbors)
+    grn.add_argument("node", help="a node id")
+    grn.add_argument("--predicate", dest="predicates", action="append", default=None,
+                     help="only edges of this predicate (repeatable)")
+    grn.add_argument("--direction", choices=tg_mod.DIRECTIONS, default="out")
+    grn.add_argument("--history", action="store_true", help="add the invalidated edges")
+    grn.add_argument("--cursor", default=None, help="the next cursor of the previous page")
+    grp = graph_tool("paths", "typed walks from a node (the graph_paths tool)", _graph_paths)
+    grp.add_argument("start", help="a node id")
+    grp.add_argument("--predicate", dest="predicates", action="append", required=True,
+                     help="a predicate (repeatable; ^name follows it backwards); without "
+                          "--end, hop i follows the i-th")
+    grp.add_argument("--end", default=None, help="a node id: every path to it instead")
+    grp.add_argument("--max-hops", type=_positive, default=tg_mod.MAX_HOPS,
+                     help=f"at most this many hops (default and most {tg_mod.MAX_HOPS})")
+    grp.add_argument("--cursor", default=None, help="the next cursor of the previous page")
     bd = sub.add_parser("bindings", help="the rule bindings (Phase 4): build, promote and "
                                          "show", description="Rule bindings of a gov store: "
                         "`build` writes candidates (compiled, tested, analysed; needs the "

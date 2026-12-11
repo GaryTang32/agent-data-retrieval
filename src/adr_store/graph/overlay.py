@@ -25,7 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +92,9 @@ class Graph:
     nodes: dict[str, Node]
     edges: tuple[Edge, ...]
     lexicon: dict[str, tuple[str, ...]]
+    # node id -> its per-document contributions (doc_id, node), in doc id order: what each
+    # document states of the node, so a view can merge only the visible ones (P8)
+    contributions: dict[str, tuple[tuple[str, Node], ...]] = field(default_factory=dict)
 
 
 def lexicon_key(label: str) -> str:
@@ -255,7 +258,8 @@ def _rows(data: bytes, nodes: list[Node], edges: list[Edge]) -> None:
 
 def load_graph(store_path: Path, graph_id: str, *, history: bool = False) -> Graph:
     """The graph `graph_id` in full. Edges are the live ones (shards, then cross, each sorted
-    by edge id); with `history=True` the invalidated edges follow, with `recorded_to` set."""
+    by edge id); with `history=True` the invalidated edges follow, with `recorded_to` set.
+    `nodes` are the merged nodes, `contributions` each node's per-document rows."""
     m = load_graph_manifest(store_path, graph_id)
     directory = _build_dir(store_path, graph_id)
     contribs: list[tuple[str, Node]] = []
@@ -269,8 +273,12 @@ def load_graph(store_path: Path, graph_id: str, *, history: bool = False) -> Gra
     if history and m.history:
         _rows(_read_file(directory, m.history), [], edges)
     lex = {k: tuple(v) for k, v in json.loads(_read_file(directory, m.lexicon)).items()}
+    by_node: dict[str, list[tuple[str, Node]]] = {}
+    for d, n in contribs:               # shards in doc id order
+        by_node.setdefault(n.node_id, []).append((d, n))
     return Graph(graph_id=graph_id, manifest=m, nodes=merge_contributions(contribs),
-                 edges=tuple(edges), lexicon=lex)
+                 edges=tuple(edges), lexicon=lex,
+                 contributions={k: tuple(v) for k, v in by_node.items()})
 
 
 def load_graph_shards(store_path: Path, graph_id: str

@@ -21,6 +21,12 @@ nothing reads `data/` or `.cache/`, and no model is called.
   prose).
 - **bench** (`make_bench_store`): the Phase 4 bench runbook, FAQ and KCS article and an
   incident review (`bench_incident.md`) with ticket keys, emails, channels and @-mentions.
+
+For the graph tools (Task 4), `make_gov_graph_store` is the gov store with per-document access
+(`GOV_GRAPH_RULES`, synced at the fixed clock `T0`) and its graph built and promoted to
+graph/HEAD (`promote_graph`): acme-0 sees the eCFR excerpts and FR 2025-20001 and 2025-20003,
+acme-1 the eCFR excerpts and FR 2025-20002 and 2025-20003, globex-0 the IRM chapter only, the
+auditor everything.
 """
 
 from __future__ import annotations
@@ -32,6 +38,8 @@ from pathlib import Path
 from adr_eval.corpora.base import Document
 from adr_eval.corpora.gov import ecfr_url
 from adr_store import dedup, tools
+from adr_store.graph.build import build_graph, graph_inputs
+from adr_store.graph.overlay import _set_graph_head, write_graph
 from adr_store.store import Store
 from adr_store.tables.build import build_tables
 from adr_store.tables.gate import gate
@@ -127,9 +135,10 @@ def _index_and_dedup(path: Path) -> None:
     dedup.write_overlay(path, dedup.build(list(idx.chunks.values()), idx.snapshot, idx.chunker))
 
 
-def make_gov_store(path: Path) -> Store:
-    """`GOV_DOCS` with the 3A tables and the gov units promoted, an index and dedup overlay."""
-    store = make_units_store(path, GOV_DOCS)
+def make_gov_store(path: Path, *, rules: list[dict] | None = None) -> Store:
+    """`GOV_DOCS` with the 3A tables and the gov units promoted, an index and dedup overlay;
+    with `rules` (ACL policy rules) the access-control state synced at `T0` too."""
+    store = make_units_store(path, GOV_DOCS, rules=rules)
     assert gate(path, build_tables(path, "gov").tables_id, [], 0).promoted
     _index_and_dedup(path)
     promote_units(path, "gov")
@@ -150,6 +159,32 @@ def make_bench_store(path: Path) -> Store:
     store = make_units_store(path, BENCH_DOCS)
     _index_and_dedup(path)
     promote_units(path, "bench")
+    return store
+
+
+FR_URI = "https://www.federalregister.gov/api/v1/documents/"
+GOV_GRAPH_RULES = [
+    {"match": {"uri_prefix": FR_URI + "2025-20001."}, "access": ["group:acme/0"]},
+    {"match": {"uri_prefix": FR_URI + "2025-20002."}, "access": ["group:acme/1"]},
+    {"match": {"uri_prefix": FR_URI}, "access": ["tenant:acme"]},
+    {"match": {"uri_prefix": "https://www.ecfr.gov/"}, "access": ["tenant:acme"]},
+    {"match": {"uri_prefix": "https://www.irs.gov/"}, "access": ["tenant:globex"]},
+]
+DOC_FR1, DOC_FR2, DOC_FR3 = (d.doc_id for d, _ in GRAPH_FR_DOCS)
+
+
+def promote_graph(path: Path) -> str:
+    """Build the store's graph by code and make it graph/HEAD (as the graph merge gate would
+    after a first build); the graph id."""
+    graph_id, _ = write_graph(path, build_graph(graph_inputs(path)), None)
+    _set_graph_head(path, graph_id)
+    return graph_id
+
+
+def make_gov_graph_store(path: Path) -> Store:
+    """`make_gov_store` with `GOV_GRAPH_RULES` and its graph promoted to graph/HEAD."""
+    store = make_gov_store(path, rules=GOV_GRAPH_RULES)
+    promote_graph(path)
     return store
 
 

@@ -47,6 +47,15 @@ def result_of(name: str, d: dict):
     if name == "rule_lookup":
         return tools.RuleLookupResult(**{**d, "cards": [tools.RuleCard(**c)
                                                         for c in d["cards"]]})
+    if name == "graph_find":
+        return tools.GraphFindResult(**{**d, "nodes": [tools.NodeOut(**n) for n in d["nodes"]]})
+    if name == "graph_neighbors":
+        return tools.NeighborsResult(**{**d, "node": tools.NodeOut(**d["node"]),
+                                        "edges": [tools.EdgeOut(**e) for e in d["edges"]],
+                                        "nodes": [tools.NodeOut(**n) for n in d["nodes"]]})
+    if name in ("graph_paths", "related"):
+        result = tools.PathsResult if name == "graph_paths" else tools.RelatedResult
+        return result(**{**d, "nodes": [tools.NodeOut(**n) for n in d["nodes"]]})
     return {"read": tools.ReadResult, "load_tool": tools.LoadToolResult,
             "describe_tables": tools.DescribeResult, "query_table": tools.QueryResult,
             "sql": tools.SqlResult, "procedure_lookup": tools.ProcedureLookupResult,
@@ -60,9 +69,11 @@ def error_of(text: str) -> tools.ToolError:
 
 
 def server_parameters(store: Path, caller: str | None, *, emb_cache: Path | None = None,
-                      env: dict | None = None, cwd: Path | None = None):
-    """The `StdioServerParameters` of `adr mcp` for this store and caller. The unit-index
-    tuning override (`$ADR_UNITS_TUNING`, `units.index.TUNING_ENV`) is passed on when set."""
+                      env: dict | None = None, cwd: Path | None = None,
+                      layers: Path | None = None, all_layers: bool = False):
+    """The `StdioServerParameters` of `adr mcp` for this store and caller (`layers` and
+    `all_layers`: its `--layers` and `--all-layers`). The unit-index tuning override
+    (`$ADR_UNITS_TUNING`, `units.index.TUNING_ENV`) is passed on when set."""
     try:
         from mcp import StdioServerParameters
     except ImportError as e:
@@ -76,6 +87,10 @@ def server_parameters(store: Path, caller: str | None, *, emb_cache: Path | None
         args += ["--as", caller]
     if emb_cache is not None:
         args += ["--emb-cache", str(emb_cache)]
+    if layers is not None:
+        args += ["--layers", str(layers)]
+    if all_layers:
+        args.append("--all-layers")
     return StdioServerParameters(command=sys.executable, args=args, env=env,
                                  cwd=None if cwd is None else str(cwd))
 
@@ -86,11 +101,13 @@ class McpTools:
 
     def __init__(self, store: Path, caller: str | None, *, emb_cache: Path | None = None,
                  env: dict | None = None, cwd: Path | None = None,
-                 timeout: float | None = 120.0):
+                 timeout: float | None = 120.0, layers: Path | None = None,
+                 all_layers: bool = False):
         from anyio.from_thread import start_blocking_portal
         from mcp import Client
 
-        params = server_parameters(store, caller, emb_cache=emb_cache, env=env, cwd=cwd)
+        params = server_parameters(store, caller, emb_cache=emb_cache, env=env, cwd=cwd,
+                                   layers=layers, all_layers=all_layers)
         self.caller = caller
         self._portal_cm = start_blocking_portal()
         self._portal = self._portal_cm.__enter__()
@@ -183,3 +200,30 @@ class McpTools:
 
     def check_rules(self, intent, facts=None, *, as_of=None, handle=None):
         return self._run("check_rules", intent=intent, facts=facts, as_of=as_of, handle=handle)
+
+    def graph_find(self, text, kinds=None, *, as_of=None, include_superseded=None,
+                   known_at=None, handle=None):
+        return self._run("graph_find", text=text, kinds=kinds, as_of=as_of,
+                         include_superseded=include_superseded, known_at=known_at,
+                         handle=handle)
+
+    def graph_neighbors(self, node, predicates=None, *, direction=None, history=None,
+                        cursor=None, as_of=None, include_superseded=None, known_at=None,
+                        handle=None):
+        return self._run("graph_neighbors", node=node, predicates=predicates,
+                         direction=direction, history=history, cursor=cursor, as_of=as_of,
+                         include_superseded=include_superseded, known_at=known_at,
+                         handle=handle)
+
+    def graph_paths(self, start, predicates, *, end=None, max_hops=None, cursor=None,
+                    as_of=None, include_superseded=None, known_at=None, handle=None):
+        return self._run("graph_paths", start=start, predicates=predicates, end=end,
+                         max_hops=max_hops, cursor=cursor, as_of=as_of,
+                         include_superseded=include_superseded, known_at=known_at,
+                         handle=handle)
+
+    def related(self, node=None, *, text=None, k=None, as_of=None, include_superseded=None,
+                known_at=None, handle=None):
+        return self._run("related", node=node, text=text, k=k, as_of=as_of,
+                         include_superseded=include_superseded, known_at=known_at,
+                         handle=handle)

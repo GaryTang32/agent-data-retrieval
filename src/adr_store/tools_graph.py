@@ -1,0 +1,498 @@
+"""The typed graph tools (Phase 5 spec §6, §7, §10; Task 4): what `Tools.graph_find`,
+`graph_neighbors`, `graph_paths` and `related` compute on the caller's visible subgraph
+(`graph.view.visible`, P8), their result types and their bounds. `adr_store.tools` resolves the
+graph, the caller's view, the filters and the handle, logs the call and calls these.
+
+- `graph_find(text, kinds?)`: nodes a name resolves to, among the visible nodes. Match types, best
+  first: `exact` (the text is one of the node's visible names: its labels, or a concept's
+  preferred label), `key` (a visible name has the text's Phase 3 base key, `lexicon_key`),
+  `alias` (a concept's alternate label; the lexicon key of the text as a rule id,
+  `normalise_rule_id`; the node of a Phase 3 entity the text names, `tables.entities.entity_key`
+  for agencies, CFR parts, dockets, venues, authors and waterways). Ranked by match type, then
+  degree in the view, then id; at most `FIND_LIMIT` (`truncated` beyond). Candidates come from
+  the graph's lexicon and entity ids, then are judged on the labels the caller can see, so a
+  hidden document's spelling never finds a node.
+- `graph_neighbors(node, predicates?, direction?, history?)`: one hop, typed, in the view's
+  adjacency order (predicate, other end, edge id); `history` adds the invalidated edges with
+  their time fields. Pages of `NEIGHBOR_PAGE` edges; the cursor is an offset.
+- `graph_paths(start, predicates, end?, max_hops)`: with no `end`, the typed walk: hop i follows
+  `predicates[i]` (at most `MAX_HOPS` hops), and each node reached after the last hop comes with
+  one witness path, the first in adjacency order (`typed_walk`); with `end`, every simple path
+  of at most `max_hops` hops whose predicates are drawn from `predicates` (`all_paths`), sorted
+  by length, then node ids, then edge ids. A predicate written `^name` follows `name` edges
+  backwards (dst to src). No node repeats in a path, so cycles end. Pages of `PATH_PAGE` paths.
+- `related(node or text, k)`: Personalized PageRank (`graph.ppr`) from the node, or from the
+  `graph_find(text)` nodes (weight `w_lex`) and the section nodes of the top `k_seed` chunks of
+  a search for the text (`w_dense` times the max-normalised score; a chunk in no section seeds
+  its document node); the top `k` (at most `RELATED_MAX`) section and unit nodes
+  (`RELATED_KINDS`) by mass.
+
+A node id the caller cannot see is `UNKNOWN_NODE`, exactly as one that does not exist; the
+caller's view (not the filters) decides what is hidden, and the hidden ids a request named are
+returned for the log (`hidden`), never in a result. Every result carries the graph id, the
+recorded time it was read at (`known_at`, the build number) and the snapshot handle.
+
+`config/graph/layers.json` (`load_layers`) says which Phase 5 layers are on: `adr mcp` serves the
+graph tools while `graph_tools` is `on` (`related` also needs `ppr`).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Iterator
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from adr_eval.corpora import REPO_ROOT
+from adr_store.graph.model import NODE_KINDS, Edge, Node, load_predicates, node_id
+from adr_store.graph.overlay import Graph, lexicon_key
+from adr_store.graph.view import GraphView
+
+FIND_LIMIT = 20
+NEIGHBOR_PAGE = 100
+PATH_PAGE = 200
+MAX_HOPS = 3
+RELATED_MAX = 20
+WALK_LIMIT = 1_000_000   # edge steps one graph_paths call may take
+NO_GRAPH = "no promoted graph for content snapshot {}"
+NO_HANDLE_GRAPH = "the handle names no graph (saved before Phase 5)"
+UNKNOWN_NODE = "no node with that id"
+DIRECTIONS = ("out", "in", "both")
+MATCH_TYPES = ("exact", "key", "alias")
+RELATED_KINDS = ("section", "provision", "concept", "procedure", "faq", "table_record")
+ENTITY_KINDS = (("agencies", "agency"), ("cfr_parts", "cfr_part"), ("dockets", "docket"),
+                ("venues", "venue"), ("authors", "author"), ("waterways", "waterway"))
+LAYERS_PATH = REPO_ROOT / "config" / "graph" / "layers.json"
+LAYER_NAMES = ("graph_tools", "ppr", "communities", "tree", "pages")
+LAYER_VALUES = ("on", "off", "not_measured")
+
+
+def _err(message: str) -> Exception:
+    from adr_store.tools import ToolError  # the tools import this module
+
+    return ToolError(message)
+
+
+# -- results ----------------------------------------------------------------------------------
+
+class _Result:
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class NodeOut(_Result):
+    node_id: str
+    kind: str
+    labels: list[str]       # the labels of the documents the caller can see
+    evidence: list[dict]    # {doc_id, start, end}, of those documents only
+
+
+@dataclass(frozen=True)
+class EdgeOut(_Result):
+    edge_id: str
+    predicate: str
+    src: str
+    dst: str
+    evidence: list[dict]    # {doc_id, start, end}
+    valid_from: str | None  # ISO dates
+    valid_to: str | None
+    valid_reason: str
+    recorded_from: int      # graph build numbers
+    recorded_to: int | None
+
+
+@dataclass(frozen=True)
+class GraphFindResult(_Result):
+    text: str
+    kinds: list[str] | None
+    nodes: list[NodeOut]
+    match: list[str]        # per node: exact, key or alias
+    truncated: bool         # more than FIND_LIMIT nodes matched
+    snapshot: str
+    graph: str
+    applicability_filters: dict
+    known_at: int
+    handle: dict | None = None
+
+
+@dataclass(frozen=True)
+class NeighborsResult(_Result):
+    node: NodeOut
+    predicates: list[str] | None
+    direction: str
+    history: bool
+    edges: list[EdgeOut]
+    nodes: list[NodeOut]    # the other ends of the page's edges, by id
+    snapshot: str
+    graph: str
+    applicability_filters: dict
+    known_at: int
+    cursor: str | None = None
+    next_cursor: str | None = None
+    handle: dict | None = None
+
+
+@dataclass(frozen=True)
+class PathsResult(_Result):
+    start: str
+    end: str | None
+    predicates: list[str]
+    max_hops: int
+    paths: list[dict]       # {nodes: [node ids, start first], edges: [EdgeOut as a dict]}
+    nodes: list[NodeOut]    # every node of the page's paths, by id
+    snapshot: str
+    graph: str
+    applicability_filters: dict
+    known_at: int
+    cursor: str | None = None
+    next_cursor: str | None = None
+    handle: dict | None = None
+
+
+@dataclass(frozen=True)
+class RelatedResult(_Result):
+    node: str | None
+    text: str | None
+    k: int
+    seeds: list[dict]       # {node_id, weight}, by id
+    nodes: list[NodeOut]    # by PPR mass, then id
+    scores: list[float]
+    damping: float
+    snapshot: str
+    graph: str
+    applicability_filters: dict
+    known_at: int
+    handle: dict | None = None
+
+
+def node_out(n: Node) -> NodeOut:
+    return NodeOut(n.node_id, n.kind, list(n.labels), [r.model_dump() for r in n.evidence])
+
+
+def edge_out(e: Edge) -> EdgeOut:
+    return EdgeOut(e.edge_id, e.predicate, e.src, e.dst, [r.model_dump() for r in e.evidence],
+                   None if e.valid_from is None else e.valid_from.isoformat(),
+                   None if e.valid_to is None else e.valid_to.isoformat(), e.valid_reason,
+                   e.recorded_from, e.recorded_to)
+
+
+# -- the scope of a call ----------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Scope:
+    """What a graph call reads: the graph, the caller's view of it (of `admitted`, the
+    documents of the caller's access that the filters admit, None: every document), the
+    caller's documents (None: no ACL layer), the build number the edges are read at and the
+    filters applied."""
+
+    graph: Graph
+    view: GraphView
+    acl_docs: frozenset[str] | None
+    known_at: int
+    filters: dict = field(default_factory=dict)
+    admitted: frozenset[str] | None = None
+
+    @property
+    def graph_id(self) -> str:
+        return self.graph.graph_id
+
+    def hidden(self, ids: Iterable[str]) -> list[str]:
+        """The ids of nodes of the graph the caller's access does not reach (for the log)."""
+        if self.acl_docs is None:
+            return []
+        return sorted({i for i in ids if (rows := self.graph.contributions.get(i))
+                       and not any(d in self.acl_docs for d, _ in rows)})
+
+    def require(self, nid: object, note: list | None) -> Node:
+        """The visible node `nid`, else UNKNOWN_NODE (a hidden id noted in `note`)."""
+        if not isinstance(nid, str):
+            raise _err(f"a node id must be a string, got {type(nid).__name__}")
+        n = self.view.nodes.get(nid)
+        if n is None:
+            if note is not None:
+                note += self.hidden([nid])
+            raise _err(UNKNOWN_NODE)
+        return n
+
+
+def known_at_arg(known_at: object, seq: int) -> int:
+    if known_at is None:
+        return seq
+    if isinstance(known_at, bool) or not isinstance(known_at, int) or not 1 <= known_at <= seq:
+        raise _err(f"known_at must be a graph build number from 1 to {seq}, got {known_at!r}")
+    return known_at
+
+
+def cursor_arg(cursor: object) -> int:
+    if cursor is None:
+        return 0
+    if not isinstance(cursor, str) or not cursor.isascii() or not cursor.isdigit():
+        raise _err(f"cursor must be the next_cursor of a previous page, got {cursor!r}")
+    return int(cursor)
+
+
+def page(items: list, offset: int, size: int) -> tuple[list, str | None]:
+    """(the page at `offset`, the next cursor or None when the page is the last)."""
+    chunk = items[offset:offset + size]
+    return chunk, str(offset + size) if offset + size < len(items) else None
+
+
+def kinds_arg(kinds: object) -> tuple[str, ...] | None:
+    if kinds is None:
+        return None
+    if not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds) or \
+            (bad := sorted(set(kinds) - set(NODE_KINDS))):
+        raise _err(f"kinds must be a list of node kinds ({', '.join(NODE_KINDS)})"
+                   + (f"; unknown: {', '.join(bad)}" if isinstance(kinds, list)
+                      and all(isinstance(k, str) for k in kinds) else ""))
+    return tuple(sorted(set(kinds)))
+
+
+def predicates_arg(predicates: object, *, inverse: bool, optional: bool = False
+                   ) -> tuple[str, ...] | None:
+    """The predicate names given (each may be `^name` when `inverse`), checked."""
+    if predicates is None and optional:
+        return None
+    what = "predicate names" + (" (or ^name to follow one backwards)" if inverse else "")
+    if not isinstance(predicates, list) or not predicates or \
+            not all(isinstance(p, str) for p in predicates):
+        raise _err(f"predicates must be a non-empty list of {what}")
+    known = load_predicates()
+    bad = [p for p in predicates
+           if (p[1:] if inverse and p.startswith("^") else p) not in known]
+    if bad:
+        raise _err(f"unknown predicate(s) {', '.join(map(repr, bad))}; the vocabulary: "
+                   f"{', '.join(sorted(known))}")
+    return tuple(predicates)
+
+
+# -- graph_find -------------------------------------------------------------------------------
+
+def _entity_nodes(text: str) -> set[str]:
+    from adr_store.tables.entities import entity_id, entity_key, load_overrides
+
+    out = set()
+    for etype, kind in ENTITY_KINDS:
+        k = entity_key(etype, text, load_overrides(etype))
+        if k:
+            out.add(node_id(kind, entity_id(k)))
+    return out
+
+
+def find(scope: Scope, text: str, kinds: tuple[str, ...] | None
+         ) -> tuple[list[tuple[Node, str]], bool, list[str]]:
+    """(the matches, best first, at most `FIND_LIMIT`; whether more matched; the hidden nodes
+    the text names, for the log)."""
+    from adr_store.units.ecfr import normalise_rule_id
+
+    g, view = scope.graph, scope.view
+    given = text.strip()
+    key = lexicon_key(text)
+    rid = normalise_rule_id(text)
+    rid_key = lexicon_key(rid) if rid else ""
+    entities = {i for i in _entity_nodes(text) if i in g.nodes}
+    candidates = set(g.lexicon.get(key, ())) | set(g.lexicon.get(rid_key, ())) | entities
+    found: dict[str, int] = {}
+    for nid in candidates:
+        n = view.nodes.get(nid)
+        if n is None or (kinds is not None and n.kind not in kinds):
+            continue
+        # a concept's alternate labels are aliases; any other node's labels are its names
+        names = n.labels[:1] if n.kind == "concept" else n.labels
+        keys = [lexicon_key(x) for x in n.labels]
+        best = None
+        if given and given in names:
+            best = 0
+        elif key and key in keys[:len(names)]:
+            best = 1
+        elif (key and key in keys) or (rid_key and rid_key in keys) or nid in entities:
+            best = 2
+        if best is not None:
+            found[nid] = best
+    hidden = scope.hidden(i for i in candidates
+                          if kinds is None or g.nodes.get(i) is None or g.nodes[i].kind in kinds)
+    ranked = sorted(found, key=lambda i: (found[i], -view.degree(i), i))
+    return ([(view.nodes[i], MATCH_TYPES[found[i]]) for i in ranked[:FIND_LIMIT]],
+            len(ranked) > FIND_LIMIT, hidden)
+
+
+# -- graph_neighbors --------------------------------------------------------------------------
+
+def _other(e: Edge, node: str) -> str:
+    return e.dst if e.src == node else e.src
+
+
+def neighbor_edges(view: GraphView, node: str, predicates: tuple[str, ...] | None,
+                   direction: str, history: bool) -> list[Edge]:
+    """The edges at `node` in `direction`, of `predicates` (None: any), with the invalidated
+    ones when `history`; sorted by (predicate, other end, edge id, recorded_from)."""
+    edges: dict[tuple[str, int], Edge] = {}
+    if direction in ("out", "both"):
+        edges.update(((e.edge_id, e.recorded_from), e) for e in view.out.get(node, ()))
+    if direction in ("in", "both"):
+        edges.update(((e.edge_id, e.recorded_from), e) for e in view.inn.get(node, ()))
+    if history:
+        edges.update(((e.edge_id, e.recorded_from), e) for e in view.history
+                     if (direction != "in" and e.src == node)
+                     or (direction != "out" and e.dst == node))
+    picked = [e for e in edges.values() if predicates is None or e.predicate in predicates]
+    return sorted(picked, key=lambda e: (e.predicate, _other(e, node), e.edge_id,
+                                         e.recorded_from))
+
+
+# -- graph_paths ------------------------------------------------------------------------------
+
+Path_ = list[tuple[str, Edge]]   # the nodes after the start, each with the edge that reached it
+
+
+class _Budget:
+    def __init__(self) -> None:
+        self.left = WALK_LIMIT
+
+    def spend(self) -> None:
+        self.left -= 1
+        if self.left < 0:
+            raise _err(f"the walk takes more than {WALK_LIMIT:,} steps; give fewer or more "
+                       f"specific predicates, or an end")
+
+
+def _steps(view: GraphView, node: str, predicate: str) -> Iterator[tuple[str, Edge]]:
+    """(next node, edge) for one predicate (`^name`: backwards), in adjacency order."""
+    if predicate.startswith("^"):
+        name = predicate[1:]
+        for e in view.inn.get(node, ()):
+            if e.predicate == name:
+                yield e.src, e
+    else:
+        for e in view.out.get(node, ()):
+            if e.predicate == predicate:
+                yield e.dst, e
+
+
+def typed_walk(view: GraphView, start: str, predicates: tuple[str, ...]
+               ) -> list[tuple[str, Path_]]:
+    """Every node reached from `start` by following `predicates` in order on a simple path,
+    with its witness (the first such path in adjacency order), sorted by node id."""
+    found: dict[str, Path_] = {}
+    budget = _Budget()
+    path: Path_ = []
+    seen = {start}
+
+    def go(node: str, i: int) -> None:
+        if i == len(predicates):
+            found.setdefault(node, list(path))
+            return
+        for nxt, e in _steps(view, node, predicates[i]):
+            budget.spend()
+            if nxt in seen:
+                continue
+            path.append((nxt, e))
+            seen.add(nxt)
+            go(nxt, i + 1)
+            seen.discard(nxt)
+            path.pop()
+
+    go(start, 0)
+    return sorted(found.items())
+
+
+def all_paths(view: GraphView, start: str, end: str, predicates: Iterable[str],
+              max_hops: int) -> list[Path_]:
+    """Every simple path from `start` to `end` of at most `max_hops` edges whose predicates
+    are among `predicates` (`^name`: backwards); sorted by length, node ids, edge ids."""
+    preds = sorted(set(predicates))
+    out: list[Path_] = []
+    budget = _Budget()
+    path: Path_ = []
+    seen = {start}
+
+    def go(node: str) -> None:
+        if node == end and path:
+            out.append(list(path))
+            return
+        if len(path) == max_hops:
+            return
+        steps = sorted(((nxt, e) for p in preds for nxt, e in _steps(view, node, p)),
+                       key=lambda x: (x[0], x[1].edge_id, x[1].recorded_from))
+        for nxt, e in steps:
+            budget.spend()
+            if nxt in seen:
+                continue
+            path.append((nxt, e))
+            seen.add(nxt)
+            go(nxt)
+            seen.discard(nxt)
+            path.pop()
+
+    if start != end:
+        go(start)
+    return sorted(out, key=lambda p: (len(p), [x for x, _ in p], [e.edge_id for _, e in p]))
+
+
+def path_out(start: str, p: Path_) -> dict:
+    return {"nodes": [start, *(x for x, _ in p)], "edges": [asdict(edge_out(e)) for _, e in p]}
+
+
+# -- related ----------------------------------------------------------------------------------
+
+def section_of(view: GraphView, doc_id: str, start: int, end: int,
+               sections: dict[str, list[Node]]) -> str | None:
+    """The deepest visible section of `doc_id` holding [start, end) (ties: node id), else the
+    document node when visible, else None. `sections` is `sections_by_doc(view)`."""
+    best = None
+    for n in sections.get(doc_id, ()):
+        a, b = n.attrs["start"], n.attrs["end"]
+        if a <= start and end <= b and (best is None or (b - a, n.node_id) < best[0]):
+            best = ((b - a, n.node_id), n.node_id)
+    if best is not None:
+        return best[1]
+    doc = node_id("document", doc_id)
+    return doc if doc in view.nodes else None
+
+
+def sections_by_doc(view: GraphView) -> dict[str, list[Node]]:
+    out: dict[str, list[Node]] = {}
+    for n in view.nodes.values():
+        if n.kind == "section" and {"doc_id", "start", "end"} <= set(n.attrs):
+            out.setdefault(n.attrs["doc_id"], []).append(n)
+    return out
+
+
+def dense_seeds(view: GraphView, hits: list[tuple[str, int, int, float]], w_dense: float
+                ) -> dict[str, float]:
+    """Seed weights of the section nodes of search hits (doc id, start, end, score):
+    `w_dense` times the score over the best score (1 when the best is not positive)."""
+    if not hits:
+        return {}
+    top = max(s for *_, s in hits)
+    secs = sections_by_doc(view)
+    out: dict[str, float] = {}
+    for doc_id, start, end, score in hits:
+        nid = section_of(view, doc_id, start, end, secs)
+        if nid is not None:
+            out[nid] = out.get(nid, 0.0) + w_dense * (score / top if top > 0 else 1.0)
+    return out
+
+
+# -- layers -----------------------------------------------------------------------------------
+
+def check_layers(layers: object) -> dict[str, str]:
+    """The layer switches, checked: exactly `LAYER_NAMES`, each one of `LAYER_VALUES`."""
+    if not isinstance(layers, dict) or sorted(layers) != sorted(LAYER_NAMES):
+        raise ValueError(f"layers must give exactly {', '.join(LAYER_NAMES)}")
+    bad = {k: v for k, v in layers.items() if v not in LAYER_VALUES}
+    if bad:
+        raise ValueError(f"layer values must be one of {', '.join(LAYER_VALUES)}; got {bad}")
+    return {k: layers[k] for k in LAYER_NAMES}
+
+
+def load_layers(path: Path = LAYERS_PATH) -> dict[str, str]:
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{path}: not readable JSON: {e}") from e
+    try:
+        return check_layers(raw)
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from e
