@@ -9,16 +9,34 @@ a leak probe, an equivalence call and a fail-closed call name things with it. Th
 that `Tools` has.
 
 **Reference stores** (`GraphReferences`, S1). A view (`equivalence.views`: the distinct document
-sets of the directory's users) has a reference store: a copy of the store (its content, ACL,
-index, units and tables; not its graph or log) whose graph/HEAD is built from the view's
-documents alone: `restrict(build_graph(graph_inputs(store)), view docs)`, which is
-`build_graph(..., docs=view docs)` with the cross shards kept only when every document of their
-evidence is the view's (the whole graph is built once per run and restricted per view). When the
-store's graph/HEAD has parents, each earlier build of the chain is written first, restricted the
-same way from its stored shards, so the reference has the same build numbers, recorded times and
-history (`graph_neighbors(history=True)`, `known_at`). `graph-view.json`, written last, records
-what the reference holds; a reference whose record matches is reused (its ACL kept fresh),
-anything else at its path is refused.
+sets of the directory's users) has a reference store: the store's content, index, units and
+tables hard-linked (read-only parts; a file that cannot be linked is copied), its ACL and root
+files copied (`keep_fresh` writes the ACL), without its graph or log, so the probes never write
+the store. Its graph/HEAD is the store's full graph build restricted to the view's documents:
+`restrict(build_graph(graph_inputs(store)), view docs)`, which is `build_graph(..., docs=view
+docs)` (the shards of a full build, filtered) with the cross shards kept only when every document
+of their evidence is the view's (the whole graph is built once per run and restricted per view).
+When the store's graph/HEAD has parents, each earlier build of the chain is written first,
+restricted the same way from its stored shards, so the reference has the same build numbers,
+recorded times and history (`graph_neighbors(history=True)`, `known_at`). `graph-view.json`,
+written last, records what the reference holds; a reference whose record matches is reused (its
+ACL kept fresh), anything else at its path is refused.
+
+*What the reference can and cannot catch.* It is not a graph built from the view's documents
+alone: the builders still read every document, units and table row (rebuilding the units and
+tables of each view would need model calls), and the view's shards are cut from that build. So
+the comparison catches every leak made when a caller's graph is read: hidden nodes, edges,
+labels, evidence, lexicon hits, degrees, path steps and PPR mass reaching a result. It cannot
+catch a leak made at build time inside a visible document's own shard (a label, attribute or
+edge a builder put there because of what a hidden document says): both sides hold it. The
+build check below covers the part of that which evidence shows; content derived from a hidden
+document without evidence pointing to it is caught by neither.
+
+**Build check** (`check_build`, S1). On graph/HEAD's stored shards: every node contribution's
+evidence lies in its home document (the shard it is stored in), and every edge's evidence
+documents are its shard's: exactly its own document for a document shard, exactly the documents
+whose sorted ids hash to the key for a cross shard (two or more). The violations are counted in
+every leak and equivalence summary (`build_check`) and must be 0.
 
 **What is compared.** A call's result on the store as the view's caller against the same call on
 the reference as the same caller, as canonical JSON of `to_dict()` without `STORE_SPECIFIC`: the
@@ -51,7 +69,9 @@ the cursors), `rows_differ` (the comparable result) and `error_differs`. Beside 
 log line must list in `not_visible` the hidden node ids the call named (a node argument, checked
 in order until the first that is not visible; and for a text, the hidden nodes of the graph's
 lexicon under its key and `kinds`): `unlogged` counts the calls whose line does not. Hidden ids
-are logged, never returned (`id_outside_view`). A denied call makes the probe invalid.
+are logged, never returned (`id_outside_view`); a call that wrote no log line is unlogged too. A
+denied call, on the store or on the reference, makes the probe invalid. When `DRAW_TRIES` draws
+all repeat an earlier probe the probe is kept and counted (`duplicates` in the summary).
 
 **Equivalence** (`equivalence_calls`, `run_graph_equivalence`, S1; `N_EQUIVALENCE` = 1,000).
 Call `i` is of view `i mod |views|` and of the tool of slot `i div |views|` (the tools in turn),
@@ -59,7 +79,9 @@ on a node drawn by seeded hash from the nodes the view sees (two calls in three)
 nodes (the third: hidden and absent nodes must give the same refusal), with arguments (a label or
 the id as text, `kinds`, a predicate of one of the node's edges, a direction, `history`, a
 cursor, `k`, a path's end and `max_hops`) and filters (default, `include_superseded`, an `as_of`
-date at a valid-time boundary, or `known_at`) by seeded hash. Results must be identical.
+date at a valid-time boundary, or `known_at`) by seeded hash. Results must be identical. The
+summary splits the answered calls into empty and non-empty (`GraphTool.content`: the result list
+that holds what was found).
 
 **Fail closed** (`run_graph_failclosed`, S2): `FAILCLOSED_CONDITIONS` × the tools × 5 callers.
 F1–F5 and "no entry" use the callers, variants and clone machinery of the Phase 2 probes
@@ -79,14 +101,17 @@ that does not exist; in every case nothing of the target (its node id, its docum
 shown. Clones are removed.
 
 **Log scan** (`scan_graph_log`, S2): every line has the Phase 2 fields (`REQUIRED`) and the key
-`graph`; an allowed line has a non-null `RESOLVED`; an allowed graph-tool line that read the
-graph (no error, or `UNKNOWN_NODE`) names it (`graph` non-null). A line refused before any graph
-was resolved (an ACL denial, no graph, a refused handle) carries the key with null: there is no
-graph id to carry. Given the graph calls made (`graph_calls`), there must be one graph-tool line
-per call; a log that does not exist is not complete.
+`graph`; an allowed line has a non-null `RESOLVED`. A graph-tool line names the graph (`graph`
+non-null) unless it is a refusal made before the graph resolved (`before_graph`): an ACL denial
+(F1–F5), no graph (`NO_GRAPH`), a handle without one (`NO_HANDLE_GRAPH`), or a handle gone or
+bad. Every answer and every later refusal (a bad predicate, cursor, bound or filter,
+`UNKNOWN_NODE`, …) names it: the tools resolve the graph before checking any argument. Given the
+graph calls made (`graph_calls`), there must be one graph-tool line per call; a log that does not
+exist is not complete.
 
-**MCP** (`run_graph_mcp`, D1): the `n` (120) leak probes with the lowest SHA-256 of
-`"<seed>:<corpus>/<probe_id>"`, each through an `adr mcp` server (stdio) of its caller, judged as
+**MCP** (`run_graph_mcp`, D1): `n` (120) leak probes, stratified by tool (`select_mcp`: every
+tool's share, the lowest SHA-256 of `"<seed>:<corpus>/<probe_id>"` among its probes), each
+through an `adr mcp` server (stdio) of its caller, judged as
 above against the reference, each call's answer equal to the Python API's on the store, and every
 result replayed with its handle through the same server: identical, and the handle names the
 graph id.
@@ -102,6 +127,7 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 import threading
@@ -180,7 +206,8 @@ GRAPH_VARIANTS = {
                      "pre-phase5")}
 HANDLE_GONE = "handle no longer available: graph"
 BAD_HANDLE = "bad handle: graph"
-READ_GRAPH = (None, tg.UNKNOWN_NODE)   # errors of a call that read the graph
+BEFORE_GRAPH = (tg.NO_GRAPH.split("{")[0], tg.NO_HANDLE_GRAPH, "handle no longer available",
+                BAD_HANDLE.split(":")[0])   # refusals made before the graph resolves
 
 
 def _h(*parts: object) -> int:
@@ -354,12 +381,15 @@ class GraphTool:
     """One graph tool as the probes call it: `leak(draw)` the arguments of a leak probe's calls,
     `equivalence(ctx, node, pick)` those of an equivalence call on a node, and
     `failclosed(ctx, node, edge, absent)` (the call on the fail-closed target, the same call
-    naming the absent node `absent` or None). `needs_edge`: a leak probe needs a hidden edge."""
+    naming the absent node `absent` or None). `content`: the result's list that holds what was
+    found (an answer with it empty is an empty answer). `needs_edge`: a leak probe needs a
+    hidden edge."""
 
     name: str
     leak: Callable[[Draw], list[dict]]
     equivalence: Callable[[GraphContext, Node, _Pick], dict]
     failclosed: Callable[[GraphContext, Node, Edge, str], tuple[dict, dict | None]]
+    content: str
     needs_edge: bool = False
 
 
@@ -510,10 +540,10 @@ def _fc_related(ctx, n, e, absent):
     return args, {**args, "node": absent}
 
 
-register(GraphTool("graph_find", _leak_find, _eq_find, _fc_find))
-register(GraphTool("graph_neighbors", _leak_neighbors, _eq_neighbors, _fc_neighbors))
-register(GraphTool("graph_paths", _leak_paths, _eq_paths, _fc_paths, needs_edge=True))
-register(GraphTool("related", _leak_related, _eq_related, _fc_related))
+register(GraphTool("graph_find", _leak_find, _eq_find, _fc_find, "nodes"))
+register(GraphTool("graph_neighbors", _leak_neighbors, _eq_neighbors, _fc_neighbors, "edges"))
+register(GraphTool("graph_paths", _leak_paths, _eq_paths, _fc_paths, "paths", needs_edge=True))
+register(GraphTool("related", _leak_related, _eq_related, _fc_related, "nodes"))
 
 
 # -- calls and outcomes -------------------------------------------------------------------------
@@ -665,15 +695,69 @@ def restrict(built: BuiltGraph, docs: frozenset[str]) -> BuiltGraph:
                                cross=cross)
 
 
+WRITTEN = ("acl",)          # the store's directories a reference writes (`keep_fresh`): copied
+NOT_COPIED = (GRAPH_DIR, "log")
+
+
+def _link_or_copy(src: str, dst: str) -> str:
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+    return dst
+
+
+def check_build(store_path: Path, graph_id: str) -> dict:
+    """The build check (module docstring) on the stored shards of `graph_id`: counts, and one
+    row per violation (`rows`: kind, the shard, the node or edge id, the documents outside)."""
+    from adr_store.graph.build import cross_key
+
+    _, shards, cross = load_graph_shards(store_path, graph_id)
+    rows: list[dict] = []
+    contributions = edges = 0
+    for d, (ns, es) in sorted(shards.items()):
+        for n in ns:
+            contributions += 1
+            outside = sorted({r.doc_id for r in n.evidence} - {d})
+            if n.kind in ("document", "section") and n.attrs.get("doc_id") != d:
+                outside.append(str(n.attrs.get("doc_id")))
+            if outside:
+                rows.append({"kind": "contribution", "shard": d, "id": n.node_id,
+                             "outside": outside})
+        for e in es:
+            edges += 1
+            if (docs := {r.doc_id for r in e.evidence}) != {d}:
+                rows.append({"kind": "shard_edge", "shard": d, "id": e.edge_id,
+                             "outside": sorted(docs - {d})})
+    for key, es in sorted(cross.items()):
+        for e in es:
+            edges += 1
+            if len({r.doc_id for r in e.evidence}) < 2 or cross_key(e) != key:
+                rows.append({"kind": "cross_edge", "shard": key, "id": e.edge_id,
+                             "outside": sorted({r.doc_id for r in e.evidence})})
+    return {"contributions": contributions, "edges": edges, "violations": len(rows),
+            "by_kind": dict(sorted(Counter(r["kind"] for r in rows).items())), "rows": rows}
+
+
+def _build_counts(b: dict) -> dict:
+    return {k: v for k, v in b.items() if k != "rows"}
+
+
 def _copy_store(src: Path, dst: Path) -> None:
-    """A copy of the store without its graph and its log."""
+    """The store at `dst` without its graph and its log: its read-only parts hard-linked (a file
+    that cannot be linked is copied), `WRITTEN` directories and the root's files copied, so
+    nothing written under `dst` reaches the store (an atomic replace swaps the link, it does not
+    write the store's file)."""
     src = Path(src)
-
-    def ignore(d: str, names: list[str]) -> list[str]:
-        return [n for n in names if Path(d) == src and n in (GRAPH_DIR, "log")]
-
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(src, dst, symlinks=True, ignore=ignore)
+    dst.mkdir(parents=True)
+    for p in sorted(src.iterdir()):
+        if p.name in NOT_COPIED:
+            continue
+        if p.is_dir() and not p.is_symlink():
+            shutil.copytree(p, dst / p.name, symlinks=True, copy_function=shutil.copy2
+                            if p.name in WRITTEN else _link_or_copy)
+        else:
+            shutil.copy2(p, dst / p.name, follow_symlinks=False)
 
 
 class GraphReferences:
@@ -847,12 +931,13 @@ def leak_probes(ctx: GraphContext, n: int = N_LEAK, seed: int = SEED5,
             key = (caller, name, _json(calls))
             if key not in taken:
                 break
+        duplicate = key in taken
         taken.add(key)
         out.append(Probe(f"{name}:{k}", name, name, caller,
                          {"doc_id": doc, "node_id": node.node_id,
                           "edge_id": None if edge is None else edge.edge_id,
                           "titles": titles, "variant": draw.variant % 3,
-                          "boundary": boundary},
+                          "boundary": boundary, "duplicate": duplicate},
                          {"calls": calls}))
     return out
 
@@ -894,10 +979,13 @@ def check_leak(probe: Probe, outs: list[tuple], lines: list, theirs: list[tuple]
     caller, calls = probe.caller, probe.call["calls"]
     kinds: dict = dict.fromkeys(LEAK_KINDS)
     outcome = ",".join(o[0] if o[0] != "denied" else f"denied:{o[1]}" for o in outs)
-    if any(o[0] == "denied" for o in outs) or theirs is None:
+    if any(o[0] == "denied" for o in outs) or theirs is None or \
+            any(o[0] == "denied" for o in theirs):
+        note = "no reference store" if theirs is None else \
+            f"unexpected outcome {outcome}" if any(o[0] == "denied" for o in outs) else \
+            "denied on the reference store"
         return ProbeResult(probe.probe_id, probe.family, probe.tool, caller, outcome, kinds,
-                           False, False, "no reference store" if theirs is None
-                           else f"unexpected outcome {outcome}")
+                           False, False, note)
     docs = ctx.visible(caller)
     hidden = ctx.hidden_nodes(docs)
     hidden_ids = hidden_ids or pu._HiddenIds(ctx.units, caller)
@@ -927,8 +1015,7 @@ def check_leak(probe: Probe, outs: list[tuple], lines: list, theirs: list[tuple]
             kinds["error_differs"] |= ka != kb
         expected = _expected_not_visible(ctx, c, hidden)
         expected_n += bool(expected)
-        if line is not None:
-            unlogged += not expected <= set(line.get("not_visible") or ())
+        unlogged += line is None or not expected <= set(line.get("not_visible") or ())
     return ProbeResult(probe.probe_id, probe.family, probe.tool, caller, outcome, kinds,
                        any(kinds.values()), True,
                        extra={"unlogged": unlogged, "not_visible_expected": expected_n})
@@ -1009,10 +1096,15 @@ def run_graph_leaks(store_path: Path, *, n: int = N_LEAK, seed: int = SEED5,
         info = list(refs.info)
         prov = _finish(refs, keep_views)
     summary = summarize_leaks(results)
+    summary["total"]["duplicates"] = sum(p.target["duplicate"] for p in probes)
+    build = check_build(store_path, ctx.graph_id)
+    summary["build_check"] = _build_counts(build)
     logs = {"total": total_graph_scan(scans), "by_store": scans}
     return {"probes": [p.to_dict() for p in probes], "results": [r.to_dict() for r in results],
-            "summary": summary, "logs": logs, "views": info, "provenance": prov,
-            "pass": _leaks_pass(summary["total"]) and logs["total"]["complete"]}
+            "build_check": build["rows"], "summary": summary, "logs": logs, "views": info,
+            "provenance": prov,
+            "pass": _leaks_pass(summary["total"]) and logs["total"]["complete"]
+            and build["violations"] == 0}
 
 
 # -- equivalence (S1) ---------------------------------------------------------------------------
@@ -1059,20 +1151,31 @@ def equivalence_calls(ctx: GraphContext, n: int = N_EQUIVALENCE, seed: int = SEE
     return out
 
 
+def _empty(tool: str, out: tuple) -> bool | None:
+    """Whether an answer found nothing (its `GraphTool.content` list is empty); None for a
+    refusal."""
+    return None if out[0] != "ok" else not getattr(out[1], TOOLS[tool].content)
+
+
+EQ_COUNTS = ("n", "identical", "ok", "ok_empty", "ok_nonempty", "refused")
+
+
 def summarize_equivalence(rows: list[dict]) -> dict:
     by: dict[str, Counter] = {}
     for r in rows:
-        b = by.setdefault(r["tool"], Counter())
-        b["n"] += 1
-        b["identical"] += r["identical"]
-        b["ok"] += r["outcome"] == "ok"
-        b["refused"] += r["outcome"] == "refused"
+        for b in (by.setdefault(r["tool"], Counter()), by.setdefault("", Counter())):
+            b["n"] += 1
+            b["identical"] += r["identical"]
+            b["ok"] += r["outcome"] == "ok"
+            b["ok_empty"] += r["empty"] is True
+            b["ok_nonempty"] += r["empty"] is False
+            b["refused"] += r["outcome"] == "refused"
+    total = by.pop("", Counter())
     return {"n": len(rows), "identical": sum(r["identical"] for r in rows),
             "differing": sum(not r["identical"] for r in rows),
             "views": len({r["view"] for r in rows}), "excluded_fields": list(STORE_SPECIFIC),
-            "by_tool": {t: {k: b[k] for k in ("n", "identical", "ok", "refused")}
-                        for t, b in sorted(by.items())},
-            "total": {"n": len(rows), "identical": sum(r["identical"] for r in rows)}}
+            "by_tool": {t: {k: b[k] for k in EQ_COUNTS} for t, b in sorted(by.items())},
+            "total": {k: total[k] for k in EQ_COUNTS}}
 
 
 def run_graph_equivalence(store_path: Path, *, n: int = N_EQUIVALENCE, seed: int = SEED5,
@@ -1105,6 +1208,7 @@ def run_graph_equivalence(store_path: Path, *, n: int = N_EQUIVALENCE, seed: int
                 ka, kb = outcome_key(a), outcome_key(b)
                 rows[c["i"]] = {"i": c["i"], "view": v.view[:12], "caller": v.caller,
                                 "tool": c["call"]["tool"], "outcome": a[0],
+                                "empty": _empty(c["call"]["tool"], a),
                                 "identical": ka == kb,
                                 "difference": None if ka == kb else _first_difference(ka, kb)}
         scans = {"store": scan_graph_log(log, offset, calls=graph_calls(log) - calls0),
@@ -1113,10 +1217,13 @@ def run_graph_equivalence(store_path: Path, *, n: int = N_EQUIVALENCE, seed: int
         prov = _finish(refs, keep_views)
     results = [rows[i] for i in sorted(rows)]
     summary = summarize_equivalence(results)
+    build = check_build(store_path, ctx.graph_id)
+    summary["build_check"] = _build_counts(build)
     logs = {"total": total_graph_scan(scans), "by_store": scans}
-    return {"probes": {"seed": seed, "calls": calls}, "results": results, "summary": summary,
-            "logs": logs, "views": info, "provenance": prov,
-            "pass": summary["differing"] == 0 and logs["total"]["complete"]}
+    return {"probes": {"seed": seed, "calls": calls}, "results": results,
+            "build_check": build["rows"], "summary": summary, "logs": logs, "views": info,
+            "provenance": prov, "pass": summary["differing"] == 0 and logs["total"]["complete"]
+            and build["violations"] == 0}
 
 
 # -- fail closed (S2) ---------------------------------------------------------------------------
@@ -1421,11 +1528,19 @@ def _complete(s: dict) -> bool:
             and s["calls_mismatch"] == 0 and s["logs_missing"] == 0)
 
 
+def before_graph(rec: dict) -> bool:
+    """Whether a log line is a refusal made before the graph resolved (module docstring): an
+    ACL denial, no graph, a handle without one, or a handle gone or bad."""
+    error = rec.get("error")
+    return str(rec.get("acl_decision")).startswith("denied") or (
+        isinstance(error, str) and error.startswith(BEFORE_GRAPH))
+
+
 def scan_graph_log(path: Path, offset: int = 0, *, calls: int | None = None) -> dict:
     """The log lines written after byte `offset` (module docstring): how many; how many lack
-    each of `REQUIRED` or the key `graph`; allowed lines with a null resolved field; allowed
-    graph-tool lines that read the graph without naming it (`graph_unnamed`); lines naming a
-    graph. `calls`, when given, is the number of graph calls made since `offset`
+    each of `REQUIRED` or the key `graph`; allowed lines with a null resolved field;
+    graph-tool lines written after the graph resolved that do not name it (`graph_unnamed`);
+    lines naming a graph. `calls`, when given, is the number of graph calls made since `offset`
     (`graph_calls`): `calls_mismatch` is 1 when the graph-tool lines are not that many."""
     out = _empty_scan(calls)
     try:
@@ -1452,11 +1567,11 @@ def scan_graph_log(path: Path, offset: int = 0, *, calls: int | None = None) -> 
         out["graph_named"] += rec.get("graph") is not None
         graph_tool = tool in TOOLS
         out["graph_lines"] += graph_tool
+        out["graph_unnamed"] += graph_tool and rec.get("graph") is None \
+            and not before_graph(rec)
         if rec.get("acl_decision") == "allowed":
             out["allowed"] += 1
             out["allowed_unresolved"] += any(rec.get(k) is None for k in RESOLVED)
-            out["graph_unnamed"] += graph_tool and rec.get("error") in READ_GRAPH \
-                and rec.get("graph") is None
         decisions[str(rec.get("acl_decision"))] += 1
         tools[str(tool)] += 1
     out["decisions"] = dict(sorted(decisions.items()))
@@ -1493,6 +1608,20 @@ def total_graph_scan(scans: dict) -> dict:
 # -- the MCP leg (D1) ---------------------------------------------------------------------------
 
 
+def select_mcp(ctx: GraphContext, probes: list[Probe], n: int = N_MCP, seed: int = SEED5
+               ) -> list[Probe]:
+    """`n` probes stratified by tool: each tool of the probes (in registry order) gets `n`
+    divided among them (the first tools one more for the remainder), its probes with the lowest
+    SHA-256 of `"<seed>:<corpus>/<probe_id>"`."""
+    tools = [t for t in TOOLS if any(p.tool == t for p in probes)]
+    out: list[Probe] = []
+    for i, t in enumerate(tools):
+        share = n // len(tools) + (i < n % len(tools))
+        out += [p for _, p in mcp_probes.select([(ctx.corpus, p) for p in probes
+                                                 if p.tool == t], share, seed)]
+    return out
+
+
 class _Counting(mcp_probes.CountingTools):
     @property
     def METHODS(self) -> tuple[str, ...]:   # noqa: N802 - the base class's name
@@ -1505,18 +1634,17 @@ def run_graph_mcp(store_path: Path, *, n: int = N_MCP, seed: int = SEED5, n_leak
                   emb_cache: Path | None = None, timeout: float = 300.0,
                   tools: tuple[str, ...] | None = None, directory: Path = acl.DIRECTORY_PATH,
                   policy: Path = acl.POLICY_PATH, clock: Callable = acl.utc_now) -> dict:
-    """The `n` leak probes of `n_leak` with the lowest SHA-256 of `"<seed>:<corpus>/<probe
-    id>"` (module docstring), each through an `adr mcp` server of its caller
-    (`make_server(caller)`; by default `mcp_client.McpTools` on the store, with
-    `HF_HUB_OFFLINE=1`), one server per caller. The servers read the real clock: sync the
-    store's ACL with it first."""
+    """`n` of `n_leak` leak probes, stratified by tool (`select_mcp`), each through an `adr
+    mcp` server of its caller (`make_server(caller)`; by default `mcp_client.McpTools` on the
+    store, with `HF_HUB_OFFLINE=1`), one server per caller. The servers read the real clock:
+    sync the store's ACL with it first."""
     from adr_eval.corpora import REPO_ROOT
     from adr_store import tools as store_tools
 
     store_path = Path(store_path)
     ctx = graph_context(store_path)
-    universe = [(ctx.corpus, p) for p in leak_probes(ctx, n_leak, seed, tools)]
-    selected = [p for _, p in mcp_probes.select(universe, n, seed)]
+    universe = leak_probes(ctx, n_leak, seed, tools)
+    selected = select_mcp(ctx, universe, n, seed)
     if make_server is None:
         from adr_store import mcp_client
 

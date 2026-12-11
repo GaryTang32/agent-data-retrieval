@@ -1973,10 +1973,13 @@ def _probes_graph(a: argparse.Namespace) -> int:
         n = a.n or per_tool or pg.N_LEAK
         res = pg.run_graph_leaks(a.store, n=n, views_root=root, keep_views=a.keep_views, **kw)
         t = res["summary"]["total"]
-        head = (f"{t['n']} leak probes ({t['callers']} callers), {t['leaks']} leaks, "
-                f"{t['invalid']} invalid, {t['unlogged']} calls whose log line misses a hidden "
-                f"node id they named (of {t['not_visible_expected']} that named one); "
-                f"{t['compared']} compared with the view's graph")
+        bc = res["summary"]["build_check"]
+        head = (f"{t['n']} leak probes ({t['callers']} callers, {t['duplicates']} repeating an "
+                f"earlier probe), {t['leaks']} leaks, {t['invalid']} invalid, {t['unlogged']} "
+                f"calls without a log line listing every hidden node id they named (of "
+                f"{t['not_visible_expected']} that named one); {t['compared']} compared with "
+                f"the view's graph. Build check: {bc['violations']} violations over "
+                f"{bc['contributions']} node contributions and {bc['edges']} edges")
         table = ("| tool | probes | leaks | invalid | unlogged | outcomes |\n"
                  "|---|---|---|---|---|---|\n" + "".join(
                      f"| {name} | {b['n']} | {b['leaks']} | {b['invalid']} | {b['unlogged']} | "
@@ -1987,11 +1990,19 @@ def _probes_graph(a: argparse.Namespace) -> int:
         res = pg.run_graph_equivalence(a.store, n=n, views_root=root, keep_views=a.keep_views,
                                        **kw)
         s = res["summary"]
+        bc, t = s["build_check"], s["total"]
         head = (f"{s['identical']} of {s['n']} identical over {s['views']} views (compared "
-                f"without {', '.join(s['excluded_fields'])})")
-        table = ("| tool | calls | identical | answered | refused |\n|---|---|---|---|---|\n"
-                 + "".join(f"| {name} | {b['n']} | {b['identical']} | {b['ok']} | "
-                           f"{b['refused']} |\n" for name, b in s["by_tool"].items()))
+                f"without {', '.join(s['excluded_fields'])}); answered {t['ok']} "
+                f"({t['ok_nonempty']} non-empty, {t['ok_empty']} empty), refused "
+                f"{t['refused']}. The reference is the store's full graph build restricted to "
+                f"the view: build-time leaks inside a visible document's shard are not caught "
+                f"by it. Build check: {bc['violations']} violations over "
+                f"{bc['contributions']} node contributions and {bc['edges']} edges")
+        table = ("| tool | calls | identical | answered, non-empty | answered, empty | "
+                 "refused |\n|---|---|---|---|---|---|\n"
+                 + "".join(f"| {name} | {b['n']} | {b['identical']} | {b['ok_nonempty']} | "
+                           f"{b['ok_empty']} | {b['refused']} |\n"
+                           for name, b in s["by_tool"].items()))
     elif kind == "failclosed":
         n = None
         clones = Path(a.clones) if a.clones is not None else p2 / "clones" / f"graph-{a.corpus}"
@@ -2041,7 +2052,7 @@ def _probes_graph(a: argparse.Namespace) -> int:
           f"{lt['graph_unnamed']} that read the graph without naming it. Complete: "
           f"{lt['complete']}.\n")
     results = {"results": res["results"]}
-    for extra in ("python", "replays"):
+    for extra in ("python", "replays", "build_check"):
         if extra in res:
             results[extra] = res[extra]
     d = _write_probe_run(a, a.kind, started,

@@ -103,6 +103,11 @@ def test_no_leak_on_fixture(store, views_root):
     assert set(res["summary"]["families"]) == set(pg.present_tools())
     assert res["pass"] and res["logs"]["total"]["complete"]
     assert res["logs"]["total"]["graph_lines"] == res["logs"]["total"]["graph_calls"] > 0
+    assert res["summary"]["build_check"]["violations"] == 0 and res["build_check"] == []
+    assert res["summary"]["build_check"]["contributions"] > 0
+    assert s["duplicates"] == sum(p.target["duplicate"] for p in probes)
+    fresh = [(p.caller, p.tool, json.dumps(p.call)) for p in probes if not p.target["duplicate"]]
+    assert len(fresh) == len(set(fresh))
     # deterministic: the same probes, results and counts again
     again = pg.run_graph_leaks(store.path, n=N_LEAK, views_root=views_root, **kw(store))
     assert (again["probes"], again["results"], again["summary"]) == (
@@ -222,7 +227,10 @@ def test_equivalence_on_fixture(store, views_root):
     assert s["views"] == len(pg.graph_context(store.path).views) == 7
     assert set(s["by_tool"]) == set(pg.present_tools())
     assert all(b["n"] == N_EQUIVALENCE // 4 for b in s["by_tool"].values())
-    assert all(b["ok"] > 0 for b in s["by_tool"].values())       # not only refusals
+    assert all(b["ok_nonempty"] > 0 for b in s["by_tool"].values())   # not only refusals
+    assert all(b["ok"] == b["ok_empty"] + b["ok_nonempty"] for b in [*s["by_tool"].values(),
+                                                                     s["total"]])
+    assert s["build_check"]["violations"] == 0
     assert res["pass"] and res["logs"]["total"]["complete"]
     assert s["excluded_fields"] == list(pg.STORE_SPECIFIC) == ["graph", "handle"]
     calls = [r["call"] for r in res["probes"]["calls"]]
@@ -319,12 +327,108 @@ def test_every_log_line_has_graph_id(store, tmp_path):
     assert scan(good, calls=1)["complete"]
     assert not scan(good, calls=2)["complete"]                     # a call without a line
     assert not scan({**good, "graph": None})["complete"]           # answered, graph unnamed
-    assert not scan({**good, "graph": None, "error": tg.UNKNOWN_NODE})["complete"]
-    assert scan({**good, "graph": None, "error": tg.NO_GRAPH.format("x")})["complete"]
+    # every refusal after the graph resolved must name it
+    for error in (tg.UNKNOWN_NODE, "unknown predicate(s) 'nope'; the vocabulary: …",
+                  "cursor must be the next_cursor of a previous page, got 'x'",
+                  "max_hops must be from 1 to 3, got 9", "bad filters: as_of …"):
+        assert not scan({**good, "graph": None, "error": error})["complete"], error
+        assert scan({**good, "error": error})["complete"], error
+    # refusals before it resolved carry the key with null
+    for error in (tg.NO_GRAPH.format("x"), tg.NO_HANDLE_GRAPH,
+                  "handle no longer available: graph", "bad handle: graph 0 is for snapshot"):
+        assert scan({**good, "graph": None, "error": error})["complete"], error
+    denied = {**good, "graph": None, "acl_decision": "denied:F3", "principals": None,
+              "acl_snapshot": None, "view": None, "error": "access denied (F3): …"}
+    assert scan(denied)["complete"]
     lacking = {k: v for k, v in good.items() if k != "graph"}
     assert scan(lacking)["graph_missing"] == 1 and not scan(lacking)["complete"]
     assert not scan({k: v for k, v in good.items() if k != "acl_snapshot"})["complete"]
     assert not pg.scan_graph_log(tmp_path / "missing.jsonl", calls=1)["complete"]
+
+
+def test_a_tool_that_does_not_log_not_visible_fails(store, views_root, monkeypatch):
+    """A graph tool that leaves hidden node ids out of `not_visible` fails the leak probes;
+    a call that wrote no log line counts as unlogged."""
+    monkeypatch.setattr(tg.Scope, "hidden", lambda self, ids: [])
+    res = pg.run_graph_leaks(store.path, n=N_LEAK, views_root=views_root, **kw(store))
+    t = res["summary"]["total"]
+    assert t["unlogged"] > 0 and t["leaks"] == 0 and not res["pass"]
+    monkeypatch.undo()
+    ctx = pg.graph_context(store.path)
+    probe = pg.leak_probes(ctx, 1)[0]
+    ok = ("ok", tools.Tools(store.path).graph_find("Coast Guard"))
+    calls = probe.call["calls"]
+    r = pg.check_leak(probe, [ok] * len(calls), [None] * len(calls), [ok] * len(calls), ctx)
+    assert r.extra["unlogged"] == len(calls) and r.valid
+
+
+def test_a_denial_on_the_reference_is_invalid(store):
+    ctx = pg.graph_context(store.path)
+    probe = pg.leak_probes(ctx, 1)[0]
+    calls = probe.call["calls"]
+    ok = ("ok", tools.Tools(store.path).graph_find("Coast Guard"))
+    denied = ("denied", "F3", "access denied (F3): stale")
+    r = pg.check_leak(probe, [ok] * len(calls), [{"not_visible": []}] * len(calls),
+                      [denied] * len(calls), ctx)
+    assert not r.valid and not r.leak and r.note == "denied on the reference store"
+    assert all(v is None for v in r.kinds.values())
+
+
+def test_the_build_check_counts_misplaced_evidence(tmp_path):
+    """A node contribution carrying a hidden document's evidence, or an edge stored in a shard
+    its evidence is not of, is a build check violation (and fails the run)."""
+    s = make_gov_graph_store(tmp_path / "gov")
+    head = read_graph_head(s.path)
+    clean = pg.check_build(s.path, head)
+    assert clean["violations"] == 0 and clean["edges"] > 0
+    built = pg.stored_built(s.path, head)
+    ns, es = built.shards[DOC_FR3]
+    stray = ns[0].model_copy(update={"node_id": "agency:stray", "kind": "agency",
+                                     "evidence": (EvidenceRef(doc_id=DOC_FR1, start=0, end=4),)})
+    ns1, es1 = built.shards[DOC_FR1]
+    misplaced = es1[0]                       # moved into FR 2025-20003's shard
+    bad, _ = write_graph(s.path, dataclasses.replace(built, shards={
+        **built.shards, DOC_FR1: (ns1, es1[1:]), DOC_FR3: ([*ns, stray], [*es, misplaced])}),
+        None)
+    _set_graph_head(s.path, bad)
+    found = pg.check_build(s.path, bad)
+    assert found["violations"] == 2 and found["by_kind"] == {"contribution": 1,
+                                                             "shard_edge": 1}
+    assert {r["id"] for r in found["rows"]} == {"agency:stray", misplaced.edge_id}
+    res = pg.run_graph_equivalence(s.path, n=14, views_root=tmp_path / "views", **kw(s))
+    assert res["summary"]["build_check"]["violations"] == 2 and not res["pass"]
+
+
+def _files(root: Path) -> dict:
+    out = {}
+    for f in sorted(root.rglob("*")):
+        if f.is_file() and "log" not in f.relative_to(root).parts:
+            st = f.stat()
+            out[str(f.relative_to(root))] = (st.st_ino, st.st_size, st.st_mtime_ns,
+                                             f.read_bytes())
+    return out
+
+
+def test_references_link_read_only_parts_and_never_write_the_store(tmp_path):
+    from adr_eval.probes import tables as tp
+
+    s = make_gov_graph_store(tmp_path / "gov")
+    before = _files(s.path)
+    ctx = pg.graph_context(s.path)
+    refs = pg.GraphReferences(ctx, tmp_path / "views", **kw(s))
+    ref = refs.path_of(ctx.views[0])
+    for part in ("blobs", "index", "units", "text"):
+        f = next(x for x in sorted((s.path / part).rglob("*")) if x.is_file())
+        assert (ref / f.relative_to(s.path)).stat().st_ino == f.stat().st_ino, part
+    for f in (x for x in (s.path / "acl").rglob("*") if x.is_file()):
+        assert (ref / f.relative_to(s.path)).stat().st_ino != f.stat().st_ino
+    assert not (ref / "log").exists() or not any((ref / "log").iterdir())
+    pg.run_graph_leaks(s.path, n=24, refs=refs, views_root=tmp_path / "views", **kw(s))
+    pg.run_graph_equivalence(s.path, n=28, refs=refs, views_root=tmp_path / "views", **kw(s))
+    later = lambda: NOW + timedelta(hours=3)      # noqa: E731 - re-syncs every reference
+    for v in ctx.views:
+        assert tp.keep_fresh(refs.path_of(v), *config_of(s), later)
+    assert _files(s.path) == before
 
 
 # -- the MCP leg (D1) -----------------------------------------------------------------------------
@@ -345,6 +449,8 @@ def test_mcp_probes_match_python(tmp_path):
     assert rp["n"] > 0 and rp["identical"] == rp["handle_graph"] == rp["n"]
     assert res["pass"] and res["logs"]["total"]["complete"]
     assert len({p["caller"] for p in res["probes"]["selected"]}) > 1
+    assert Counter(p["tool"] for p in res["probes"]["selected"]) == dict.fromkeys(
+        pg.present_tools(), 2)                       # D1: stratified, every tool
     store_log = res["logs"]["store"]
     assert store_log["graph_lines"] == store_log["graph_calls"] == sum(
         res["calls"].values()) + sm["python"]["n"]
