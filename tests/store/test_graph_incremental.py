@@ -133,10 +133,20 @@ def test_incremental_equals_full_rebuild(gov_store, tmp_path):  # T5
     assert all(k in before.cross for k in after.cross if k not in cost.cross_rebuilt)
     assert ONE_FR_DOC not in after.shards
     assert cost.rows_total == sum(f.rows for f in (*after.shards.values(),
-                                                   *after.cross.values()))
+                                                   *after.cross.values(), after.pages))
+    # the pages are recomputed from the merged graph (a global artifact): identical to the full
+    # build's, and the ones that differ from the parent's count as recomputed rows; here the
+    # Federal Register title naming "Drawbridge" moved to the edited document's id
+    old_pages = {p.page_id: p for p in load_graph(copy, prev).pages}
+    new_pages = load_graph(copy, inc_id).pages
+    assert new_pages and list(new_pages) == inc.pages == full.pages
+    assert cost.pages_changed == tuple(p.page_id for p in new_pages
+                                       if old_pages.get(p.page_id) != p)
+    assert cost.pages_changed and all("drawbridge" in i for i in cost.pages_changed)
     # every row the builders emitted counts (one round here), far below the whole graph
     assert cost.docs_processed == (new[ONE_FR_DOC],)
-    assert cost.rows_recomputed == emitted_rows(copy, cost.docs_processed)
+    assert cost.rows_recomputed == emitted_rows(copy, cost.docs_processed) + len(
+        cost.pages_changed)
     assert cost.rows_recomputed >= sum(after.shards[d].rows for d in cost.shards_rebuilt)
     assert 0 < cost.ratio < 0.15 and cost.ratio == cost.rows_recomputed / cost.rows_total
     assert cost.seconds >= 0 and isinstance(cost, UpdateCost)
@@ -200,6 +210,7 @@ def test_incremental_is_identical_for_every_kind_of_edit(stores, tmp_path, corpu
     copy, new = edit_copy(Store.open(base), tmp_path, [doc])
     inc, cost = build_incremental(graph_inputs(copy), prev)
     assert written(copy, inc, prev) == written(copy, build_graph(graph_inputs(copy)), prev)
+    assert "pages.jsonl" in written(copy, inc, prev)[1]           # pages byte-identical too
     assert new[doc] in cost.shards_rebuilt and doc not in cost.shards_rebuilt
     assert set(cost.shards_rebuilt) <= {new[doc]} | neighbours_of(base, prev, doc)
     allowed, allowed_cross, _ = locality_set(copy, prev, written(copy, inc, prev)[0])

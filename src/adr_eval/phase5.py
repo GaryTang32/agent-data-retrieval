@@ -17,7 +17,7 @@ scores are its own.
 **Systems** (`SYSTEMS`, `build_system5`). `p2-default`, `p4-units` and `p4-unit-search` are
 `phase4.build_system`'s, run as `run_p4` runs them (the same rankings for the same items);
 `p4-units` routes by item type (P21), so it runs on the rule and procedure sets only.
-`p5-pages` and `p5-communities` come with their layers (later tasks) and are refused until then.
+`p5-communities` comes with its layer (a later task) and is refused until then.
 
 `p5-ppr` (`PprSystem`, §7) for one item, as `config["p2_caller"]` (`user:auditor`):
 1. **View.** The caller's visible subgraph of graph/HEAD (`graph.view.visible`, P8), of the
@@ -38,6 +38,24 @@ scores are its own.
    parts (`uncovered`; each a piece, the verbatim slice), so no character is given twice; a
    node with nothing new is passed over. Nodes are taken while fewer
    than `depth` (`DEPTH`, 100) ranked items are out or their tokens are under `budget`.
+
+`p5-pages` (`PagesSystem`, §14.1, §16.2 L5) for one item, as `config["p2_caller"]`:
+`p4-unit-search`'s hits (`phase4.UnitSystem.search_hits`: unit id, score, pieces) plus the hits
+of a page index: a `units.index.UnitIndex`, lexical-only and built in memory, over the caller's
+pages (`GraphView.pages` of the view `p5-ppr` would use, `caller_view`: only visible claims;
+`graph.pages.page_docs`, type `concept` with the corpus's concept field weights of the unit
+tuning). The two pools are fused as the unit index fuses its lexical pool (`scaled`: each score
+over its pool's best, `units.index.fuse` at `w = 1`) and merged by score, then id. A unit keeps
+`p4-unit-search`'s pieces unchanged; a page's pieces are its visible claims' spans, the verbatim
+text, each trimmed to what no earlier piece gave (`uncovered`, as `p5-ppr` trims), so a page
+counts by the spans its claims quote and no character's tokens count twice (a page with nothing
+new gives no piece). The rendered framing (headings, sources) is not a piece.
+
+**L5's items** (P23, `select_l5_items`): the items whose question names a page-worthy concept
+(`graph.pages.page_worthy` of graph/HEAD) by the longest-match lexical scan of the question
+against the graph's lexicon (`tools_graph.lexicon_scan`, an n-gram matching only through a
+page-worthy concept), fixed by code before any result. `config["l5_items"]` true restricts a
+run to them (`l5_items`, recorded in the run config as `l5_items`), whatever the system.
 
 The parameters (`damping`, `w_lex`, `k_seed`, `structural`, and `w_dense`, fixed at 1.0) are the
 corpus's entry of `config/graph/tuning.json` (`load_tuning`; `DEFAULT_PARAMS` when it has none),
@@ -129,7 +147,7 @@ DEFAULT_PARAMS = {"w_lex": 1.0, "w_dense": 1.0, "k_seed": 10, "damping": 0.65,
 GROUPS = ("copy-groups", "per-span")   # gov v0.2 evidence groups for Recall@10 / nDCG@10
 OBJECTIVE = ("macro mean over the golden sets given of each set's mean headline metric on its "
              "dev items (each set weighs equally; items without a gold left out)")
-LATER = {"p5-pages": "pages", "p5-communities": "communities"}
+LATER = {"p5-communities": "communities"}
 GRAPH_DIRS = {"gov-graph": REPO_ROOT / "golden" / "gov-graph" / "v0.1",
               "research-graph": REPO_ROOT / "golden" / "research-graph" / "v0.1"}
 V02_PATH = REPO_ROOT / "golden" / "gov" / "v0.2" / "items.jsonl"
@@ -395,6 +413,37 @@ def uncovered(start: int, end: int, taken: list[tuple[int, int]]) -> list[tuple[
     return out
 
 
+def caller_view(store, graph, access: frozenset[str] | None, f, cache: dict):
+    """The caller's visible subgraph of `graph` under the filters `f`: the documents of the
+    caller's `access` (None: every document) that the applicability overlay admits under `f`
+    (`graph.view.visible`, as `Tools._graph_scope` makes it for a graph call), memoised in
+    `cache` by the filters."""
+    from adr_store.applicability import load_overlay
+    from adr_store.graph import view as graph_view
+
+    key = ("view", json.dumps(f.to_dict(), sort_keys=True, default=str))
+    if key in cache:
+        return cache[key]
+    everything = store.doc_ids()
+    docs = everything if access is None else [d for d in everything if d in access]
+    hidden = access is not None and len(docs) < len(everything)
+    if "overlay" not in cache:
+        cache["overlay"] = load_overlay(store.path, store.snapshot_id)
+    overlay = cache["overlay"]
+    if overlay is None:
+        if f.needs_overlay():
+            raise RunError(f"{store.path}: no applicability overlay for the filters "
+                           f"{f.to_dict()}")
+        allowed = frozenset(docs) if hidden else None
+    else:
+        admitted, excluded = overlay.allowed_docs(docs, f)
+        allowed = admitted if excluded or hidden else None
+    view = graph_view.visible(graph, allowed, as_of=f.as_of,
+                              include_superseded=f.include_superseded, known_at=None)
+    cache[key] = view
+    return view
+
+
 @dataclass
 class PprSystem:
     """`p5-ppr` (module docstring) over the p2 store of a corpus, seeded from `base`
@@ -433,34 +482,9 @@ class PprSystem:
 
     def view(self, item):
         """The caller's visible subgraph under `p2-default`'s filters for `item` (as
-        `Tools._graph_scope` makes it for a graph call)."""
-        from adr_store.applicability import load_overlay
-        from adr_store.graph import view as graph_view
-
-        f = self.base.base.filters_for(item.as_of)
-        key = ("view", json.dumps(f.to_dict(), sort_keys=True, default=str))
-        if key in self.cache:
-            return self.cache[key]
-        store = self.store
-        everything = store.doc_ids()
-        docs = everything if self.access is None else [d for d in everything
-                                                       if d in self.access]
-        hidden = self.access is not None and len(docs) < len(everything)
-        if "overlay" not in self.cache:
-            self.cache["overlay"] = load_overlay(store.path, store.snapshot_id)
-        overlay = self.cache["overlay"]
-        if overlay is None:
-            if f.needs_overlay():
-                raise RunError(f"{store.path}: no applicability overlay for the filters "
-                               f"{f.to_dict()}")
-            allowed = frozenset(docs) if hidden else None
-        else:
-            admitted, excluded = overlay.allowed_docs(docs, f)
-            allowed = admitted if excluded or hidden else None
-        view = graph_view.visible(self.graph, allowed, as_of=f.as_of,
-                                  include_superseded=f.include_superseded, known_at=None)
-        self.cache[key] = view
-        return view
+        `Tools._graph_scope` makes it for a graph call; `caller_view`)."""
+        return caller_view(self.store, self.graph, self.access,
+                           self.base.base.filters_for(item.as_of), self.cache)
 
     def seeds(self, item) -> dict[str, float]:
         """The seed weights for `item` (`tools_graph.text_seeds`, as `related(text=)`)."""
@@ -548,6 +572,160 @@ class PprSystem:
         return self.run_config()
 
 
+# -- the p5-pages system and L5's items ------------------------------------------------------------
+
+def scaled(hits: list[tuple[str, float]]) -> list[tuple[str, float]]:
+    """A pool of hits scaled as the unit index scales its lexical pool (`units.index.fuse` at
+    `w = 1`, no dense pool): each score over the pool's best, rounded to 6 decimals, by
+    (-score, id)."""
+    from adr_store.units.index import fuse
+
+    return fuse(hits, [], 1.0)
+
+
+@dataclass
+class PagesSystem:
+    """`p5-pages` (module docstring): `p4-unit-search` (`units`) with the caller's pages added
+    to the candidates through a page index."""
+
+    name: str
+    units: phase4.UnitSystem        # p4-unit-search
+    graph: object                   # adr_store.graph.overlay.Graph: graph/HEAD of the store
+    access: frozenset[str] | None   # the caller's documents (None: no ACL layer)
+    caller: str | None
+    weights: dict                   # the page index's field weights (the corpus's concept ones)
+    as_of_applied: bool = True
+    cache: dict = field(default_factory=dict)
+
+    @property
+    def store(self):
+        return self.units.store
+
+    def view(self, item):
+        """The caller's visible subgraph under `p2-default`'s filters for `item`
+        (`caller_view`): its pages are the caller's pages."""
+        from adr_store.applicability import Filters
+
+        f = Filters(as_of=item.as_of) if item.as_of is not None else Filters()
+        return caller_view(self.store, self.graph, self.access, f, self.cache)
+
+    def page_index(self, view):
+        """The lexical page index of the view's pages (`pages.page_docs`, a
+        `units.index.UnitIndex` built in memory, nothing written), None without pages."""
+        from adr_store.graph.pages import page_docs
+        from adr_store.units.index import UnitIndex
+
+        key = ("index", id(view))
+        hit = self.cache.get(key)
+        if hit is not None and hit[0] is view:
+            return hit[1]
+        index = None
+        if view.pages:
+            index = UnitIndex.build(self.store.path, f"pages-{self.graph.graph_id}",
+                                    page_docs(view.pages), None,
+                                    {"weights": {"concept": dict(self.weights)}, "w": 1.0},
+                                    install=False)
+        self.cache[key] = (view, index)
+        return index
+
+    def page_hits(self, item) -> list[tuple[str, float]]:
+        """The page index's hits for the question (page id, BM25 score), at most
+        `UNIT_DEPTH`."""
+        index = self.page_index(self.view(item))
+        if index is None:
+            return []
+        return index.search(item.question, types=None, view=None, k=UNIT_DEPTH)
+
+    def ranked_items(self, item) -> list[tuple[str, float, list[Piece]]]:
+        """(source, scaled score, pieces) in rank order (module docstring): a unit's pieces as
+        `p4-unit-search` gives them; a page's its visible claims' spans, each trimmed to what no
+        earlier piece gave (`uncovered`), possibly none."""
+        view = self.view(item)
+        hits = self.units.search_hits(item)
+        units = {u: pieces for u, _, pieces in hits}
+        pages = {p.page_id: p for p in view.pages}
+        merged = sorted([*scaled([(u, s) for u, s, _ in hits]),
+                         *scaled(self.page_hits(item))], key=lambda h: (-h[1], h[0]))
+        given: dict[str, list[tuple[int, int]]] = {}     # doc id -> spans given so far
+        out = []
+        for src, score in merged:
+            if src in units:                    # p4-unit-search's pieces, unchanged
+                pieces = units[src]
+                for p in pieces:
+                    given.setdefault(p.doc_id, []).append((p.char_start, p.char_end))
+            else:                               # a page: its claims' untaken parts
+                pieces = []
+                for c in pages[src].claims:
+                    r = c.evidence
+                    spans = given.setdefault(r.doc_id, [])
+                    for a, b in uncovered(r.start, r.end, spans):
+                        text = c.text[a - r.start:b - r.start]   # = the stored text at [a, b)
+                        if n_tokens(text):
+                            pieces.append(Piece(r.doc_id, a, b, text, src))
+                    spans.append((r.start, r.end))
+            out.append((src, score, pieces))
+        return out
+
+    def ranked(self, item) -> list[list[Piece]]:
+        return [pieces for _, _, pieces in self.ranked_items(item) if pieces]
+
+    def config(self) -> dict:
+        return {"graph": self.graph.graph_id, "graph_seq": self.graph.manifest.seq,
+                "caller": self.caller, "as_of_applied": True,
+                "unit_search": self.units.config(),
+                "page_index": {"lexical_only": True, "type": "concept",
+                               "weights": dict(self.weights), "depth": UNIT_DEPTH},
+                "fusion": "each pool over its best score, merged by score then id",
+                "pieces": "a page's visible claims' spans, trimmed to the uncovered parts"}
+
+
+def select_l5_items(items: list, lexicon: dict, page_worthy) -> list:
+    """L5's items (P23): those whose question names a page-worthy concept, by the longest-match
+    lexical scan (`tools_graph.lexicon_scan`) of the question against the graph's `lexicon`,
+    an n-gram matching only through a page-worthy concept; in the order given. Code only,
+    fixed before any result."""
+    from adr_store.tools_graph import lexicon_scan
+
+    worthy = frozenset(page_worthy)
+    keys = {k: ids for k, ids in lexicon.items() if any(i in worthy for i in ids)}
+    if not keys:
+        return []
+    most = max(len(k.split()) for k in keys)
+    return [it for it in items if lexicon_scan(keys, it.question, max_words=most,
+                                               accept=lambda i, _k: i in worthy)[0]]
+
+
+def _head_graph(store):
+    from adr_store import handles
+    from adr_store.graph import view as graph_view
+    from adr_store.graph.model import GraphError
+
+    graph_id = handles.graph_head(store.path, store.snapshot_id)
+    if graph_id is None:
+        raise RunError(f"{store.path}: no promoted graph for content snapshot "
+                       f"{store.snapshot_id[:12]}\nfix: `adr graph build` the store and "
+                       f"promote it")
+    try:
+        return graph_view.load(store.path, graph_id)
+    except GraphError as e:
+        raise RunError(str(e)) from e
+
+
+def l5_items(items: list, corpus: str, config: dict) -> tuple[list, dict]:
+    """`select_l5_items` of `items` against graph/HEAD of the corpus's p2 store (its lexicon
+    and `pages.page_worthy`); (the items, a record of the selection for the run config)."""
+    from adr_eval import systems
+    from adr_store.graph.pages import page_worthy
+    from adr_store.store import Store
+
+    g = _head_graph(Store.open(systems.p2_store_dir(config, corpus)))
+    worthy = page_worthy(g, corpus)
+    chosen = select_l5_items(items, g.lexicon, worthy)
+    return chosen, {"graph": g.graph_id, "page_worthy": len(worthy), "of": len(items),
+                    "selected": len(chosen), "rule": "P23: the question names a page-worthy "
+                                                     "concept (lexicon match)"}
+
+
 def build_system5(name: str, corpus: str, config: dict):
     """The system `name` of `SYSTEMS` for `corpus` (module docstring)."""
     if name not in SYSTEMS:
@@ -555,23 +733,20 @@ def build_system5(name: str, corpus: str, config: dict):
     if name in LATER:
         raise RunError(f"{name} is not built yet: it needs the {LATER[name]} layer, which a "
                        f"later Phase 5 task builds")
+    if name == "p5-pages":
+        from adr_store.units import index as units_index
+
+        units = phase4.build_system("p4-unit-search", corpus, config, "rule")
+        g = _head_graph(units.store)
+        t = units.tools
+        access = t._access() if getattr(t, "acl", False) else None
+        weights = units_index.load_tuning(corpus)["weights"]["concept"]
+        return PagesSystem(name, units, g, None if access is None else frozenset(access.docs),
+                           t.caller if access is not None else None, weights)
     if name != "p5-ppr":
         return phase4.build_system(name, corpus, config, "rule")   # kind: the scoped one only
-    from adr_store import handles
-    from adr_store.graph import view as graph_view
-    from adr_store.graph.model import GraphError
-
     base = phase4.build_system("p2-default", corpus, config, "rule")
-    store = base.store
-    graph_id = handles.graph_head(store.path, store.snapshot_id)
-    if graph_id is None:
-        raise RunError(f"{store.path}: no promoted graph for content snapshot "
-                       f"{store.snapshot_id[:12]}\nfix: `adr graph build` the store and "
-                       f"promote it")
-    try:
-        g = graph_view.load(store.path, graph_id)
-    except GraphError as e:
-        raise RunError(str(e)) from e
+    g = _head_graph(base.store)
     params = check_params(config["ppr_params"]) if config.get("ppr_params") else \
         load_tuning(corpus)
     searcher = base.base.searcher
@@ -621,8 +796,12 @@ def run_p5(golden: str, system: str, split: Literal["dev", "test"], config: dict
     if groups is not None and groups not in GROUPS:
         raise RunError(f"v02_groups must be one of {', '.join(GROUPS)}, got {groups!r}")
     items = [i for i in _items_for(golden, groups) if i.split == split]
+    l5 = None
+    if config.get("l5_items"):
+        items, l5 = l5_items(items, corpus, config)
     if not items:
-        raise RunError(f"{golden}: no items in split {split!r}")
+        raise RunError(f"{golden}: no items in split {split!r}"
+                       + (" naming a page-worthy concept (l5_items)" if l5 else ""))
     built = build_system5(system, corpus, config)
     sections = phase4.irm_section_map(built.store) if kind == "procedure" else {}
     rows = [_row(golden, item, built.ranked(item), built, sections) for item in items]
@@ -636,6 +815,7 @@ def run_p5(golden: str, system: str, split: Literal["dev", "test"], config: dict
            "store": runner._display_path(store_path), "store_snapshot": built.store.snapshot_id,
            "caller": config.get("p2_caller"), "system_config": built.config(),
            **({"groups": groups} if groups is not None else {}),
+           **({"l5_items": l5} if l5 is not None else {}),
            "golden_file": runner._display_path(gfile),
            "golden_sha256": hashlib.sha256(gfile.read_bytes()).hexdigest(),
            "started": started.isoformat(), "finished": datetime.now(UTC).isoformat(),

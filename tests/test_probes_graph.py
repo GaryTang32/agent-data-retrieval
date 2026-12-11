@@ -100,6 +100,10 @@ def test_no_leak_on_fixture(store, views_root):
     assert any(c["tool"] == "browse" and c["args"]["path"].startswith("document:")
                for c in calls)
     assert any(c["tool"] == "browse" and c["args"]["path"].count("/") > 2 for c in calls)
+    # the pages (Task 8): /concepts/ and pages of concepts a hidden document holds or is quoted in
+    pages = [c["args"]["path"] for c in calls if c["tool"] == "browse"
+             and c["args"]["path"].startswith(pg.CONCEPTS_DIR)]
+    assert pg.CONCEPTS_DIR in pages and any(x.endswith(".md") for x in pages)
     s = res["summary"]["total"]
     assert (s["n"], s["leaks"], s["invalid"], s["unlogged"]) == (N_LEAK, 0, 0, 0)
     assert s["compared"] == N_LEAK and s["not_visible_expected"] > 0
@@ -251,8 +255,35 @@ def test_equivalence_on_fixture(store, views_root):
     assert any(c["args"].get("include_superseded") for c in calls)
     assert any(c["args"].get("known_at") for c in calls)
     assert not any(c["tool"] == "browse" and "known_at" in c["args"] for c in calls)
+    assert any(c["tool"] == "browse" and c["args"]["path"].startswith(pg.CONCEPTS_DIR)
+               for c in calls)                                   # the pages (Task 8)
     ex = s["exported_tree"]
     assert ex["views"] == ex["identical"] == 7 and ex["leaks"] == 0
+
+
+def test_a_page_showing_hidden_claims_is_caught(store, views_root, monkeypatch):
+    """Pages that keep the claims of hidden documents (and the pages of concepts the caller
+    cannot see) differ from the reference's pages: leaks in browse and in the exported trees."""
+    from adr_store.graph import pages as pages_mod
+    from adr_store.graph import tree as tree_mod
+
+    def leaky(page, view):
+        return page
+
+    ctx = pg.graph_context(store.path)
+    refs = pg.GraphReferences(ctx, views_root, **kw(store))
+    for v in ctx.views:     # the references are built before the pages break
+        refs.path_of(v)
+    monkeypatch.setattr(pages_mod, "page_for_view", leaky)
+    graph_view._VIEWS.clear()
+    tree_mod._TREES.clear()
+    res = pg.run_graph_leaks(store.path, n=N_LEAK, views_root=views_root, refs=refs,
+                             tools=("browse",), **kw(store))
+    graph_view._VIEWS.clear()
+    tree_mod._TREES.clear()
+    assert not res["pass"] and res["summary"]["families"]["browse"]["leaks"] > 0
+    ex = res["summary"]["exported_tree"]
+    assert ex["leaks"] > 0 and ex["leak_kinds"]["id_outside_view"] > 0
 
 
 def test_equivalence_detects_hidden_nodes(store, views_root, monkeypatch):

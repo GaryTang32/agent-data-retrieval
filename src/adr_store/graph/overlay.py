@@ -6,6 +6,7 @@
     <store>/graph/builds/<graph_id>/cross/<key>.jsonl    edges whose evidence spans documents
     <store>/graph/builds/<graph_id>/history.jsonl        edges invalidated by this or earlier builds
     <store>/graph/builds/<graph_id>/lexicon.json         label key -> sorted node ids
+    <store>/graph/builds/<graph_id>/pages.jsonl          the evidence-first pages (`pages.py`)
     <store>/graph/HEAD                                   the current graph id
 
 Every file is canonical JSON (one object per line, sorted by id); the manifest lists each file's
@@ -18,6 +19,11 @@ build keeps `recorded_from` of unchanged edges (by edge id), stamps new ones wit
 moves edges missing from it to `history.jsonl` with `recorded_to = seq`; nothing is deleted. An
 existing file with other bytes is refused. `HEAD` moves only through the graph merge gate (`gate.py`
 calls `_set_graph_head`).
+
+`pages.jsonl` holds the build's pages (`pages.page_row`, one per line, sorted by page id), each
+of a concept node of the build. A build made without pages (`BuiltGraph.pages` None, as before
+the pages layer) has no such file and no `pages` key in its manifest, so a manifest written
+before pages existed still loads, with no pages.
 """
 
 from __future__ import annotations
@@ -32,13 +38,14 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from adr_store.graph.model import Edge, GraphError, Node, merge_contributions
+from adr_store.graph.pages import Page, page_from_row, page_row
 from adr_store.records import _HEX64
 from adr_store.store import write_atomic
 from adr_store.tables.overlay import TablesError, _write_once
 from adr_store.tables.parse import base_key
 
 GRAPH_DIR = "graph"
-CODE_VERSION = "graph-0.1"
+CODE_VERSION = "graph-0.2"   # 0.2: the build holds its pages
 
 
 class ShardFile(BaseModel):
@@ -68,6 +75,7 @@ class GraphManifest(BaseModel):
     history: ShardFile | None
     lexicon: ShardFile
     counts: dict[str, int]
+    pages: ShardFile | None = None   # pages.jsonl (None: a build without pages)
 
 
 @dataclass(frozen=True)
@@ -83,6 +91,7 @@ class BuiltGraph:
     index_fingerprint: str | None = None
     dedup_id: str | None = None
     code_version: str = CODE_VERSION
+    pages: list[Page] | None = None     # the build's pages (`pages.py`); None: none written
 
 
 @dataclass(frozen=True)
@@ -95,6 +104,7 @@ class Graph:
     # node id -> its per-document contributions (doc_id, node), in doc id order: what each
     # document states of the node, so a view can merge only the visible ones (P8)
     contributions: dict[str, tuple[tuple[str, Node], ...]] = field(default_factory=dict)
+    pages: tuple[Page, ...] = ()        # the build's pages, sorted by page id
 
 
 def lexicon_key(label: str) -> str:
@@ -109,6 +119,15 @@ def _sha256(data: bytes) -> str:
 def _json(obj: Any) -> bytes:
     return (json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             + "\n").encode("utf-8")
+
+
+def _manifest_bytes(m: GraphManifest) -> bytes:
+    """The canonical bytes of a manifest; `pages` left out when there is none (module
+    docstring)."""
+    data = m.model_dump(mode="json")
+    if data.get("pages") is None:
+        data.pop("pages", None)
+    return _json(data)
 
 
 def _put(path: Path, data: bytes) -> None:
@@ -192,16 +211,27 @@ def write_graph(store_path: Path, built: BuiltGraph,
                 lex.setdefault(k, set()).add(n.node_id)
     lexicon, data = _file("lexicon.json", [_json({k: sorted(v) for k, v in sorted(lex.items())})])
     files[lexicon.path] = data
+    pages = None
+    if built.pages is not None:
+        rows = sorted(built.pages, key=lambda p: p.page_id)
+        if len({p.page_id for p in rows}) != len(rows):
+            raise GraphError("the build holds a page twice")
+        if bad := [p.page_id for p in rows if getattr(nodes.get(p.concept_id), "kind", None)
+                   != "concept"]:
+            raise GraphError(f"pages of no concept node of the build: {bad[:3]}")
+        pages, data = _file("pages.jsonl", [_json(page_row(p)) for p in rows])
+        files[pages.path] = data
     manifest = GraphManifest(
         corpus=built.corpus, snapshot=built.snapshot, tables_id=built.tables_id,
         units_id=built.units_id, index_fingerprint=built.index_fingerprint,
         dedup_id=built.dedup_id, predicates_sha256=built.predicates_sha256,
         patterns_sha256=built.patterns_sha256,
         code_version=built.code_version, seq=seq, parent=parent, shards=shards, cross=cross,
-        history=history, lexicon=lexicon,
+        history=history, lexicon=lexicon, pages=pages,
         counts={"nodes": len(nodes), "edges": len(seen), "history": len(kept),
-                "shards": len(shards), "cross": len(cross), "labels": len(lex)})
-    mdata = _json(manifest.model_dump(mode="json"))
+                "shards": len(shards), "cross": len(cross), "labels": len(lex),
+                **({"pages": pages.rows} if pages is not None else {})})
+    mdata = _manifest_bytes(manifest)
     graph_id = _sha256(mdata)
     directory = _build_dir(store_path, graph_id)
     for rel, data in sorted(files.items()):
@@ -239,12 +269,33 @@ def load_graph_manifest(store_path: Path, graph_id: str) -> GraphManifest:
         m = GraphManifest.model_validate_json(data)
     except ValidationError as e:
         raise GraphError(f"{path}: not a valid graph manifest: {e.errors()[0]['msg']}") from e
-    if _json(m.model_dump(mode="json")) != data:
+    if _manifest_bytes(m) != data:
         raise GraphError(f"{path}: not canonical JSON")
-    for f in (*m.shards.values(), *m.cross.values(), m.lexicon,
-              *([m.history] if m.history else [])):
+    for f in files_of(m):
         _read_file(directory, f)
     return m
+
+
+def files_of(m: GraphManifest) -> list[ShardFile]:
+    """Every file a manifest lists (its shards, cross shards, lexicon, history, pages)."""
+    return [*m.shards.values(), *m.cross.values(), m.lexicon,
+            *([m.history] if m.history else []), *([m.pages] if m.pages else [])]
+
+
+def _pages(directory: Path, m: GraphManifest) -> tuple[Page, ...]:
+    if m.pages is None:
+        return ()
+    try:
+        return tuple(page_from_row(json.loads(line))
+                     for line in _read_file(directory, m.pages).splitlines())
+    except (ValueError, KeyError, TypeError, ValidationError) as e:
+        raise GraphError(f"{directory / m.pages.path}: not a pages file: {e}") from e
+
+
+def load_graph_pages(store_path: Path, graph_id: str) -> tuple[Page, ...]:
+    """The pages of build `graph_id` as stored (none for a build without pages)."""
+    m = load_graph_manifest(store_path, graph_id)
+    return _pages(_build_dir(store_path, graph_id), m)
 
 
 def _rows(data: bytes, nodes: list[Node], edges: list[Edge]) -> None:
@@ -278,7 +329,8 @@ def load_graph(store_path: Path, graph_id: str, *, history: bool = False) -> Gra
         by_node.setdefault(n.node_id, []).append((d, n))
     return Graph(graph_id=graph_id, manifest=m, nodes=merge_contributions(contribs),
                  edges=tuple(edges), lexicon=lex,
-                 contributions={k: tuple(v) for k, v in by_node.items()})
+                 contributions={k: tuple(v) for k, v in by_node.items()},
+                 pages=_pages(directory, m))
 
 
 def load_graph_shards(store_path: Path, graph_id: str

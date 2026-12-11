@@ -10,7 +10,13 @@ here, and every probe set, summary and log scan covers the tools registered that
 every document (`tree_places`, the operator's view) and the group listing it there (a second
 page too), a section node; it takes no `known_at` (`GraphTool.known_at`), so its equivalence
 calls drop it. Its fail-closed call browses the target's first document by node id, its control
-an absent document node.
+an absent document node. The concept pages (Task 8) are probed through `browse` too: its leak
+calls name `/concepts/`, the page (in the operator's tree, `page_places`) of a concept the hidden
+document contributes to (a concept visible only through it must have no page) and of a page
+quoting it (its claims must never appear); an equivalence call on a concept node names
+`/concepts/` or its page. A reference store's pages are the store's build's, cut to the view's
+documents (`restrict`), and the exported trees hold every page, so S1 compares the caller's
+pages byte for byte with the reference's.
 
 **Exported trees** (`export_cases`, S1, run by the leak and equivalence runners when `browse` is
 probed). Each view's tree is exported (`Tools.tree_view`, `tree.export_tree`) on the store and on
@@ -187,10 +193,12 @@ from adr_store.graph.overlay import (
     lexicon_key,
     load_graph,
     load_graph_manifest,
+    load_graph_pages,
     load_graph_shards,
     read_graph_head,
     write_graph,
 )
+from adr_store.graph.pages import cut_pages
 from adr_store.store import Store
 from adr_store.tools import AccessDenied, ToolError, Tools
 
@@ -565,6 +573,14 @@ register(GraphTool("related", _leak_related, _eq_related, _fc_related, "nodes"))
 # -- browse (Task 7) ----------------------------------------------------------------------------
 
 _PLACES: dict[tuple[str, str], dict[str, str]] = {}
+_PAGE_PLACES: dict[tuple[str, str], dict[str, str]] = {}
+CONCEPTS_DIR = f"/{tree_mod.CONCEPTS}/"
+
+
+def _full_tree(ctx: GraphContext) -> tree_mod.Tree:
+    view = graph_view.visible(ctx.graph, None, as_of=None, include_superseded=True,
+                              known_at=None)
+    return tree_mod.tree_of(view, facets_mod.view_facets(ctx.store_path, ctx.graph, view))
 
 
 def tree_places(ctx: GraphContext) -> dict[str, str]:
@@ -573,12 +589,33 @@ def tree_places(ctx: GraphContext) -> dict[str, str]:
     otherwise, and then the path is not in it). The operator's view, for drawing paths."""
     key = (str(ctx.store_path), ctx.graph_id)
     if key not in _PLACES:
-        view = graph_view.visible(ctx.graph, None, as_of=None, include_superseded=True,
-                                  known_at=None)
-        t = tree_mod.tree_of(view, facets_mod.view_facets(ctx.store_path, ctx.graph, view))
-        _PLACES[key] = {nid.split(":", 1)[1]: path for nid, path in t.places.items()
+        _PLACES[key] = {nid.split(":", 1)[1]: path for nid, path in _full_tree(ctx).places.items()
                         if nid.startswith("document:")}
     return _PLACES[key]
+
+
+def page_places(ctx: GraphContext) -> dict[str, str]:
+    """concept id -> the path of its page in the operator's tree (`/concepts/<slug>.md`; a
+    caller's tree may name another page so, or none). Empty while the pages layer is off."""
+    key = (str(ctx.store_path), ctx.graph_id)
+    if key not in _PAGE_PLACES:
+        _PAGE_PLACES[key] = {leaf.node_id: path for path, leaf in _full_tree(ctx).leaves.items()
+                             if path.startswith(CONCEPTS_DIR)}
+    return _PAGE_PLACES[key]
+
+
+def _page_of(ctx: GraphContext, doc: str, pick: _Pick, quoted: bool) -> str:
+    """The operator's path of a page that quotes `doc` (`quoted`) or of a concept `doc`
+    contributes to (else), by seeded choice; the `/concepts/` directory when there is none."""
+    places = page_places(ctx)
+    if quoted:
+        ids = sorted(p.concept_id for p in ctx.graph.pages
+                     if any(c.evidence.doc_id == doc for c in p.claims))
+    else:
+        ids = sorted(c for c, rows in ctx.graph.contributions.items()
+                     if c.startswith("concept:") and any(d == doc for d, _ in rows))
+    ids = [i for i in ids if i in places]
+    return places[pick.of(ids, "page")] if ids else CONCEPTS_DIR
 
 
 def _group_of(path: str | None) -> str:
@@ -588,25 +625,34 @@ def _group_of(path: str | None) -> str:
 
 def _leak_browse(d: Draw) -> list[dict]:
     """The root, the hidden document by node id and by the path it has in the full tree, the
-    group that would list it, and the node drawn when it is a section."""
+    group that would list it, and the node drawn when it is a section; and the pages (Task 8):
+    `/concepts/`, the page of a concept the hidden document contributes to (a concept visible
+    only through it has none) and a page quoting it (its claims never appear)."""
     v = d.variant % 3
     path = tree_places(d.ctx).get(d.doc)
     doc = node_id("document", d.doc)
     if v == 0:
-        return [{"path": "/"}, {"path": doc, **WIDE}]
+        return [{"path": "/"}, {"path": doc, **WIDE}, {"path": CONCEPTS_DIR, **WIDE}]
     if v == 1:
         node = d.node.node_id if d.node.kind in ("document", "section") else doc
-        return [{"path": _group_of(path), **WIDE}, {"path": node}]
-    return [{"path": path or "/", **WIDE}, {"path": _group_of(path), "page": 2}]
+        return [{"path": _group_of(path), **WIDE}, {"path": node},
+                {"path": _page_of(d.ctx, d.doc, d.pick, quoted=False), **WIDE}]
+    return [{"path": path or "/", **WIDE}, {"path": _group_of(path), "page": 2},
+            {"path": _page_of(d.ctx, d.doc, d.pick, quoted=True)}]
 
 
 def _eq_browse(ctx: GraphContext, n: Node, pick: _Pick) -> dict:
     docs = sorted({d for d, _ in ctx.graph.contributions.get(n.node_id, ())})
     shape = pick.n("shape") % 4
-    if shape == 0 or not docs:
-        return {"path": "/"}
+    if shape == 0 or not docs:          # the root, or the pages' listing (Task 8)
+        return {"path": CONCEPTS_DIR if pick.n("concepts") % 2 else "/"}
     doc = pick.of(docs, "doc")
     path = tree_places(ctx).get(doc)
+    if n.kind == "concept" and shape in (2, 3):     # the pages (Task 8): the listing, a page
+        return {"path": CONCEPTS_DIR} if shape == 2 else {
+            "path": page_places(ctx).get(n.node_id, CONCEPTS_DIR)}
+    if shape == 3 and pick.n("quoted") % 2:         # a page quoting the node's document
+        return {"path": _page_of(ctx, doc, pick, quoted=True)}
     if shape == 1:
         return {"path": n.node_id if n.kind in ("document", "section")
                 else node_id("document", doc)}
@@ -761,20 +807,25 @@ def _line_after(log: Path, offset: int) -> dict | None:
 def stored_built(store_path: Path, graph_id: str) -> BuiltGraph:
     """The build `graph_id` as stored, as a `BuiltGraph` (to restrict or write again)."""
     m, shards, cross = load_graph_shards(store_path, graph_id)
+    pages = None if m.pages is None else list(load_graph_pages(store_path, graph_id))
     return BuiltGraph(corpus=m.corpus, snapshot=m.snapshot, tables_id=m.tables_id,
                       units_id=m.units_id, shards=shards, cross=cross,
                       predicates_sha256=m.predicates_sha256, patterns_sha256=m.patterns_sha256,
                       index_fingerprint=m.index_fingerprint, dedup_id=m.dedup_id,
-                      code_version=m.code_version)
+                      code_version=m.code_version, pages=pages)
 
 
 def restrict(built: BuiltGraph, docs: frozenset[str]) -> BuiltGraph:
-    """`built` with the shards of `docs` and the cross shards whose every evidence document is
-    one of `docs` (`build_graph(docs=...)` keeps those touching `docs`)."""
+    """`built` with the shards of `docs`, the cross shards whose every evidence document is
+    one of `docs` (`build_graph(docs=...)` keeps those touching `docs`) and its pages cut to
+    `docs` (`pages.cut_pages`: the claims in `docs`, the pages of the concepts those shards
+    hold). The pages are the full build's (P12: page-worthiness is the whole graph's), cut."""
     cross = {k: es for k, es in built.cross.items()
              if all(r.doc_id in docs for e in es for r in e.evidence)}
-    return dataclasses.replace(built, shards={d: v for d, v in built.shards.items() if d in docs},
-                               cross=cross)
+    shards = {d: v for d, v in built.shards.items() if d in docs}
+    held = {n.node_id for ns, _ in shards.values() for n in ns if n.kind == "concept"}
+    return dataclasses.replace(built, shards=shards, cross=cross,
+                               pages=cut_pages(built.pages, docs, held))
 
 
 WRITTEN = ("acl",)          # the store's directories a reference writes (`keep_fresh`): copied

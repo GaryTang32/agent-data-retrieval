@@ -19,7 +19,10 @@ themselves honour `SourceCtx.docs` (incremental builds, `incremental.py`): with 
 they process only the records, units, table rows and chunks needed to emit every node and edge whose
 evidence (for a document or section node, its own document) touches one of them, and may emit more;
 `run_sources` runs them unchecked. No
-model is called and nothing depends on the clock or on hash order.
+model is called and nothing depends on the clock or on hash order. The build's pages
+(`pages.py`) are computed from the merged, checked graph (`graph_pages`), whatever `docs` is;
+with `docs` they are cut to it (`pages.cut_pages`: the claims in `docs`, the pages of the concepts
+the returned shards hold).
 Every mutable input is recorded in `Inputs` and the manifest: the units and tables ids, the
 active index and dedup overlay whose chunks the near-duplicates lift (None only when absent;
 a damaged or mismatched one fails the build) and the hash of the pattern file.
@@ -48,6 +51,7 @@ from adr_store.graph.model import (
     merge_nodes,
 )
 from adr_store.graph.overlay import BuiltGraph
+from adr_store.graph.pages import Page, cut_pages, pages_of
 from adr_store.graph.sources.common import PATTERNS_PATH
 from adr_store.store import Store, StoreError
 from adr_store.tables import overlay as tables_overlay
@@ -255,9 +259,11 @@ def run_sources(ctx: SourceCtx) -> tuple[dict[str, dict[str, Node]], dict[str, E
 
 
 def built_graph(inputs: Inputs, shards: Mapping[str, tuple[list[Node], list[Edge]]],
-                cross: Mapping[str, list[Edge]]) -> BuiltGraph:
-    """A `BuiltGraph` of `inputs` holding these shards and cross shards, in canonical order
-    (keys sorted; nodes by node id, edges by edge id, as `write_graph` writes them)."""
+                cross: Mapping[str, list[Edge]], pages: list[Page] | None = None
+                ) -> BuiltGraph:
+    """A `BuiltGraph` of `inputs` holding these shards, cross shards and pages, in canonical
+    order (keys sorted; nodes by node id, edges by edge id, pages by page id, as `write_graph`
+    writes them)."""
     def by_id(es: list[Edge]) -> list[Edge]:
         return sorted(es, key=lambda e: e.edge_id)
 
@@ -268,7 +274,14 @@ def built_graph(inputs: Inputs, shards: Mapping[str, tuple[list[Node], list[Edge
                       cross={k: by_id(cross[k]) for k in sorted(cross)},
                       predicates_sha256=predicates_sha256(),
                       patterns_sha256=inputs.patterns_sha256,
-                      index_fingerprint=inputs.index_fingerprint, dedup_id=inputs.dedup_id)
+                      index_fingerprint=inputs.index_fingerprint, dedup_id=inputs.dedup_id,
+                      pages=None if pages is None else sorted(pages, key=lambda p: p.page_id))
+
+
+def graph_pages(ctx: SourceCtx, nodes: Mapping[str, Node], edges: Iterable[Edge]) -> list[Page]:
+    """The pages of the merged graph (`pages.pages_of`): a global artifact, computed from the
+    whole graph's nodes and edges by every build, full or incremental."""
+    return pages_of(nodes, edges, ctx.inputs.corpus, ctx.text)
 
 
 def build_graph(inputs: Inputs, *, docs: frozenset[str] | None = None) -> BuiltGraph:
@@ -276,8 +289,11 @@ def build_graph(inputs: Inputs, *, docs: frozenset[str] | None = None) -> BuiltG
     if inputs.corpus not in SOURCES:
         raise GraphError(f"no graph sources for corpus {inputs.corpus!r}")
     preds = load_predicates()
-    contribs, edges = run_sources(load_ctx(inputs))
-    check_graph(merged(contribs), edges.values(), preds)
+    ctx = load_ctx(inputs)
+    contribs, edges = run_sources(ctx)
+    nodes = merged(contribs)
+    check_graph(nodes, edges.values(), preds)
+    pages = graph_pages(ctx, nodes, edges.values())
     shards: dict[str, tuple[list[Node], list[Edge]]] = {}
     cross: dict[str, list[Edge]] = {}
     for d, cs in contribs.items():
@@ -290,4 +306,7 @@ def build_graph(inputs: Inputs, *, docs: frozenset[str] | None = None) -> BuiltG
                 shards.setdefault(d, ([], []))[1].append(e)
         elif docs is None or any(x.doc_id in docs for x in e.evidence):
             cross.setdefault(cross_key(e), []).append(e)
-    return built_graph(inputs, shards, cross)
+    if docs is not None:
+        held = {n.node_id for ns, _ in shards.values() for n in ns if n.kind == "concept"}
+        pages = cut_pages(pages, frozenset(docs), held)
+    return built_graph(inputs, shards, cross, pages)

@@ -771,6 +771,8 @@ def _p5_retrieval(a: argparse.Namespace) -> int:
     config = runner.load_config()
     if a.v02_groups is not None:
         config = {**config, "v02_groups": a.v02_groups}
+    if a.l5_items:
+        config = {**config, "l5_items": True}
     try:
         run_dir = phase5.run_p5(a.golden, a.system, a.split, config, out)
     except phase5.GoldenMissing as e:
@@ -2572,8 +2574,8 @@ def _parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=_p4_tune)
 
     p = sub.add_parser("p5-retrieval",
-                       help="Phase 5 retrieval run (no model calls): p5-ppr or a reference "
-                            "system over one golden set (graph evidence recall at 2,000 "
+                       help="Phase 5 retrieval run (no model calls): p5-ppr, p5-pages or a "
+                            "reference system over one golden set (graph evidence recall at 2,000 "
                             "tokens, rule-ID recall, Hit@5, gov v0.2 evidence recall)")
     p.add_argument("--golden", required=True, choices=phase5.GOLDENS)
     p.add_argument("--system", required=True, choices=phase5.SYSTEMS)
@@ -2582,6 +2584,9 @@ def _parser() -> argparse.ArgumentParser:
                    help="gov-v0.2: the evidence groups of Recall@10 and nDCG@10, the span with "
                         "its copies in the gov corpus (copy-groups, the default; needs the "
                         "corpus) or each span alone (per-span); recorded in the run")
+    p.add_argument("--l5-items", action="store_true",
+                   help="only the items whose question names a page-worthy concept (L5, "
+                        "P23: a lexicon match against graph/HEAD); the selection is recorded")
     p.add_argument("--out", type=Path, default=None, help="run output root (default runs)")
     p.set_defaults(fn=_p5_retrieval)
 

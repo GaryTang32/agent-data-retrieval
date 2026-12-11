@@ -410,13 +410,18 @@ class UnitSystem:
                                      if u.type == "procedure"}
         return self._spans[units_id]
 
+    def search_hits(self, item: P4Item) -> list[tuple[str, float, list[Piece]]]:
+        """`p4-unit-search`'s hits for `item`: (unit id, score, its pieces), in rank order."""
+        res = self.tools.unit_search(item.question, as_of=item.as_of, limit=UNIT_DEPTH)
+        self._note(res)
+        return [(h["unit_id"], h["score"],
+                 [Piece(h["doc_id"], h["start"], h["end"],
+                        self.text(h["doc_id"], h["start"], h["end"]), h["unit_id"])])
+                for h in res.hits]
+
     def ranked(self, item: P4Item) -> list[list[Piece]]:
         if self.name == "p4-unit-search":
-            res = self.tools.unit_search(item.question, as_of=item.as_of, limit=UNIT_DEPTH)
-            self._note(res)
-            return [[Piece(h["doc_id"], h["start"], h["end"],
-                           self.text(h["doc_id"], h["start"], h["end"]), h["unit_id"])]
-                    for h in res.hits]
+            return [pieces for _, _, pieces in self.search_hits(item)]
         if item.kind == "rule":
             res = self.tools.rule_lookup(item.question, as_of=item.as_of, closure=True,
                                          limit=UNIT_DEPTH)

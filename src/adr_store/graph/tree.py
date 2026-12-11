@@ -32,6 +32,13 @@ order. Each page is at most `INDEX_LIMIT` bytes. Titles are cut to `TITLE_MAX` c
 `SUBTREES`: each named builder adds its directories under `/<name>/` and returns its root line,
 or None to add nothing (its layer off).
 
+**Concept pages** (`concepts_subtree`, while the `pages` layer of `config/graph/layers.json` is
+on): `/concepts/index.md` lists the view's pages (`GraphView.pages`, each already cut to the
+view by `pages.page_for_view`), by title then page id, one line per page with its claim count;
+each page is the leaf `/concepts/<slug>.md` (the title's slug, `-2`, `-3`, … when titles
+repeat), its text `pages.render_page` of the caller's page, its node the concept. A view with no
+visible page has no `/concepts/`. The index continues on `index-2.md`, … like any other.
+
 A tree is built once per (view, facet checks) and kept in an LRU of `TREE_CACHE`.
 """
 
@@ -61,7 +68,8 @@ UNKNOWN_PATH = "no such path in the tree"
 NOT_IN_TREE = ("only document and section nodes have a place in the tree; give a tree path "
                "('/' is the root) or a document or section node id")
 NOUNS = {"root": "documents", "group": "documents", "document": "sections",
-         "section": "sections"}
+         "section": "sections", "concepts": "pages"}
+CONCEPTS = "concepts"
 _LINK = re.compile(r"(?<!\\)\]\(([^()\s]+)\)")
 _PAGE = re.compile(r"^index(?:-(\d+))?\.md$")
 _NAV = "\nprev: [index-999999.md](index-999999.md) · next: [index-999999.md](index-999999.md)\n"
@@ -92,7 +100,7 @@ class Leaf:
     path: str
     title: str
     node_id: str
-    read: tuple[str, int | None, int | None]
+    read: tuple[str, int | None, int | None] | None    # None: a concept page
     level: int
     text: str
 
@@ -202,19 +210,29 @@ def _leaf_text(path: str, title: str, read: tuple) -> str:
 
 # -- building ----------------------------------------------------------------------------------
 
-def _slugs(values: Iterable[str]) -> dict[str, str]:
-    """A path segment per value (lower-case letters, digits and '-'), unique among them."""
-    out: dict[str, str] = {}
+def _slug_list(values: Iterable[str], *, page_name: bool = False) -> list[str]:
+    """A path segment per value in order (lower-case letters, digits and '-'), unique among
+    them (`-2`, `-3`, … for a repeat). With `page_name` (a leaf `<seg>.md` beside an index), a
+    segment that would name an index page (`index`, `index-N`) gets `-term` added."""
+    out: list[str] = []
     taken: set[str] = set()
     for v in values:
         base = re.sub(r"[^a-z0-9]+", "-", v.lower()).strip("-") or "_"
+        if page_name and _PAGE.match(base + ".md"):
+            base += "-term"
         seg, k = base, 1
         while seg in taken:
             k += 1
             seg = f"{base}-{k}"
         taken.add(seg)
-        out[v] = seg
+        out.append(seg)
     return out
+
+
+def _slugs(values: Iterable[str]) -> dict[str, str]:
+    """A path segment per (distinct) value, unique among them (`_slug_list`)."""
+    values = list(values)
+    return dict(zip(values, _slug_list(values), strict=True))
 
 
 def _short(ids: list[str], n: int) -> dict[str, str]:
@@ -457,6 +475,33 @@ class Tree:
         return Page(p, listing.kind, listing.title, page, len(pages), text, children,
                     listing.node_id, read_dict(listing.read))
 
+
+def concepts_subtree(view: GraphView, t: Tree) -> tuple[str, str, int] | None:
+    """`/concepts/` (module docstring): its index and one leaf per page of the view; the root's
+    line (title, kind, count), or None when the `pages` layer is off or the view has no page."""
+    from adr_store import tools_graph as tg
+    from adr_store.graph.pages import render_page
+
+    try:
+        if tg.load_layers(tg.LAYERS_PATH)["pages"] != "on":
+            return None
+    except ValueError:
+        return None
+    pages = sorted(view.pages, key=lambda p: (p.title, p.page_id))
+    if not pages:
+        return None
+    base = f"/{CONCEPTS}/"
+    lines: list[tuple[str, str, str, int, str | None]] = []
+    titles = [p.title for p in pages]
+    for p, seg in zip(pages, _slug_list(titles, page_name=True), strict=True):
+        path = base + seg + ".md"
+        t.leaves[path] = Leaf(path, p.title, p.concept_id, None, 2, render_page(p))
+        lines.append((seg + ".md", p.title, "page", len(p.claims), p.concept_id))
+    t.add_dir(base, "Concept pages", CONCEPTS, 1, lines, count=len(pages))
+    return "Concept pages", "pages", len(pages)
+
+
+SUBTREES[CONCEPTS] = concepts_subtree
 
 _LOCK = threading.Lock()
 _TREES: OrderedDict[int, tuple[GraphView, list[FacetCheck], Tree]] = OrderedDict()

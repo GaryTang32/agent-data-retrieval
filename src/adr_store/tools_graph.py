@@ -35,17 +35,20 @@ returned for the log (`hidden`), never in a result. Every result carries the gra
 recorded time it was read at (`known_at`, the build number) and the snapshot handle.
 
 `browse(path, page)` (Task 7) shows one page of the caller's navigation tree (`graph.tree`): a
-directory's index page or a leaf's `read` handle, as `BrowseResult`.
+directory's index page, a leaf's `read` handle or a concept page (`/concepts/`, Task 8: the
+caller's evidence-first page, `graph.pages`), as `BrowseResult`. `lexicon_scan` is the
+longest-match lexical scan that `lexical_seeds`, the pages' `named_in` claims and the L5 item
+selection (`adr_eval.phase5.select_l5_items`) share.
 
 `config/graph/layers.json` (`load_layers`) says which Phase 5 layers are on: `adr mcp` serves the
 graph tools while `graph_tools` is `on` (`related` also needs `ppr`), and `browse` while `tree`
-is `on`.
+is `on`; the tree has `/concepts/` while `pages` is `on`.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -175,7 +178,7 @@ class RelatedResult(_Result):
 @dataclass(frozen=True)
 class BrowseResult(_Result):
     path: str               # the directory ("/…/") or leaf ("/…/x.md") shown
-    kind: str               # root, group, document, section or leaf
+    kind: str               # root, group, document, section, concepts or leaf
     title: str
     page: int               # this page of the directory's index (1 for a leaf)
     pages: int
@@ -512,45 +515,56 @@ def _max_words(g: Graph) -> int:
     return n
 
 
-def lexical_seeds(g: Graph, view: GraphView, text: str) -> tuple[list[str], list[str]]:
-    """(the visible nodes whose labels occur in `text`, the lexicon's candidate nodes the scan
-    looked up, for the log's hidden ids). The text's whitespace-separated words are scanned for
-    word n-grams whose `lexicon_key` is a key of the graph's lexicon, longest first, then
-    leftmost; a match takes its words, so a shorter label inside it is not matched again
-    (non-overlapping). An n-gram matches only through a visible node having a visible label
-    with that key, so a hidden document's label takes no words (the scan on the view equals the
-    scan on the graph of the view's documents). N-grams of stop words alone are skipped. The
-    nodes in match order, each once."""
+def lexicon_scan(lexicon: Mapping[str, Iterable[str]], text: str, *, max_words: int,
+                 accept: Callable[[str, str], bool] | None = None
+                 ) -> tuple[list[str], set[str]]:
+    """The longest-match lexical scan (`lexical_seeds`, `pages`, the L5 item selection): the
+    text's whitespace-separated words are scanned for word n-grams (at most `max_words`) whose
+    `lexicon_key` is a key of `lexicon`, longest first, then leftmost; a match takes its words,
+    so a shorter label inside it is not matched again (non-overlapping). An n-gram matches only
+    through the ids `accept(id, key)` admits (all, without `accept`); n-grams of stop words alone
+    are skipped. (the ids matched, in match order, each once; every id looked up)."""
     from adr_eval.retrieval.chunker import tokenize
 
     words = text.split()
     taken = [False] * len(words)
     found: dict[str, None] = {}
     candidates: set[str] = set()
-    labels: dict[str, set[str]] = {}
-    for n in range(min(_max_words(g), len(words)), 0, -1):
+    for n in range(min(max_words, len(words)), 0, -1):
         for i in range(len(words) - n + 1):
             if any(taken[i:i + n]):
                 continue
             gram = " ".join(words[i:i + n])
             key = lexicon_key(gram)
-            ids = g.lexicon.get(key, ()) if key else ()
+            ids = lexicon.get(key, ()) if key else ()
             if not ids or not tokenize(gram):
                 continue
             candidates.update(ids)
-            hit = []
-            for nid in ids:
-                node = view.nodes.get(nid)
-                if node is None:
-                    continue
-                if nid not in labels:
-                    labels[nid] = {lexicon_key(x) for x in node.labels}
-                if key in labels[nid]:
-                    hit.append(nid)
+            hit = [nid for nid in ids if accept is None or accept(nid, key)]
             if hit:
                 taken[i:i + n] = [True] * n
                 found.update(dict.fromkeys(hit))
-    return list(found), sorted(candidates)
+    return list(found), candidates
+
+
+def lexical_seeds(g: Graph, view: GraphView, text: str) -> tuple[list[str], list[str]]:
+    """(the visible nodes whose labels occur in `text`, the lexicon's candidate nodes the scan
+    looked up, for the log's hidden ids): `lexicon_scan` of the graph's lexicon, where an
+    n-gram matches only through a visible node having a visible label with that key, so a
+    hidden document's label takes no words (the scan on the view equals the scan on the graph
+    of the view's documents). The nodes in match order, each once."""
+    labels: dict[str, set[str]] = {}
+
+    def accept(nid: str, key: str) -> bool:
+        node = view.nodes.get(nid)
+        if node is None:
+            return False
+        if nid not in labels:
+            labels[nid] = {lexicon_key(x) for x in node.labels}
+        return key in labels[nid]
+
+    found, candidates = lexicon_scan(g.lexicon, text, max_words=_max_words(g), accept=accept)
+    return found, sorted(candidates)
 
 
 def text_seeds(g: Graph, view: GraphView, text: str, hits: list[tuple[str, int, int, float]],

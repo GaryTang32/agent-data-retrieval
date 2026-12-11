@@ -12,7 +12,9 @@ document) may see it:
   valid (no `valid_to`) unless `include_superseded`. Recorded time: `known_at` None is the
   current build (edges not invalidated); a build number k keeps the edges asserted in build k
   (`recorded_from <= k` and not invalidated by k). `history` holds the visible edges invalidated
-  by then (`recorded_to` set, at most k), for `graph_neighbors(history=True)`.
+  by then (`recorded_to` set, at most k), for `graph_neighbors(history=True)`;
+- **pages**: the graph's evidence-first pages as the view sees them (`pages.page_for_view`: only
+  claims of visible documents and visible sources; none for a hidden concept), in `pages`.
 
 So a hidden document is nonexistent: the view equals the graph built from `docs` alone, and a
 traversal of the view never passes through a hidden node. Adjacency lists are sorted by
@@ -28,12 +30,13 @@ import os
 import threading
 from collections import OrderedDict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 
 from adr_store.graph.model import Edge, Node, merge_contributions
-from adr_store.graph.overlay import Graph, _build_dir, load_graph
+from adr_store.graph.overlay import Graph, _build_dir, files_of, load_graph
+from adr_store.graph.pages import Page, pages_for_view
 
 VIEW_CACHE = 16
 GRAPH_CACHE = 4
@@ -50,6 +53,7 @@ class GraphView:
     out: dict[str, tuple[Edge, ...]]   # by src, sorted by (predicate, dst, edge id, rec. from)
     inn: dict[str, tuple[Edge, ...]]   # by dst, sorted by (predicate, src, edge id, rec. from)
     history: tuple[Edge, ...] = ()     # visible invalidated edges, sorted by (edge id, rec. from)
+    pages: tuple[Page, ...] = ()       # the graph's pages as this view sees them (`visible`)
 
     def degree(self, node: str) -> int:
         return len(self.out.get(node, ())) + len(self.inn.get(node, ()))
@@ -125,6 +129,8 @@ def visible(g: Graph, docs: frozenset[str] | None, *, as_of: date | None,
     view = view_of(g.graph_id, nodes,
                    (e for e in g.edges if known(e, known_at) and shown(e)),
                    (e for e in g.edges if invalidated(e, known_at) and shown(e)))
+    if g.pages:
+        view = replace(view, pages=pages_for_view(g.pages, view))
     with _LOCK:
         _VIEWS[key] = view
         while len(_VIEWS) > VIEW_CACHE:
@@ -143,10 +149,7 @@ def _stat(path: Path) -> tuple | None:
 def _state(store_path: Path, g: Graph) -> tuple:
     """The versions of the files of `g` (its manifest and every file it lists)."""
     d = _build_dir(store_path, g.graph_id)
-    m = g.manifest
-    files = [*m.shards.values(), *m.cross.values(), m.lexicon, *([m.history] if m.history
-                                                                  else [])]
-    return (_stat(d / "manifest.json"), *(_stat(d / f.path) for f in files))
+    return (_stat(d / "manifest.json"), *(_stat(d / f.path) for f in files_of(g.manifest)))
 
 
 def load(store_path: Path, graph_id: str) -> Graph:

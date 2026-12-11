@@ -219,8 +219,8 @@ def test_tree_layout_on_gov(gov_store):
     assert root.kind == "root" and root.pages == 1
     assert [c["name"] for c in root.children] == [
         "doc_type/codified/", "doc_type/final-rule/", "doc_type/guidance/",
-        "doc_type/proposed-rule/"]
-    assert [c["count"] for c in root.children] == [2, 2, 1, 1]
+        "doc_type/proposed-rule/", "concepts/"]          # the pages layer's (Task 8), last
+    assert [c["count"] for c in root.children][:4] == [2, 2, 1, 1]
     assert root.index_text.startswith("# gov\n")
     rules = t.browse("/doc_type/final-rule/")
     assert [c["kind"] for c in rules.children] == ["document", "document"]
@@ -246,7 +246,7 @@ def test_tree_layout_on_gov(gov_store):
     # what acme-0 cannot see is not there: no proposed rule, no guidance
     acme0 = tools_as(gov_store, "user:acme-0").browse("/")
     assert [c["name"] for c in acme0.children] == ["doc_type/codified/",
-                                                    "doc_type/final-rule/"]
+                                                    "doc_type/final-rule/", "concepts/"]
 
 
 def test_browse_refuses_hidden_and_absent_alike_and_logs(gov_store):
@@ -358,7 +358,7 @@ def test_facets_hidden_from_a_view_do_not_count(gov_store):
     view = t.tree_view()
     assert all(not c.ok for c in view.facets)
     root = t.browse("/")
-    assert [c["kind"] for c in root.children] == ["document"]
+    assert [c["kind"] for c in root.children] == ["document", "pages"]  # + the IRM concepts
     assert view.hidden_titles and not any(x in root.index_text for x in view.hidden_titles)
 
 
@@ -445,8 +445,9 @@ def test_cli_lint_export_and_facets(live_gov_store, tmp_path, capsys):
 
 def test_a_layer_subtree_plugs_into_the_root(gov_store, monkeypatch):
     """`/concepts/` and `/communities/` come from their layers (Tasks 8, 9) through
-    `tree.SUBTREES`: a builder adds its directories and the root lists it; none is there now."""
-    assert tree.SUBTREES == {}
+    `tree.SUBTREES`: a builder adds its directories and the root lists it; the pages layer's
+    `concepts` is the one there now (Task 8)."""
+    assert tree.SUBTREES == {"concepts": tree.concepts_subtree}
 
     def concepts(view, t):
         t.add_leaf("/concepts/x.md", "Concept x", "concept:x", ("d", 0, 1), 2)

@@ -17,12 +17,15 @@ The builders run on exactly the documents of those shards (`SourceCtx.docs`), pl
 documents of the cross shards to redo; such a document's own shard, recomputed in passing, is
 compared with the stored one and rebuilt if it differs. This repeats until nothing more is
 rebuilt; every other shard is taken from the previous build as stored, and the merged graph
-passes `check_graph`. `UpdateCost.rows_recomputed` counts every row the builders emitted over
-all rounds (node contributions plus edges); `seconds` is wall time, reported only: it never
-enters an id or a build file. Locality (P22, `locality_set`): nothing is rebuilt outside the
-added documents' shards, the shards holding a contribution touching a changed document or an
-edge to a vanished node, and the cross shards touching a changed document or holding an edge
-to a vanished node.
+passes `check_graph`. The pages (`pages.py`) are a global artifact: page-worthiness depends on
+the whole graph's degrees, so every build recomputes them from the merged graph, exactly as a full
+build does (`build.graph_pages`). `UpdateCost.rows_recomputed` counts every row the builders
+emitted over all rounds (node contributions plus edges) and each page that is new or differs
+from the parent's (`pages_changed`); `rows_total` counts the build's rows, pages included;
+`seconds` is wall time, reported only: it never enters an id or a build file. Locality (P22,
+`locality_set`): nothing is rebuilt outside the added documents' shards, the shards holding a
+contribution touching a changed document or an edge to a vanished node, and the cross shards
+touching a changed document or holding an edge to a vanished node.
 
 **T5** (`t5_run`). In a scratch copy of the store, the upstream overlays are rebuilt with no
 edit (so upstream drift cannot pose as an incremental failure) and the full graph of that copy
@@ -74,6 +77,7 @@ from adr_store.graph.build import (
     built_graph,
     cross_key,
     graph_inputs,
+    graph_pages,
     load_ctx,
     merged,
     predicates_sha256,
@@ -85,6 +89,7 @@ from adr_store.graph.overlay import (
     CODE_VERSION,
     BuiltGraph,
     GraphManifest,
+    load_graph_pages,
     load_graph_shards,
     read_graph_head,
     write_graph,
@@ -109,11 +114,12 @@ class UpdateCost:
     such as a citing paper's)."""
 
     rows_recomputed: int
-    rows_total: int
+    rows_total: int                       # node contributions, edges and pages
     shards_rebuilt: tuple[str, ...]
     cross_rebuilt: tuple[str, ...]
     seconds: float
     docs_processed: tuple[str, ...] = ()
+    pages_changed: tuple[str, ...] = ()   # page ids new or changed in this build
 
     @property
     def ratio(self) -> float:
@@ -248,15 +254,20 @@ def build_incremental(inputs: Inputs, prev_id: str) -> tuple[BuiltGraph, UpdateC
             cross[k] = _unstamped(es)
     all_edges = [e for _, es in shards.values() for e in es] + [e for es in cross.values()
                                                                 for e in es]
-    check_graph(merged({d: {n.node_id: n for n in ns} for d, (ns, _) in shards.items()}),
-                all_edges, load_predicates())
-    built = built_graph(inputs, shards, cross)
+    nodes = merged({d: {n.node_id: n for n in ns} for d, (ns, _) in shards.items()})
+    check_graph(nodes, all_edges, load_predicates())
+    pages = graph_pages(ctx, nodes, all_edges)        # global: from the merged graph, always
+    old = {p.page_id: p for p in load_graph_pages(inputs.store_path, prev_id)}
+    pages_changed = tuple(p.page_id for p in sorted(pages, key=lambda p: p.page_id)
+                          if old.get(p.page_id) != p)
+    built = built_graph(inputs, shards, cross, pages)
     rows_total = sum(len(ns) + len(es) for ns, es in built.shards.values()) + sum(
-        len(es) for es in built.cross.values())
-    cost = UpdateCost(rows_recomputed=emitted_rows, rows_total=rows_total,
+        len(es) for es in built.cross.values()) + len(pages)
+    cost = UpdateCost(rows_recomputed=emitted_rows + len(pages_changed), rows_total=rows_total,
                       shards_rebuilt=tuple(sorted(d for d in rebuild if d in built.shards)),
                       cross_rebuilt=tuple(sorted(rebuilt_cross)),
-                      seconds=time.perf_counter() - t0, docs_processed=tuple(sorted(docs)))
+                      seconds=time.perf_counter() - t0, docs_processed=tuple(sorted(docs)),
+                      pages_changed=pages_changed)
     return built, cost
 
 
