@@ -189,3 +189,46 @@ def make_gov_graph_store(path: Path) -> Store:
 
 
 MAKERS = {"gov": make_gov_store, "research": make_research_store, "bench": make_bench_store}
+
+
+# -- navigation tree stores (Task 7) -----------------------------------------------------------
+
+BENCH_URL = BENCH_CONFIG["documents"]["url"]
+# the Slack FAQ for group acme/0 only, every other bench document for tenant acme: acme-1 sees no
+# Slack document (Review Focus 5: the slack group is absent from its root index)
+BENCH_TREE_RULES = [
+    {"match": {"uri_prefix": f"{BENCH_URL}#row=2&"}, "access": ["group:acme/0"]},
+    {"match": {"uri_prefix": BENCH_URL}, "access": ["tenant:acme"]},
+]
+
+
+def bench_md(row: int, title: str, system: str, body: str = "") -> tuple[Document, bytes]:
+    """A bench document rendered as the bench adapter renders one (title, source line, body)."""
+    raw = f"# {title}\n\nSource: {system}\n\n{body or f'Body of document {row}.'}\n".encode()
+    return _doc(raw, "md", BENCH_CONFIG["revision"], f"{BENCH_URL}#row={row}&doc_id=dsid_t{row}")
+
+
+def make_bench_graph_store(path: Path, docs: list[tuple[Document, bytes]] | None = None, *,
+                           rules: list[dict] | None = None) -> Store:
+    """A bench store of `docs` (default `BENCH_DOCS`) with ACL state when `rules` are given (at
+    `T0`), its units promoted, an index and dedup, and its graph promoted to graph/HEAD."""
+    store = make_units_store(path, BENCH_DOCS if docs is None else docs, rules=rules)
+    _index_and_dedup(path)
+    promote_units(path, "bench")
+    promote_graph(path)
+    return store
+
+
+def big_bench_docs(n_big: int = 60, n_small: int = 20) -> list[tuple[Document, bytes]]:
+    """`n_big` gmail threads whose titles take about 200 bytes each (so their group's index
+    exceeds 10 KB, and no further facet is coherent in it: channel is Slack's only) and
+    `n_small` confluence pages."""
+    words = ("quarterly", "capacity", "review", "follow-up", "customer", "escalation",
+             "contract", "renewal", "pricing", "migration", "latency", "incident")
+    out = []
+    for i in range(n_big):
+        title = f"Thread {i:03d}: " + " ".join(words[(i + k) % len(words)] for k in range(24))
+        out.append(bench_md(100 + i, title[:200], "gmail"))
+    for i in range(n_small):
+        out.append(bench_md(300 + i, f"Confluence page {i:02d}", "confluence"))
+    return out

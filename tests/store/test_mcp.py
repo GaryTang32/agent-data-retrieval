@@ -85,11 +85,12 @@ def text(res) -> str:
 # -- tools/list ---------------------------------------------------------------------------------
 
 def test_tools_list_is_the_tools_with_input_and_output_schemas(store, servers):
-    listed = {t.name: t for t in servers(store).list_tools().tools}
-    # C10: the count comes from TOOL_NAMES (13 since Task 18 added check_rules; 17 with the
-    # Phase 5 graph tools, served while config/graph/layers.json has them on)
+    # every tool the server can serve, whatever the shipped config/graph/layers.json says
+    listed = {t.name: t for t in servers(store, all_layers=True).list_tools().tools}
+    # C10: the count comes from TOOL_NAMES (13 since Task 18 added check_rules; 18 with the
+    # Phase 5 graph tools and browse)
     assert set(listed) == set(mcp_server.TOOL_NAMES)
-    assert len(listed) == len(mcp_server.TOOL_NAMES) == 17
+    assert len(listed) == len(mcp_server.TOOL_NAMES) == 18
     for name, t in listed.items():
         ins, outs = t.input_schema, t.output_schema
         assert ins["type"] == "object" and ins["additionalProperties"] is False

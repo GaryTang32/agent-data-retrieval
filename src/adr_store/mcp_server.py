@@ -11,10 +11,11 @@ extra) with exactly the tools of `TOOL_NAMES`: `search`, `read`, `grep`, `search
 tools `define`, `rule_lookup`, `procedure_lookup`, `unit_search` (which serve the lexical-only
 unit index, preflight C8, so the server never loads an embedding model for them),
 `check_rules` (the gate's decision on an intended call, executing nothing) and the graph tools
-`graph_find`, `graph_neighbors`, `graph_paths` and `related` (Phase 5 spec §6; `GRAPH_TOOLS`).
+`graph_find`, `graph_neighbors`, `graph_paths` and `related` (Phase 5 spec §6; `GRAPH_TOOLS`), and
+`browse`, a page of the caller's navigation tree (spec §9.1; `TREE_TOOLS`).
 The graph tools are served only while `config/graph/layers.json` (`--layers` names another file)
-has `graph_tools` on, and `related` only while `ppr` is on too (`served_tools`); `--all-layers`
-serves them whatever the file says (for probes). Each takes
+has `graph_tools` on, `related` only while `ppr` is on too, and `browse` while `tree` is on
+(`served_tools`); `--all-layers` serves them whatever the file says (for probes). Each takes
 the arguments of the `Tools` method of the same name, with `filters` (`applicability` for the
 table tools; `as_of` and `include_superseded` for the unit tools, and `known_at` too for the
 graph tools) and `handle` (no argument
@@ -41,7 +42,7 @@ Inputs and outputs:
   against a declared output schema (`SearchOut`, `ReadOut`, `GrepOut`, `SearchToolsOut`,
   `LoadToolOut`, `DescribeOut`, `QueryOut`, `SqlOut`, `DefineOut`, `RuleLookupOut`,
   `ProcedureLookupOut`, `UnitSearchOut`, `CheckRulesOut`, `GraphFindOut`, `NeighborsOut`,
-  `PathsOut`, `RelatedOut`: every field typed, no other field
+  `PathsOut`, `RelatedOut`, `BrowseOut`: every field typed, no other field
   allowed; JSON Schema values, as a tool's `inputSchema`, are objects; table cells are any JSON
   value), plus a short text rendering for clients that read text only.
 - A `ToolError` (an `AccessDenied` included) is a result with `isError: true` whose text is
@@ -76,6 +77,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from adr_store import tools
 from adr_store import tools_graph as tg
 from adr_store.graph.model import NODE_KINDS, load_predicates
+from adr_store.graph.tree import INDEX_LIMIT
 from adr_store.handles import Handle
 from adr_store.tables.engine import OPS, QUERY_LIMIT, QUERY_LIMIT_MAX
 from adr_store.tools_graph import LAYER_NAMES, LAYERS_PATH, check_layers, load_layers  # noqa: F401
@@ -84,7 +86,8 @@ CORE_TOOLS = ("search", "read", "grep", "search_tools", "load_tool", "describe_t
               "query_table", "sql", "define", "rule_lookup", "procedure_lookup", "unit_search",
               "check_rules")
 GRAPH_TOOLS = ("graph_find", "graph_neighbors", "graph_paths", "related")
-TOOL_NAMES = CORE_TOOLS + GRAPH_TOOLS     # every tool the server can serve
+TREE_TOOLS = ("browse",)
+TOOL_NAMES = CORE_TOOLS + GRAPH_TOOLS + TREE_TOOLS     # every tool the server can serve
 PREDICATES = tuple(sorted(load_predicates()))
 TOP_MAX = 50
 GREP_MAX = tools.GREP_MAX
@@ -114,6 +117,11 @@ GRAPH_INSTRUCTIONS = (
     "graph_paths follows typed edges for up to three hops, and related ranks sections and "
     "units around a node or a text. Counting and enumerating table rows belong to sql and "
     "query_table. ")
+TREE_INSTRUCTIONS = (
+    "browse shows the corpus as a tree of index pages ('/' is the root): groups by a facet "
+    "(document type, source system, topic …) with counts, then documents, then their sections, "
+    "whose leaves are `read` handles; a long index continues on index-2.md, …; a document or "
+    "section node id browses to its place. ")
 
 
 class McpUnavailable(tools.ToolError):
@@ -521,6 +529,22 @@ class SeedOut(_Strict):
     weight: float
 
 
+class BrowseChildOut(_Strict):
+    name: str
+    title: str
+    kind: str
+    count: int
+    node_id: str | None
+
+
+class ReadHandleOut(TypedDict):
+    """The `read` arguments of a document (doc_id) or section (doc_id, start, end)."""
+
+    doc_id: str
+    start: NotRequired[int]
+    end: NotRequired[int]
+
+
 class RelatedOut(_Strict):
     node: str | None
     text: str | None
@@ -536,13 +560,31 @@ class RelatedOut(_Strict):
     handle: Handle
 
 
+class BrowseOut(_Strict):
+    path: str
+    kind: Literal["root", "group", "document", "section", "leaf"]
+    title: str
+    page: int
+    pages: int
+    index_text: str
+    children: list[BrowseChildOut]
+    node_id: str | None
+    read: ReadHandleOut | None
+    snapshot: str
+    graph: str
+    applicability_filters: FiltersOut
+    known_at: int
+    handle: Handle
+
+
 OUTPUTS = {"search": SearchOut, "read": ReadOut, "grep": GrepOut,
            "search_tools": SearchToolsOut, "load_tool": LoadToolOut,
            "describe_tables": DescribeOut, "query_table": QueryOut, "sql": SqlOut,
            "define": DefineOut, "rule_lookup": RuleLookupOut,
            "procedure_lookup": ProcedureLookupOut, "unit_search": UnitSearchOut,
            "check_rules": CheckRulesOut, "graph_find": GraphFindOut,
-           "graph_neighbors": NeighborsOut, "graph_paths": PathsOut, "related": RelatedOut}
+           "graph_neighbors": NeighborsOut, "graph_paths": PathsOut, "related": RelatedOut,
+           "browse": BrowseOut}
 RESULTS = {"search": tools.SearchResult, "read": tools.ReadResult, "grep": tools.GrepResult,
            "search_tools": tools.SearchToolsResult, "load_tool": tools.LoadToolResult,
            "describe_tables": tools.DescribeResult, "query_table": tools.QueryResult,
@@ -550,7 +592,8 @@ RESULTS = {"search": tools.SearchResult, "read": tools.ReadResult, "grep": tools
            "rule_lookup": tools.RuleLookupResult, "procedure_lookup": tools.ProcedureLookupResult,
            "unit_search": tools.UnitSearchResult, "check_rules": tools.CheckRulesResult,
            "graph_find": tools.GraphFindResult, "graph_neighbors": tools.NeighborsResult,
-           "graph_paths": tools.PathsResult, "related": tools.RelatedResult}
+           "graph_paths": tools.PathsResult, "related": tools.RelatedResult,
+           "browse": tools.BrowseResult}
 
 
 # -- input schemas -----------------------------------------------------------------------------
@@ -736,6 +779,10 @@ def render(name: str, res) -> str:
                   for r, t in res.rule_text.items()]
     elif name in GRAPH_TOOLS:
         lines = _render_graph(name, res)
+    elif name == "browse":
+        lines = [res.index_text.rstrip("\n"),
+                 f"(page {res.page} of {res.pages}; graph {res.graph[:12]}, snapshot "
+                 f"{res.snapshot[:12]})"]
     else:
         lines = [f"tool {res.tool_id} ({res.source_kind}, {res.source_uri})",
                  json.dumps(res.definition, ensure_ascii=False)]
@@ -793,13 +840,14 @@ def _strict(tool, Tool):
 
 def served_tools(layers: dict, all_layers: bool = False) -> tuple[str, ...]:
     """The tools served under these layer switches (`check_layers`): the core tools always;
-    the graph tools while `graph_tools` is on, `related` only while `ppr` is on too; every
-    tool with `all_layers`."""
+    the graph tools while `graph_tools` is on, `related` only while `ppr` is on too; `browse`
+    while `tree` is on; every tool with `all_layers`."""
     if all_layers:
         return TOOL_NAMES
     graph = layers["graph_tools"] == "on"
     return CORE_TOOLS + tuple(n for n in GRAPH_TOOLS
-                              if graph and (n != "related" or layers["ppr"] == "on"))
+                              if graph and (n != "related" or layers["ppr"] == "on")) + (
+        TREE_TOOLS if layers["tree"] == "on" else ())
 
 
 def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None,
@@ -1134,16 +1182,38 @@ def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None
             node, text=text, k=k, as_of=as_of, include_superseded=include_superseded,
             known_at=known_at, handle=_handle(handle)))
 
+    def browse(
+        path: Annotated[str, Field(description="a tree path ('/' the root, a directory such as "
+                                               "'/doc_type/final-rule/', a page such as "
+                                               "'…/index-2.md', a leaf '….md'), or a document "
+                                               "or section node id")] = "/",
+        page: Annotated[int, Field(ge=1, description="the page of a long index (index.md is "
+                                                     "1)")] = 1,
+        as_of: GraphAsOf = None,
+        include_superseded: GraphSuperseded = False,
+        handle: HandleArg = None,
+    ) -> BrowseOut:
+        """One page of the corpus as a tree you can see: a directory's index (one line per
+        group, document or section with its title, kind and count, at most {limit} bytes a
+        page) or a leaf section's `read` handle."""
+        return run("browse", lambda: t.browse(
+            path, page=page, as_of=as_of, include_superseded=include_superseded,
+            handle=_handle(handle)))
+
+    browse.__doc__ = browse.__doc__.format(limit=f"{INDEX_LIMIT:,}")
+
     fns = {"search": search, "read": read, "grep": grep, "search_tools": search_tools,
            "load_tool": load_tool, "describe_tables": describe_tables,
            "query_table": query_table, "sql": sql, "define": define,
            "rule_lookup": rule_lookup, "procedure_lookup": procedure_lookup,
            "unit_search": unit_search, "check_rules": check_rules, "graph_find": graph_find,
-           "graph_neighbors": graph_neighbors, "graph_paths": graph_paths, "related": related}
+           "graph_neighbors": graph_neighbors, "graph_paths": graph_paths, "related": related,
+           "browse": browse}
     names = served_tools(layers, all_layers)
     defined = [_strict(Tool.from_function(fns[n], name=n, annotations=annotations,
                                           structured_output=True), Tool) for n in names]
-    graph = GRAPH_INSTRUCTIONS if set(GRAPH_TOOLS) & set(names) else ""
+    graph = (GRAPH_INSTRUCTIONS if set(GRAPH_TOOLS) & set(names) else "") + (
+        TREE_INSTRUCTIONS if set(TREE_TOOLS) & set(names) else "")
     return MCPServer("adr", instructions=INSTRUCTIONS.format(graph=graph), tools=defined,
                      log_level="WARNING")
 
@@ -1179,7 +1249,7 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--layers", type=Path, default=None, metavar="FILE",
                    help="the Phase 5 layer switches (default config/graph/layers.json): the "
                         "graph tools are served while graph_tools is on, related while ppr "
-                        "is on too")
+                        "is on too, browse while tree is on")
     p.add_argument("--all-layers", action="store_true",
                    help="serve every graph tool whatever the layer switches say (probes)")
 

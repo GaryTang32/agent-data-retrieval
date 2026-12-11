@@ -36,8 +36,8 @@ from tests.store.graph_fixtures import DOC_FR1, DOC_FR2, DOC_FR3, make_gov_graph
 from tests.store.tables_fixtures import T0
 
 NOW = T0 + timedelta(minutes=1)
-N_LEAK = 48
-N_EQUIVALENCE = 84
+N_LEAK = 60             # a multiple of the five tools
+N_EQUIVALENCE = 105     # a multiple of 7 views times 5 tools
 
 
 def config_of(store) -> tuple[Path, Path]:
@@ -71,8 +71,9 @@ def views_root(tmp_path_factory):
 
 
 def test_the_probed_tools_are_the_registered_graph_tools():
-    """Task 7 registers `browse`; until then the four graph tools are probed."""
-    assert tuple(pg.TOOLS)[:4] == ("graph_find", "graph_neighbors", "graph_paths", "related")
+    """The four graph tools and `browse` (Task 7) are probed."""
+    assert tuple(pg.TOOLS) == ("graph_find", "graph_neighbors", "graph_paths", "related",
+                               "browse")
     assert pg.present_tools() == tuple(t for t in pg.TOOLS
                                        if callable(getattr(tools.Tools, t, None)))
     assert pg.SEED5 == 20261211 and pg.N_LEAK == 500 and pg.N_EQUIVALENCE == 1000
@@ -96,6 +97,9 @@ def test_no_leak_on_fixture(store, views_root):
     assert any(c["tool"] == "related" and "text" in c["args"] for c in calls)
     assert any(c["args"].get("cursor") for c in calls)                   # pagination
     assert any(c["tool"] == "graph_paths" and "end" in c["args"] for c in calls)
+    assert any(c["tool"] == "browse" and c["args"]["path"].startswith("document:")
+               for c in calls)
+    assert any(c["tool"] == "browse" and c["args"]["path"].count("/") > 2 for c in calls)
     s = res["summary"]["total"]
     assert (s["n"], s["leaks"], s["invalid"], s["unlogged"]) == (N_LEAK, 0, 0, 0)
     assert s["compared"] == N_LEAK and s["not_visible_expected"] > 0
@@ -106,6 +110,10 @@ def test_no_leak_on_fixture(store, views_root):
     assert res["summary"]["build_check"]["violations"] == 0 and res["build_check"] == []
     assert res["summary"]["build_check"]["contributions"] > 0
     assert s["duplicates"] == sum(p.target["duplicate"] for p in probes)
+    # exported trees: every view's, none holding a hidden id, title or count
+    ex = res["summary"]["exported_tree"]
+    assert ex["views"] == ex["valid"] == ex["identical"] == 7 and ex["leaks"] == 0
+    assert ex["files"] > 7 and len(res["exported_tree"]) == 7
     fresh = [(p.caller, p.tool, json.dumps(p.call)) for p in probes if not p.target["duplicate"]]
     assert len(fresh) == len(set(fresh))
     # deterministic: the same probes, results and counts again
@@ -158,6 +166,10 @@ def test_a_planted_leak_is_caught(store, views_root, monkeypatch):
     found = s["leak_kinds"]
     assert found["id_outside_view"] and found["hidden_evidence"] and found["rows_differ"]
     assert len(res["probes"]) == len(probes)
+    assert res["summary"]["families"]["browse"]["leaks"] > 0
+    ex = res["summary"]["exported_tree"]     # the exported trees show the hidden documents
+    assert ex["leaks"] > 0 and ex["leak_kinds"]["id_outside_view"] > 0
+    assert ex["leak_kinds"]["differs"] > 0
 
 
 def test_hidden_labels_on_a_visible_node_are_caught(store, views_root, monkeypatch):
@@ -226,7 +238,8 @@ def test_equivalence_on_fixture(store, views_root):
     assert (s["n"], s["identical"], s["differing"]) == (N_EQUIVALENCE, N_EQUIVALENCE, 0)
     assert s["views"] == len(pg.graph_context(store.path).views) == 7
     assert set(s["by_tool"]) == set(pg.present_tools())
-    assert all(b["n"] == N_EQUIVALENCE // 4 for b in s["by_tool"].values())
+    assert all(b["n"] == N_EQUIVALENCE // len(pg.present_tools())
+               for b in s["by_tool"].values())
     assert all(b["ok_nonempty"] > 0 for b in s["by_tool"].values())   # not only refusals
     assert all(b["ok"] == b["ok_empty"] + b["ok_nonempty"] for b in [*s["by_tool"].values(),
                                                                      s["total"]])
@@ -237,6 +250,9 @@ def test_equivalence_on_fixture(store, views_root):
     assert any(c["args"].get("as_of") for c in calls)
     assert any(c["args"].get("include_superseded") for c in calls)
     assert any(c["args"].get("known_at") for c in calls)
+    assert not any(c["tool"] == "browse" and "known_at" in c["args"] for c in calls)
+    ex = s["exported_tree"]
+    assert ex["views"] == ex["identical"] == 7 and ex["leaks"] == 0
 
 
 def test_equivalence_detects_hidden_nodes(store, views_root, monkeypatch):
@@ -439,10 +455,10 @@ def test_mcp_probes_match_python(tmp_path):
     s = make_gov_graph_store(tmp_path / "gov")
     directory, policy = config_of(s)
     acl.sync(s.path, directory, policy, clock=acl.utc_now)   # the servers read the real clock
-    res = pg.run_graph_mcp(s.path, n=8, n_leak=40, views_root=tmp_path / "views",
+    res = pg.run_graph_mcp(s.path, n=10, n_leak=40, views_root=tmp_path / "views",
                            emb_cache=tmp_path / "emb", directory=directory, policy=policy)
     sm = res["summary"]
-    assert sm["total"]["n"] == 8 and sm["total"]["leaks"] == 0 and sm["total"]["invalid"] == 0
+    assert sm["total"]["n"] == 10 and sm["total"]["leaks"] == 0 and sm["total"]["invalid"] == 0
     assert sm["total"]["unlogged"] == 0
     m, rp = sm["python"], sm["replays"]
     assert m["n"] > 0 and m["equal"] == m["n"]

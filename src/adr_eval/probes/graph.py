@@ -4,9 +4,21 @@ tools of `adr_store.tools.Tools`; deterministic (seed `SEED5`), no model calls, 
 
 **The tools probed** (`TOOLS`, `register`, `present_tools`). Each graph tool is a `GraphTool`: how
 a leak probe, an equivalence call and a fail-closed call name things with it. The four of Task 4
-(`graph_find`, `graph_neighbors`, `graph_paths`, `related`) are registered here; Task 7 registers
-`browse` the same way, and every probe set, summary and log scan covers the tools registered
-that `Tools` has.
+(`graph_find`, `graph_neighbors`, `graph_paths`, `related`) and `browse` (Task 7) are registered
+here, and every probe set, summary and log scan covers the tools registered that `Tools` has.
+`browse` names paths: the root, a hidden document's node id, the directory it has in the tree of
+every document (`tree_places`, the operator's view) and the group listing it there (a second
+page too), a section node; it takes no `known_at` (`GraphTool.known_at`), so its equivalence
+calls drop it. Its fail-closed call browses the target's first document by node id, its control
+an absent document node.
+
+**Exported trees** (`export_cases`, S1, run by the leak and equivalence runners when `browse` is
+probed). Each view's tree is exported (`Tools.tree_view`, `tree.export_tree`) on the store and on
+the view's reference, as the view's caller, into a temporary directory: equivalence needs the two
+to be the same files byte for byte (so every count is the view's); a leak is a file set or byte
+that differs, an id of 12+ hex characters beginning a hidden document, or a hidden document's
+title (`GraphContext.titles`) in the store's files and not the reference's. Summaries
+(`exported_tree`) are counts; one row per view in `exported_tree` (caller, view id prefix).
 
 **Reference stores** (`GraphReferences`, S1). A view (`equivalence.views`: the distinct document
 sets of the directory's users) has a reference store: the store's content, index, units and
@@ -162,6 +174,9 @@ from adr_eval.probes.acl import (
 from adr_eval.probes.temporal import first_line
 from adr_store import acl, handles
 from adr_store import tools_graph as tg
+from adr_store.graph import facets as facets_mod
+from adr_store.graph import tree as tree_mod
+from adr_store.graph import view as graph_view
 from adr_store.graph.build import build_graph, graph_inputs
 from adr_store.graph.model import Edge, Node, load_predicates, node_id
 from adr_store.graph.overlay import (
@@ -189,7 +204,7 @@ ECHO = ("text", "kinds", "predicates", "direction", "history", "cursor", "start"
 LEAK_KINDS = ("id_outside_view", "hidden_label", "hidden_evidence", "hidden_title",
               "count_differs", "rows_differ", "error_differs")
 NODE_KEYS = ("node_id", "src", "dst", "start", "end", "node")
-NODE_ARGS = ("node", "start", "end")
+NODE_ARGS = ("node", "start", "end", "path")
 WIDE = {"include_superseded": True}
 TITLE_MIN = 12
 DRAW_TRIES = 20
@@ -391,6 +406,7 @@ class GraphTool:
     failclosed: Callable[[GraphContext, Node, Edge, str], tuple[dict, dict | None]]
     content: str
     needs_edge: bool = False
+    known_at: bool = True       # takes `known_at` (browse reads the current build only)
 
 
 TOOLS: dict[str, GraphTool] = {}
@@ -544,6 +560,72 @@ register(GraphTool("graph_find", _leak_find, _eq_find, _fc_find, "nodes"))
 register(GraphTool("graph_neighbors", _leak_neighbors, _eq_neighbors, _fc_neighbors, "edges"))
 register(GraphTool("graph_paths", _leak_paths, _eq_paths, _fc_paths, "paths", needs_edge=True))
 register(GraphTool("related", _leak_related, _eq_related, _fc_related, "nodes"))
+
+
+# -- browse (Task 7) ----------------------------------------------------------------------------
+
+_PLACES: dict[tuple[str, str], dict[str, str]] = {}
+
+
+def tree_places(ctx: GraphContext) -> dict[str, str]:
+    """doc id -> its directory in the tree of every document of the graph (superseded ones
+    kept): where a caller who saw it would most likely find it (a caller's own tree may group
+    otherwise, and then the path is not in it). The operator's view, for drawing paths."""
+    key = (str(ctx.store_path), ctx.graph_id)
+    if key not in _PLACES:
+        view = graph_view.visible(ctx.graph, None, as_of=None, include_superseded=True,
+                                  known_at=None)
+        t = tree_mod.tree_of(view, facets_mod.view_facets(ctx.store_path, ctx.graph, view))
+        _PLACES[key] = {nid.split(":", 1)[1]: path for nid, path in t.places.items()
+                        if nid.startswith("document:")}
+    return _PLACES[key]
+
+
+def _group_of(path: str | None) -> str:
+    """The directory listing a document's directory (the root when it has none)."""
+    return "/" if path is None else path.rstrip("/").rsplit("/", 1)[0] + "/"
+
+
+def _leak_browse(d: Draw) -> list[dict]:
+    """The root, the hidden document by node id and by the path it has in the full tree, the
+    group that would list it, and the node drawn when it is a section."""
+    v = d.variant % 3
+    path = tree_places(d.ctx).get(d.doc)
+    doc = node_id("document", d.doc)
+    if v == 0:
+        return [{"path": "/"}, {"path": doc, **WIDE}]
+    if v == 1:
+        node = d.node.node_id if d.node.kind in ("document", "section") else doc
+        return [{"path": _group_of(path), **WIDE}, {"path": node}]
+    return [{"path": path or "/", **WIDE}, {"path": _group_of(path), "page": 2}]
+
+
+def _eq_browse(ctx: GraphContext, n: Node, pick: _Pick) -> dict:
+    docs = sorted({d for d, _ in ctx.graph.contributions.get(n.node_id, ())})
+    shape = pick.n("shape") % 4
+    if shape == 0 or not docs:
+        return {"path": "/"}
+    doc = pick.of(docs, "doc")
+    path = tree_places(ctx).get(doc)
+    if shape == 1:
+        return {"path": n.node_id if n.kind in ("document", "section")
+                else node_id("document", doc)}
+    if shape == 2:
+        return {"path": _group_of(path), **({"page": 2} if pick.n("page") % 4 == 0 else {})}
+    return {"path": path or "/"}
+
+
+def _fc_browse(ctx, n, e, absent):
+    doc = min(d for d, _ in ctx.graph.contributions[n.node_id])
+    args = {"path": node_id("document", doc), **WIDE}
+    k = 0
+    while (gone := node_id("document", f"absent-{k}")) in ctx.graph.nodes:
+        k += 1
+    return args, {**args, "path": gone}
+
+
+register(GraphTool("browse", _leak_browse, _eq_browse, _fc_browse, "children",
+                   known_at=False))
 
 
 # -- calls and outcomes -------------------------------------------------------------------------
@@ -1073,9 +1155,12 @@ def run_graph_leaks(store_path: Path, *, n: int = N_LEAK, seed: int = SEED5,
     probes = leak_probes(ctx, n, seed, tools)
     log = log_path(store_path)
     offset, calls0 = log_size(log), graph_calls(log)
+    exported = None
     with _root(views_root) as root:
         refs = refs or GraphReferences(ctx, root, directory=directory, policy=policy,
                                        clock=clock)
+        if "browse" in _tools(tools):
+            exported = export_cases(ctx, refs, clock=clock, directory=directory, policy=policy)
         out: dict[str, ProbeResult] = {}
         for caller in sorted({p.caller for p in probes}, key=str):
             ref_path = refs.path_for(caller)
@@ -1099,12 +1184,83 @@ def run_graph_leaks(store_path: Path, *, n: int = N_LEAK, seed: int = SEED5,
     summary["total"]["duplicates"] = sum(p.target["duplicate"] for p in probes)
     build = check_build(store_path, ctx.graph_id)
     summary["build_check"] = _build_counts(build)
+    summary["exported_tree"] = None if exported is None else summarize_exports(exported)
     logs = {"total": total_graph_scan(scans), "by_store": scans}
     return {"probes": [p.to_dict() for p in probes], "results": [r.to_dict() for r in results],
-            "build_check": build["rows"], "summary": summary, "logs": logs, "views": info,
-            "provenance": prov,
+            "build_check": build["rows"], "exported_tree": exported, "summary": summary,
+            "logs": logs, "views": info, "provenance": prov,
             "pass": _leaks_pass(summary["total"]) and logs["total"]["complete"]
-            and build["violations"] == 0}
+            and build["violations"] == 0
+            and _exports_pass(summary["exported_tree"], "leaks")}
+
+
+# -- exported trees (S1) ------------------------------------------------------------------------
+
+EXPORT_KINDS = ("id_outside_view", "hidden_title", "differs")
+
+
+def _export(t, out: Path) -> dict[str, bytes] | tuple:
+    """The files of the caller's tree written by `tree.export_tree` (relative path -> bytes),
+    or the refusal."""
+    try:
+        tv = t.tree_view()
+    except AccessDenied as e:
+        return ("denied", e.code)
+    except ToolError as e:
+        return ("refused", str(e))
+    tree_mod.export_tree(tv.view, tv.facets, out)
+    return {f.relative_to(out).as_posix(): f.read_bytes() for f in sorted(out.rglob("*"))
+            if f.is_file()}
+
+
+def export_cases(ctx: GraphContext, refs: GraphReferences, *, clock: Callable,
+                 directory: Path, policy: Path) -> list[dict]:
+    """Each view's tree exported on the store and on the view's reference, as the view's
+    caller (`Tools.tree_view`, `tree.export_tree`), in a temporary directory: the two must be
+    the same files, byte for byte (so every count is the view's), and no file of the store's
+    may hold a hidden document's id (12+ hex characters beginning one) or title (`titles`)
+    that the reference's do not. One row per view: counts and kinds only."""
+    rows = []
+    with tempfile.TemporaryDirectory(prefix="graph-trees-") as tmp:
+        for v in ctx.views:
+            ref_path = refs.path_of(v)
+            tp.keep_fresh(ctx.store_path, directory, policy, clock)
+            mine = _export(Tools(ctx.store_path, acl=True, caller=v.caller, clock=clock),
+                           Path(tmp) / "mine" / v.view[:12])
+            theirs = _export(Tools(ref_path, acl=True, caller=v.caller, clock=clock),
+                             Path(tmp) / "reference" / v.view[:12])
+            row: dict = {"view": v.view[:12], "caller": v.caller,
+                         "valid": isinstance(mine, dict) and isinstance(theirs, dict),
+                         "files": len(mine) if isinstance(mine, dict) else 0,
+                         "identical": mine == theirs, "kinds": dict.fromkeys(EXPORT_KINDS),
+                         "leak": False}
+            if row["valid"]:
+                a = "\n".join(x.decode("utf-8") for x in mine.values())
+                b = "\n".join(x.decode("utf-8") for x in theirs.values())
+                hidden_ids = pu._HiddenIds(ctx.units, v.caller)
+                titles = [x for d in sorted(set(ctx.store.doc_ids()) - v.docs)
+                          for x in ctx.titles(d)]
+                row["kinds"] = {"id_outside_view": bool(hidden_ids(a) - hidden_ids(b)),
+                                "hidden_title": any(x in a and x not in b for x in titles),
+                                "differs": mine != theirs}
+                row["leak"] = any(row["kinds"].values())
+            rows.append(row)
+    return rows
+
+
+def summarize_exports(rows: list[dict]) -> dict:
+    return {"views": len(rows), "valid": sum(r["valid"] for r in rows),
+            "files": sum(r["files"] for r in rows),
+            "identical": sum(r["identical"] for r in rows),
+            "leaks": sum(r["leak"] for r in rows),
+            "leak_kinds": {k: sum(bool(r["kinds"][k]) for r in rows) for k in EXPORT_KINDS}}
+
+
+def _exports_pass(s: dict | None, key: str) -> bool:
+    if s is None:
+        return True
+    return s["valid"] == s["views"] and (s["leaks"] == 0 if key == "leaks"
+                                         else s["identical"] == s["views"])
 
 
 # -- equivalence (S1) ---------------------------------------------------------------------------
@@ -1147,6 +1303,8 @@ def equivalence_calls(ctx: GraphContext, n: int = N_EQUIVALENCE, seed: int = SEE
         pool = seen if seen and pick.n("pool") % 3 != 2 else every
         node = ctx.graph.nodes[pick.of(pool, "node")]
         args = {**TOOLS[name].equivalence(ctx, node, pick), **_filters(ctx, pick, dates)}
+        if not TOOLS[name].known_at:
+            args.pop("known_at", None)
         out.append({"i": i, "view": v.view, "caller": v.caller, "call": _call(name, args)})
     return out
 
@@ -1192,9 +1350,12 @@ def run_graph_equivalence(store_path: Path, *, n: int = N_EQUIVALENCE, seed: int
     log = log_path(store_path)
     offset, calls0 = log_size(log), graph_calls(log)
     rows: dict[int, dict] = {}
+    exported = None
     with _root(views_root) as root:
         refs = refs or GraphReferences(ctx, root, directory=directory, policy=policy,
                                        clock=clock)
+        if "browse" in _tools(tools):
+            exported = export_cases(ctx, refs, clock=clock, directory=directory, policy=policy)
         for v in ctx.views:
             mine_calls = [c for c in calls if c["view"] == v.view]
             if not mine_calls:
@@ -1219,11 +1380,14 @@ def run_graph_equivalence(store_path: Path, *, n: int = N_EQUIVALENCE, seed: int
     summary = summarize_equivalence(results)
     build = check_build(store_path, ctx.graph_id)
     summary["build_check"] = _build_counts(build)
+    summary["exported_tree"] = None if exported is None else summarize_exports(exported)
     logs = {"total": total_graph_scan(scans), "by_store": scans}
     return {"probes": {"seed": seed, "calls": calls}, "results": results,
-            "build_check": build["rows"], "summary": summary, "logs": logs, "views": info,
-            "provenance": prov, "pass": summary["differing"] == 0 and logs["total"]["complete"]
-            and build["violations"] == 0}
+            "build_check": build["rows"], "exported_tree": exported, "summary": summary,
+            "logs": logs, "views": info, "provenance": prov,
+            "pass": summary["differing"] == 0 and logs["total"]["complete"]
+            and build["violations"] == 0
+            and _exports_pass(summary["exported_tree"], "identical")}
 
 
 # -- fail closed (S2) ---------------------------------------------------------------------------
@@ -1652,7 +1816,8 @@ def run_graph_mcp(store_path: Path, *, n: int = N_MCP, seed: int = SEED5, n_leak
 
         def make_server(caller):
             return mcp_client.McpTools(store_path, caller, emb_cache=cache, cwd=REPO_ROOT,
-                                       env={"HF_HUB_OFFLINE": "1"}, timeout=timeout)
+                                       env={"HF_HUB_OFFLINE": "1"}, timeout=timeout,
+                                       all_layers=True)
 
     log = log_path(store_path)
     offset, calls0 = log_size(log), graph_calls(log)

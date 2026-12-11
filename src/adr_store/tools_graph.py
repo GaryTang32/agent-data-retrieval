@@ -34,8 +34,12 @@ caller's view (not the filters) decides what is hidden, and the hidden ids a req
 returned for the log (`hidden`), never in a result. Every result carries the graph id, the
 recorded time it was read at (`known_at`, the build number) and the snapshot handle.
 
+`browse(path, page)` (Task 7) shows one page of the caller's navigation tree (`graph.tree`): a
+directory's index page or a leaf's `read` handle, as `BrowseResult`.
+
 `config/graph/layers.json` (`load_layers`) says which Phase 5 layers are on: `adr mcp` serves the
-graph tools while `graph_tools` is `on` (`related` also needs `ppr`).
+graph tools while `graph_tools` is `on` (`related` also needs `ppr`), and `browse` while `tree`
+is `on`.
 """
 
 from __future__ import annotations
@@ -161,6 +165,24 @@ class RelatedResult(_Result):
     nodes: list[NodeOut]    # by PPR mass, then id
     scores: list[float]
     damping: float
+    snapshot: str
+    graph: str
+    applicability_filters: dict
+    known_at: int
+    handle: dict | None = None
+
+
+@dataclass(frozen=True)
+class BrowseResult(_Result):
+    path: str               # the directory ("/…/") or leaf ("/…/x.md") shown
+    kind: str               # root, group, document, section or leaf
+    title: str
+    page: int               # this page of the directory's index (1 for a leaf)
+    pages: int
+    index_text: str         # the page as the exported tree holds it (index.md, index-N.md)
+    children: list[dict]    # this page's lines: {name, title, kind, count, node_id}
+    node_id: str | None     # a document's or section's node
+    read: dict | None       # its `read` handle: {doc_id[, start, end]}
     snapshot: str
     graph: str
     applicability_filters: dict

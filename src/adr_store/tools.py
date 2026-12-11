@@ -267,6 +267,15 @@ is in `adr_store.tools_graph`. Log lines carry `graph`, `filters` and `applicabi
 Phase 2 fields; node ids a request named that the caller cannot see go to `not_visible`. The
 graph is resolved before any argument is checked, so `graph` is null only on a refusal before it
 resolves (an ACL denial, no graph, a handle without one or a refused handle).
+
+`browse(path, page=)` (Phase 5 spec §9.1; Task 7), with `as_of`, `include_superseded` and
+`handle`, reads the same graph the same way at its current build and shows one page of the
+caller's navigation tree (`graph.tree`, built from the visible subgraph and the caller's facet
+checks, `graph.facets.view_facets`): a directory's index page, a leaf's `read` handle, or the
+place of a document or section node id (a hidden or absent one is `tools_graph.UNKNOWN_NODE`,
+logged in `not_visible`; a path the caller's tree lacks is `tree.UNKNOWN_PATH`). `tree_view` is an
+operator call, not served over MCP, that gives the same tree (view, facet checks, hidden titles)
+to `adr graph export-tree | lint | facets`; it is logged as `tree_view`.
 """
 
 from __future__ import annotations
@@ -307,6 +316,8 @@ from adr_store.applicability import (
     overlay_path,
 )
 from adr_store.embedding import EmbeddingCache
+from adr_store.graph import facets as facets_mod
+from adr_store.graph import tree as tree_mod
 from adr_store.graph import view as graph_view
 from adr_store.graph.model import GraphError
 from adr_store.graph.ppr import load_ppr_config, ppr
@@ -325,6 +336,7 @@ from adr_store.tables.sqlguard import SQL_ROW_CAP, SqlRefused, run_sql
 from adr_store.tool_catalog import ToolCatalog
 from adr_store.tool_records import definition as tool_definition
 from adr_store.tools_graph import (  # noqa: F401 - the graph tools' results, re-exported
+    BrowseResult,
     EdgeOut,
     GraphFindResult,
     NeighborsResult,
@@ -1069,11 +1081,12 @@ class Tools:
 
     Only the tool methods (`search`, `read`, `grep`, `search_tools`, `load_tool`,
     `describe_tables`, `query_table`, `sql`, `define`, `rule_lookup`, `procedure_lookup`,
-    `unit_search`, `check_rules`, `graph_find`, `graph_neighbors`, `graph_paths`, `related`)
-    serve a caller; the MCP layer must call nothing
-    else. `index`, `tools_index`, `active_index`, `active_system` and `active_tool_index` are
-    operator calls, refused with the ACL layer (`index` and `tools_index` after resolving
-    access, so they are logged with the caller's decision)."""
+    `unit_search`, `check_rules`, `graph_find`, `graph_neighbors`, `graph_paths`, `related`,
+    `browse`) serve a caller; the MCP layer must call nothing else (`tree_view` gives the
+    operator a caller's tree to export or lint). `index`, `tools_index`, `active_index`,
+    `active_system` and `active_tool_index` are operator calls, refused with the ACL layer
+    (`index` and `tools_index` after resolving access, so they are logged with the caller's
+    decision)."""
 
     def __init__(self, store_path: Path, *, emb_cache: Path = DEFAULT_EMB_CACHE,
                  acl: bool = False, caller: str | None = None,
@@ -3051,6 +3064,60 @@ class Tools:
         args = self._graph_args({"node": node, "text": text, "k": k}, as_of,
                                 include_superseded, known_at)
         return self._call("related", args, run, fields, handle=handle)
+
+    def _tree_scope(self, fields: dict, as_of: object, include_superseded: object
+                    ) -> tuple[tg.Scope, list]:
+        """The call's graph scope at the current build and the caller's facet checks
+        (`facets.view_facets`: values and coherence on the view's documents only)."""
+        sc = self._graph_scope(fields, as_of, include_superseded, None)
+        return sc, facets_mod.view_facets(self.store_path, sc.graph, sc.view)
+
+    def browse(self, path: str = "/", *, page: int = 1, as_of=None,
+               include_superseded: bool = False,
+               handle: handles_mod.Handle | dict | None = None) -> BrowseResult:
+        """One page of the caller's navigation tree (`graph.tree`): the index page `page` of
+        the directory at `path` ("/" the root; "…/index-N.md" names a page), a leaf's `read`
+        handle, or the place of a document or section node id. A hidden or absent node is
+        `UNKNOWN_NODE`, a path the caller's tree lacks `tree.UNKNOWN_PATH`. `handle` pins the
+        call."""
+        fields = self._graph_fields()
+
+        def run():
+            self._graph_id(fields)
+            sc, facets = self._tree_scope(fields, as_of, include_superseded)
+            if isinstance(path, str) and path.split(":", 1)[0] in ("document", "section") \
+                    and not path.startswith("/"):
+                sc.require(path, self._not_visible)
+            try:
+                p = tree_mod.browse_page(sc.view, facets, path, page)
+            except tree_mod.TreeError as e:
+                raise ToolError(str(e)) from e
+            res = BrowseResult(p.path, p.kind, p.title, p.page, p.pages, p.text, p.children,
+                               p.node_id, p.read, self.snapshot, sc.graph_id, sc.filters,
+                               sc.known_at, handle=self._result_handle())
+            return res, [p.path + c["name"] for c in p.children] or [p.path], {}
+
+        args = self._graph_args({"path": path, "page": page}, as_of, include_superseded, None)
+        return self._call("browse", args, run, fields, handle=handle)
+
+    def tree_view(self, *, as_of=None, include_superseded: bool = False,
+                  handle: handles_mod.Handle | dict | None = None) -> tree_mod.TreeView:
+        """Operator call (not served over MCP; `adr graph export-tree | lint | facets` and the
+        probes): the caller's view of the graph, their facet checks and the titles of the
+        documents the view hides (`tree.hidden_titles`, for lint), to export, lint or report
+        exactly the tree `browse` serves that caller. Logged as `tree_view`."""
+        fields = self._graph_fields()
+
+        def run():
+            self._graph_id(fields)
+            sc, facets = self._tree_scope(fields, as_of, include_superseded)
+            res = tree_mod.TreeView(sc.graph_id, self.snapshot, sc.view, facets,
+                                    tree_mod.hidden_titles(sc.graph, sc.view), sc.filters,
+                                    self._result_handle())
+            return res, [], {}
+
+        args = self._graph_args({}, as_of, include_superseded, None)
+        return self._call("tree_view", args, run, fields, handle=handle)
 
     def _seed_chunks(self, text: str, k: int, applied: _Applied
                      ) -> tuple[list[tuple[str, int, int, float]], dict]:

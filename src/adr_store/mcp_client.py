@@ -56,6 +56,8 @@ def result_of(name: str, d: dict):
     if name in ("graph_paths", "related"):
         result = tools.PathsResult if name == "graph_paths" else tools.RelatedResult
         return result(**{**d, "nodes": [tools.NodeOut(**n) for n in d["nodes"]]})
+    if name == "browse":
+        return tools.BrowseResult(**d)
     return {"read": tools.ReadResult, "load_tool": tools.LoadToolResult,
             "describe_tables": tools.DescribeResult, "query_table": tools.QueryResult,
             "sql": tools.SqlResult, "procedure_lookup": tools.ProcedureLookupResult,
@@ -227,3 +229,8 @@ class McpTools:
         return self._run("related", node=node, text=text, k=k, as_of=as_of,
                          include_superseded=include_superseded, known_at=known_at,
                          handle=handle)
+
+    def browse(self, path="/", *, page=None, as_of=None, include_superseded=None,
+               handle=None):
+        return self._run("browse", path=path, page=page, as_of=as_of,
+                         include_superseded=include_superseded, handle=handle)

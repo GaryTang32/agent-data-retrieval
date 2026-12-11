@@ -60,7 +60,11 @@ prints its id and counts), `adr graph stats --store S [--graph ID]` (nodes per k
 edges per predicate, default graph/HEAD) and, for debugging, the graph tools `adr graph find
 TEXT [--kind K]`, `adr graph neighbors NODE [--predicate P] [--direction D] [--history]` and `adr
 graph paths START --predicate P... [--end NODE] [--max-hops N]` (each with `--store`, `--as-of`,
-`--include-superseded`, `--known-at`, `--as USER` and `--json`), and the four unit tools
+`--include-superseded`, `--known-at`, `--as USER` and `--json`); the navigation tree (spec
+§9.1, code in `adr_store.graph.tree`): `adr graph export-tree --store S [--as USER] --out DIR`
+(one view's tree as files, the bytes `browse` serves), `adr graph lint --store S [--as USER...]`
+(N1 over every view of the ACL directory, exit 1 on a failure) and `adr graph facets --store S
+[--as USER]` (F1: each candidate facet's coherence in the view); and the four unit tools
 (Phase 4 spec §11.2, code in `adr_store.tools`): `adr units define TERM`, `adr units rules
 [QUERY] [--rule-id ID]`, `adr units procedures [TASK] [--id ID --view V]` and `adr units search
 QUERY [--type T]`, each with `--store`, `--as-of`, `--as USER` and `--json`. `adr`
@@ -1566,6 +1570,83 @@ def _graph_paths(a: argparse.Namespace) -> int:
     return 0
 
 
+def _tree_kw(a: argparse.Namespace) -> dict:
+    return {"as_of": a.as_of, "include_superseded": a.include_superseded}
+
+
+def _graph_export_tree(a: argparse.Namespace) -> int:
+    """`adr graph export-tree`: one view's navigation tree written as files (P13), the bytes
+    `browse` serves that caller."""
+    from adr_store.graph import tree
+
+    tv = _unit_tools(a).tree_view(**_tree_kw(a))
+    try:
+        n = tree.export_tree(tv.view, tv.facets, a.out)
+    except ValueError as e:
+        raise tools.ToolError(str(e)) from e
+    print(f"{n} file(s) of the tree of {a.as_user or 'every document (no ACL)'} written to "
+          f"{a.out} (graph {tv.graph[:12]}, snapshot {tv.snapshot[:12]})")
+    return 0
+
+
+def _lint_callers(a: argparse.Namespace) -> list[tuple[str | None, int]]:
+    """(caller, users sharing its view) to lint: the `--as` users, else one user of each
+    distinct view of the ACL directory, else no caller (no ACL state)."""
+    if a.as_users:
+        return [(u, 1) for u in a.as_users]
+    if not (Path(a.store) / "acl" / "HEAD").is_file():
+        return [(None, 0)]
+    from adr_eval.probes.equivalence import views
+
+    return [(v.caller, len(v.users)) for v in views(acl.read_head(a.store)[1])]
+
+
+def _graph_lint(a: argparse.Namespace) -> int:
+    """`adr graph lint` (N1): the navigation tree of each view checked by `graph.tree.lint`;
+    exit 1 when any check fails."""
+    from adr_store.graph import tree
+
+    rows = []
+    for caller, users in _lint_callers(a):
+        t = tools.Tools(a.store) if caller is None else tools.Tools(a.store, acl=True,
+                                                                    caller=caller)
+        tv = t.tree_view(**_tree_kw(a))
+        rows.append({"caller": caller, "users": users, "graph": tv.graph,
+                     **tree.lint(tv.view, tv.facets, tv.hidden_titles)})
+    ok = all(r["ok"] for r in rows)
+    if a.json:
+        print(json.dumps({"ok": ok, "views": rows}, indent=2))
+        return 0 if ok else 1
+    for r in rows:
+        print(f"{r['caller'] or '(no ACL)'}: {r['documents']} document(s), {r['directories']} "
+              f"directories, {r['pages']} index page(s) (largest {r['max_page_bytes']:,} B, "
+              f"{r['oversized']} over {tree.INDEX_LIMIT:,}), deepest document at level "
+              f"{r['max_level']} ({r['unreachable']} unreachable, {r['too_deep']} too deep), "
+              f"{r['links']} link(s) ({r['broken_links']} broken), {r['hidden_titles']} hidden "
+              f"title(s): {'pass' if r['ok'] else 'FAIL'}")
+    print(f"lint: {'pass' if ok else 'FAIL'} ({len(rows)} view(s))")
+    return 0 if ok else 1
+
+
+def _graph_facets(a: argparse.Namespace) -> int:
+    """`adr graph facets` (F1): each candidate facet's coherence at the root of the caller's
+    tree, passing or not, with the tests it fails."""
+    tv = _unit_tools(a).tree_view(**_tree_kw(a))
+    rows = [c.to_dict() for c in tv.facets]
+    if a.json:
+        print(json.dumps({"graph": tv.graph, "caller": a.as_user, "facets": rows}, indent=2))
+        return 0
+    print(f"facets of the tree of {a.as_user or 'every document (no ACL)'} (graph "
+          f"{tv.graph[:12]}): non-null >= 0.90, 2-50 values, top share <= 0.80, exclusive "
+          f"or multi-valued")
+    for r in rows:
+        verdict = "pass" if r["ok"] else "fail: " + ", ".join(r["failed"])
+        print(f"  {r['facet']:<14} non-null {r['non_null']:.3f}  values {r['n_values']:>3}  "
+              f"top share {r['top_share']:.3f}  {'exclusive' if r['exclusive'] else 'multi'}"
+              f"{' (declared multi)' if r['multi'] else ''}  {verdict}")
+    return 0
+
+
 def _units_gate(a: argparse.Namespace) -> int:
     """`adr units gate`: with `--gold DIR` (unit golden sets), gov-rules items are rule cases
     and procedure items procedure cases (`adr_eval.phase4.gold_cases`), each hit as
@@ -2402,7 +2483,9 @@ def _parser() -> argparse.ArgumentParser:
                                     "tables/HEAD, built by code: `build` writes a candidate "
                                     "(graph/HEAD does not move), `stats` prints counts per "
                                     "node kind and edge predicate, `find`, `neighbors` and "
-                                    "`paths` run the graph tools (for debugging). "
+                                    "`paths` run the graph tools (for debugging), "
+                                    "`export-tree`, `lint` and `facets` write, check and "
+                                    "report a view's navigation tree. "
                                     + NOT_A_BOUNDARY)
     gr_sub = gr.add_subparsers(dest="action", required=True)
     grb = gr_sub.add_parser("build", help="build the graph by code as a candidate (graph/HEAD "
@@ -2459,6 +2542,36 @@ def _parser() -> argparse.ArgumentParser:
     grp.add_argument("--max-hops", type=_positive, default=tg_mod.MAX_HOPS,
                      help=f"at most this many hops (default and most {tg_mod.MAX_HOPS})")
     grp.add_argument("--cursor", default=None, help="the next cursor of the previous page")
+
+    def tree_cmd(name: str, help: str, fn, *, many: bool = False) -> argparse.ArgumentParser:
+        p = gr_sub.add_parser(name, help=help, description=f"{help}. {NOT_A_BOUNDARY}")
+        p.add_argument("--store", type=Path, required=True, help="store directory")
+        p.add_argument("--as-of", default=None, metavar="YYYY-MM-DD",
+                       help="only documents in force on this date (default: superseded "
+                            "documents excluded)")
+        p.add_argument("--include-superseded", action="store_true",
+                       help="keep superseded documents")
+        if many:
+            p.add_argument("--as", dest="as_users", action="append", default=None,
+                           metavar="USER", help="lint this user's view (repeatable; default: "
+                                                "one user of every view of the ACL directory, "
+                                                "or every document without ACL state). "
+                                                + AS_HELP + NOT_A_BOUNDARY)
+        else:
+            p.add_argument("--as", dest="as_user", default=None, metavar="USER",
+                           help=AS_HELP + NOT_A_BOUNDARY)
+        p.set_defaults(fn=fn)
+        return p
+
+    gre = tree_cmd("export-tree", "write one view's navigation tree to a directory (the "
+                   "files browse serves)", _graph_export_tree)
+    gre.add_argument("--out", type=Path, required=True, help="an empty or absent directory")
+    grl = tree_cmd("lint", "check the navigation tree of every view (N1: index sizes, links, "
+                   "reachability, no hidden title)", _graph_lint, many=True)
+    grl.add_argument("--json", action="store_true", help="print the result as JSON")
+    grc = tree_cmd("facets", "the coherence of each candidate facet in a view (F1, P16)",
+                   _graph_facets)
+    grc.add_argument("--json", action="store_true", help="print the result as JSON")
     bd = sub.add_parser("bindings", help="the rule bindings (Phase 4): build, promote and "
                                          "show", description="Rule bindings of a gov store: "
                         "`build` writes candidates (compiled, tested, analysed; needs the "
