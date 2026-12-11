@@ -20,6 +20,7 @@ import pytest
 
 from adr_store import acl, cli, handles, tools
 from adr_store import tools_graph as tg
+from adr_store.applicability import Filters, load_overlay
 from adr_store.graph.build import build_graph, graph_inputs
 from adr_store.graph.model import node_id
 from adr_store.graph.overlay import (
@@ -29,6 +30,7 @@ from adr_store.graph.overlay import (
     read_graph_head,
     write_graph,
 )
+from adr_store.graph.ppr import load_ppr_config
 from adr_store.graph.view import visible
 from adr_store.tools import ToolError
 from tests.store.graph_fixtures import (
@@ -417,6 +419,64 @@ def test_related_ranks_sections_and_units_by_ppr(gov_store):
     a = tools_as(gov_store, WITHOUT_FR1).related(text="Smith River", k=10)
     assert DOC_FR1 not in evidence_docs(a)
     assert FR1 not in {s["node_id"] for s in a.seeds}
+
+
+def test_lexical_seeds_scan_the_text_longest_match_first(gov_store):           # §7, P11
+    g = load_graph(gov_store.path, read_graph_head(gov_store.path))
+    full = visible(g, None, as_of=None, include_superseded=False, known_at=None)
+    waterway = node_by_label(gov_store, "Smith River", "waterway")
+    drawtender = sorted(i for i, n in g.nodes.items() if n.kind == "concept"
+                        and n.labels[0] == "Drawtender")
+    drawbridge = sorted(i for i, n in g.nodes.items() if n.kind == "concept"
+                        and n.labels[0] == "Drawbridge")
+    title = "Drawbridge Operation Regulation; Smith River, NC"
+    found, _ = tg.lexical_seeds(g, full, f"Under the {title}, who tells the drawtender?")
+    # the longest label wins its words: the FR title, not the waterway or the concept inside it
+    assert set(found) == {FR1, node_by_label(gov_store, title, "document"), *drawtender}
+    assert waterway not in found and not set(drawbridge) & set(found)
+    found, _ = tg.lexical_seeds(g, full, "is the smith river drawbridge open?")
+    assert set(found) == {waterway, *drawbridge}
+    # stop words alone seed nothing; no text, no seeds
+    assert tg.lexical_seeds(g, full, "the of and")[0] == [] == tg.lexical_seeds(g, full, "")[0]
+    # a hidden label holds no words: the shorter visible labels inside it match instead
+    docs = view_docs(gov_store.path, WITHOUT_FR1)
+    hidden = visible(g, docs, as_of=None, include_superseded=False, known_at=None)
+    found, candidates = tg.lexical_seeds(g, hidden, f"Under the {title}, who tells the "
+                                                    "drawtender?")
+    assert set(found) == {waterway, *drawbridge, *drawtender} and FR1 in candidates
+    # seeds: w_lex per lexicon match plus w_dense times the normalised score of each hit's
+    # section (a hit's score over the best)
+    sec = next(n for n in full.nodes.values() if n.kind == "section"
+               and n.labels[0] == "§ 117.821 Smith River.")
+    a = sec.attrs
+    hits = [(a["doc_id"], a["start"], a["start"] + 5, 2.0),
+            (a["doc_id"], a["start"] + 5, a["start"] + 9, 1.0)]
+    seeds, _ = tg.text_seeds(g, full, "smith river", hits, w_lex=0.5, w_dense=2.0)
+    assert seeds == {waterway: 0.5, sec.node_id: 2.0 * (1.0 + 0.5)}
+
+
+def test_related_text_seeds_from_the_deduped_search(gov_store):                  # §7, P11
+    """`related(text=)` seeds from the lexicon scan and the section nodes of the top `k_seed`
+    hits of `search` (its dedup on), as `p5-ppr` seeds from `p2-default`'s ranking."""
+    t = tools_as(gov_store)
+    cfg = load_ppr_config()
+    text = "Smith River drawbridge notice"
+    res = t.related(text=text, k=10)
+    sc_hits = t.search(text, top=cfg.k_seed).hits
+    assert t.search(text, top=cfg.k_seed).dedup is not None
+    g = load_graph(gov_store.path, read_graph_head(gov_store.path))
+    # the default filters leave out the superseded 33 CFR 117 version: the call's view is of
+    # the documents they admit
+    admitted, excluded = load_overlay(gov_store.path, gov_store.snapshot_id).allowed_docs(
+        gov_store.doc_ids(), Filters())
+    assert excluded == 1 and DOC_117_OLD not in admitted
+    in_force = visible(g, admitted, as_of=None, include_superseded=False, known_at=None)
+    want, _ = tg.text_seeds(g, in_force, text, [(h.doc_id, h.char_start, h.char_end, h.score)
+                                            for h in sc_hits],
+                            w_lex=cfg.w_lex, w_dense=cfg.w_dense)
+    assert res.seeds == [{"node_id": i, "weight": w} for i, w in sorted(want.items())]
+    line = log_lines(gov_store.path)[-3]
+    assert line["tool"] == "related" and line["dedup"] == t.search(text).dedup
 
 
 def test_related_equals_the_view_graph(gov_store, tmp_path):

@@ -2891,7 +2891,7 @@ class Tools:
         gv = graph_view.visible(g, admitted, as_of=f.as_of,
                                 include_superseded=f.include_superseded,
                                 known_at=None if k == seq else k)
-        return tg.Scope(g, gv, view, k, f.to_dict(), admitted)
+        return tg.Scope(g, gv, view, k, f.to_dict(), admitted, applied)
 
     def _graph_args(self, args: dict, as_of, include_superseded, known_at) -> dict:
         return {k: _filters_arg(v) for k, v in args.items()} | {
@@ -3008,9 +3008,10 @@ class Tools:
                 as_of=None, include_superseded: bool = False, known_at: int | None = None,
                 handle: handles_mod.Handle | dict | None = None) -> RelatedResult:
         """The top `k` (at most `RELATED_MAX`) visible section and unit nodes by Personalized
-        PageRank (`graph.ppr`, `config/graph/ppr.json`) from `node`, or from the nodes
-        `graph_find(text)` gives (`w_lex`) and the section nodes of the top `k_seed` chunks of
-        a search for `text` (`w_dense` times the max-normalised score). `handle` pins the
+        PageRank (`graph.ppr`, `config/graph/ppr.json`) from `node`, or from the seeds of
+        `text` (`tools_graph.text_seeds`, as `p5-ppr` seeds): the visible nodes whose labels
+        occur in it, longest match first (`w_lex`), and the section nodes of the top `k_seed`
+        hits of `search(text)` (`w_dense` times the max-normalised score). `handle` pins the
         call."""
         fields = self._graph_fields()
 
@@ -3031,13 +3032,11 @@ class Tools:
             if node is not None:
                 seeds = {sc.require(node, self._not_visible).node_id: 1.0}
             else:
-                found, _, hidden = tg.find(sc, text, None)
+                hits, extra = self._seed_chunks(text, cfg.k_seed, sc.applied)
+                seeds, candidates = tg.text_seeds(sc.graph, sc.view, text, hits,
+                                                  w_lex=cfg.w_lex, w_dense=cfg.w_dense)
                 if self._not_visible is not None:
-                    self._not_visible += hidden
-                seeds = {n.node_id: cfg.w_lex for n, _ in found}
-                hits, extra = self._seed_chunks(text, cfg.k_seed, sc.admitted)
-                for nid, w in tg.dense_seeds(sc.view, hits, cfg.w_dense).items():
-                    seeds[nid] = seeds.get(nid, 0.0) + w
+                    self._not_visible += sc.hidden(candidates)
             ranked = [(i, s) for i, s in ppr(sc.view, seeds, damping=cfg.damping,
                                              weights=cfg.all_weights())
                       if sc.view.nodes[i].kind in tg.RELATED_KINDS][:k]
@@ -3053,20 +3052,29 @@ class Tools:
                                 include_superseded, known_at)
         return self._call("related", args, run, fields, handle=handle)
 
-    def _seed_chunks(self, text: str, k: int, admitted: frozenset[str] | None
+    def _seed_chunks(self, text: str, k: int, applied: _Applied
                      ) -> tuple[list[tuple[str, int, int, float]], dict]:
-        """The top `k` chunks of the active index for `text` among the `admitted` documents
-        (the call's filters in the caller's view; None: every document), as `search` ranks
-        them before any collapse: (doc id, start, end, score) each, and the log field naming
-        the index."""
+        """The top `k` hits of `search(text, top=k)` under the call's filters (`applied`, in
+        the caller's view), its dedup on as `search` has it by default (on when a dedup
+        overlay exists for the index's chunks: one slot per admitted cluster component, its
+        canonical member), as (doc id, start, end, score) each; and the log fields naming the
+        index and the dedup overlay. The ranking `p2-default` gives, so `related(text=)` seeds
+        as the `p5-ppr` harness system does (spec §7)."""
         idx, active = self._active_index()
+        k = min(k, RERANK_TOP if active["rerank"] else CHANNEL_K)
+        exact = self._access_now is not None
         lexical = None
         if self._access_now is not None:
             lexical = self._view_lexical(idx, self._access_now)
             lexical = None if lexical is idx.lexical else lexical
-        ranked = idx.retrieve(text, fusion="linear", w=active["w"], top=k,
-                              allowed_docs=admitted, lexical=lexical,
-                              exact=self._access_now is not None)
+        dd, _ = self._dedup_state(idx)
+        if dd is None:
+            slots = [(cid, score) for cid, score in idx.retrieve(
+                text, fusion="linear", w=active["w"], top=k, allowed_docs=applied.allowed,
+                lexical=lexical, exact=exact)]
+        else:
+            collapsed, _ = self._collapsed(idx, active, text, k, applied, dd, lexical, exact)
+            slots = [(s.chunk_id, s.score) for s in collapsed]
         hits = [(idx.chunks[cid].doc_id, idx.chunks[cid].char_start, idx.chunks[cid].char_end,
-                 float(score)) for cid, score in ranked]
-        return hits, {"index": idx.fingerprint}
+                 float(score)) for cid, score in slots]
+        return hits, {"index": idx.fingerprint, "dedup": None if dd is None else dd.overlay_id}

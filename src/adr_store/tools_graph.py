@@ -22,10 +22,12 @@ graph, the caller's view, the filters and the handle, logs the call and calls th
   by length, then node ids, then edge ids. A predicate written `^name` follows `name` edges
   backwards (dst to src). No node repeats in a path, so cycles end. Pages of `PATH_PAGE` paths.
 - `related(node or text, k)`: Personalized PageRank (`graph.ppr`) from the node, or from the
-  `graph_find(text)` nodes (weight `w_lex`) and the section nodes of the top `k_seed` chunks of
-  a search for the text (`w_dense` times the max-normalised score; a chunk in no section seeds
-  its document node); the top `k` (at most `RELATED_MAX`) section and unit nodes
-  (`RELATED_KINDS`) by mass.
+  text's seeds (`text_seeds`, shared with the `p5-ppr` harness system, spec §7): the visible
+  nodes whose labels occur in the text (`lexical_seeds`: a longest-first scan of its word
+  n-grams against the lexicon, weight `w_lex`) and the section nodes of the top `k_seed` hits
+  of `search` for the text, dedup on as `search` has it (`w_dense` times the max-normalised
+  score; a chunk in no section seeds its document node); the top `k` (at most `RELATED_MAX`)
+  section and unit nodes (`RELATED_KINDS`) by mass.
 
 A node id the caller cannot see is `UNKNOWN_NODE`, exactly as one that does not exist; the
 caller's view (not the filters) decides what is hidden, and the hidden ids a request named are
@@ -184,7 +186,7 @@ class Scope:
     """What a graph call reads: the graph, the caller's view of it (of `admitted`, the
     documents of the caller's access that the filters admit, None: every document), the
     caller's documents (None: no ACL layer), the build number the edges are read at and the
-    filters applied."""
+    filters applied (as a dict, and as the tools parsed them, `applied`)."""
 
     graph: Graph
     view: GraphView
@@ -192,6 +194,7 @@ class Scope:
     known_at: int
     filters: dict = field(default_factory=dict)
     admitted: frozenset[str] | None = None
+    applied: object = None      # the tools' parsed filters (`tools._Applied`), for the search
 
     @property
     def graph_id(self) -> str:
@@ -473,6 +476,72 @@ def dense_seeds(view: GraphView, hits: list[tuple[str, int, int, float]], w_dens
         if nid is not None:
             out[nid] = out.get(nid, 0.0) + w_dense * (score / top if top > 0 else 1.0)
     return out
+
+
+_MAX_WORDS: dict[str, int] = {}
+
+
+def _max_words(g: Graph) -> int:
+    """The most words a lexicon key of `g` has (memoised by graph id)."""
+    n = _MAX_WORDS.get(g.graph_id)
+    if n is None:
+        n = max((len(k.split()) for k in g.lexicon), default=0)
+        _MAX_WORDS[g.graph_id] = n
+    return n
+
+
+def lexical_seeds(g: Graph, view: GraphView, text: str) -> tuple[list[str], list[str]]:
+    """(the visible nodes whose labels occur in `text`, the lexicon's candidate nodes the scan
+    looked up, for the log's hidden ids). The text's whitespace-separated words are scanned for
+    word n-grams whose `lexicon_key` is a key of the graph's lexicon, longest first, then
+    leftmost; a match takes its words, so a shorter label inside it is not matched again
+    (non-overlapping). An n-gram matches only through a visible node having a visible label
+    with that key, so a hidden document's label takes no words (the scan on the view equals the
+    scan on the graph of the view's documents). N-grams of stop words alone are skipped. The
+    nodes in match order, each once."""
+    from adr_eval.retrieval.chunker import tokenize
+
+    words = text.split()
+    taken = [False] * len(words)
+    found: dict[str, None] = {}
+    candidates: set[str] = set()
+    labels: dict[str, set[str]] = {}
+    for n in range(min(_max_words(g), len(words)), 0, -1):
+        for i in range(len(words) - n + 1):
+            if any(taken[i:i + n]):
+                continue
+            gram = " ".join(words[i:i + n])
+            key = lexicon_key(gram)
+            ids = g.lexicon.get(key, ()) if key else ()
+            if not ids or not tokenize(gram):
+                continue
+            candidates.update(ids)
+            hit = []
+            for nid in ids:
+                node = view.nodes.get(nid)
+                if node is None:
+                    continue
+                if nid not in labels:
+                    labels[nid] = {lexicon_key(x) for x in node.labels}
+                if key in labels[nid]:
+                    hit.append(nid)
+            if hit:
+                taken[i:i + n] = [True] * n
+                found.update(dict.fromkeys(hit))
+    return list(found), sorted(candidates)
+
+
+def text_seeds(g: Graph, view: GraphView, text: str, hits: list[tuple[str, int, int, float]],
+               *, w_lex: float, w_dense: float) -> tuple[dict[str, float], list[str]]:
+    """(the seed weights of a text, §7: `w_lex` for each node `lexical_seeds` finds, plus
+    `dense_seeds` of `hits`, the top `k_seed` chunks of the search as (doc id, start, end,
+    score); the lexicon candidates, for the log). One function for `related(text=)` and the
+    `p5-ppr` harness system, so the two seed alike."""
+    found, candidates = lexical_seeds(g, view, text)
+    seeds = dict.fromkeys(found, w_lex)
+    for nid, w in dense_seeds(view, hits, w_dense).items():
+        seeds[nid] = seeds.get(nid, 0.0) + w
+    return seeds, candidates
 
 
 # -- layers -----------------------------------------------------------------------------------

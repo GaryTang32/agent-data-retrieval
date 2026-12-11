@@ -1,0 +1,23 @@
+{
+  "bench": {
+    "damping": 0.65,
+    "k_seed": 10,
+    "source": "default",
+    "w_dense": 1.0,
+    "w_lex": 1.0
+  },
+  "gov": {
+    "damping": 0.65,
+    "k_seed": 10,
+    "source": "default",
+    "w_dense": 1.0,
+    "w_lex": 1.0
+  },
+  "research": {
+    "damping": 0.65,
+    "k_seed": 10,
+    "source": "default",
+    "w_dense": 1.0,
+    "w_lex": 1.0
+  }
+}

@@ -99,7 +99,10 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     (`sim.tasks.TASKS_DIR`, which `adr-eval sim tasks --gen` writes and `load_tasks` reads),
     and the default output root of `adr-eval sim drawbridge` (`sim.agent.OUT_ROOT`) goes to the
     session directory's `runs` (N9).
-    The default output root of `adr-eval p4-retrieval` (`phase4.OUT_ROOT`) goes there too, and
+    The default output roots of `adr-eval p4-retrieval` and `adr-eval p5-retrieval`
+    (`phase4.OUT_ROOT`, `phase5.OUT_ROOT`) go there too, the PPR tuning file
+    (`phase5.TUNING_PATH`, which `adr-eval p5-tune` writes) is a fresh path per test (absent
+    until a test writes it: the defaults apply), and
     the unit-index tuning file (`units.index.TUNING_PATH`, which `adr-eval p4-tune` writes and
     the unit tools read) is a fresh file per test holding every corpus's default entry
     (`w = 1.0`, lexical-only), whatever the committed file says, so no test loads an embedding
@@ -163,6 +166,11 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     from adr_store.units import index as units_index
 
     monkeypatch.setattr(phase4, "OUT_ROOT", writable_state / "runs")
+    from adr_eval import phase5
+
+    monkeypatch.setattr(phase5, "OUT_ROOT", writable_state / "runs")
+    monkeypatch.setattr(phase5, "TUNING_PATH",
+                        tmp_path_factory.mktemp("graph-tuning") / "tuning.json")
     from adr_eval.sim import agent as sim_agent
     from adr_eval.sim import tasks as sim_tasks
 

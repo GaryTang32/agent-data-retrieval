@@ -1,0 +1,647 @@
+"""Phase 5 retrieval harness (spec §7, §14, ruling P11, constraint 3): the `p5-ppr` system, the
+metrics of every golden set it is measured on, and its dev-only tuning. No model is called here.
+The Phase 4 harness (`adr_eval.phase4`) is the model and is reused, not copied: pieces, the
+2,000-token cut, the `touches` recall, the chunk and unit systems and the rule and procedure
+scores are its own.
+
+**Golden sets** (`GOLDENS`, `load_items`):
+- `gov-graph`, `research-graph` (`GRAPH_DIRS`, Task 10's `golden.graph.GraphItem` lines): each
+  phrased item (`question` set) as a `P5Item` whose gold is its `gold_evidence`. Until Task 10
+  generates them they are absent: `GoldenMissing` (a `RunError`) says so, `adr-eval
+  p5-retrieval` reports the run skipped and `tune_ppr` leaves the set out.
+- `gov-rules`, `gov-procedures`, `bench-procedures`: `phase4.load_items` (`P4Item`s).
+- `gov-v0.2` (`V02_PATH`, the committed gov v0.2 items, rejected ones left out): `P5Item`s
+  whose gold is the item's `evidence`; `groups` are its evidence groups (`scoring.
+  evidence_groups`, the copies Phase 1 credits) when the gov corpus loads (`phase4._v01`), else
+  one group per span.
+
+**Systems** (`SYSTEMS`, `build_system5`). `p2-default`, `p4-units` and `p4-unit-search` are
+`phase4.build_system`'s, run as `run_p4` runs them (the same rankings for the same items);
+`p4-units` routes by item type (P21), so it runs on the rule and procedure sets only.
+`p5-pages` and `p5-communities` come with their layers (later tasks) and are refused until then.
+
+`p5-ppr` (`PprSystem`, §7) for one item, as `config["p2_caller"]` (`user:auditor`):
+1. **View.** The caller's visible subgraph of graph/HEAD (`graph.view.visible`, P8), of the
+   documents of the caller's access that `p2-default`'s filters for the item admit (its `as_of`,
+   P36), exactly as the graph tools scope a call (`Tools._graph_scope`).
+2. **Seeds** (`tools_graph.text_seeds`, the function `related(text=)` uses): the visible nodes
+   whose labels occur in the question, longest match first (`w_lex` each), and the section nodes
+   of the top `k_seed` chunks of `p2-default`'s ranking for the item (after its dedup;
+   `w_dense` times the score over the best score).
+3. **Walk.** `graph.ppr.ppr` on the view: `damping`, the per-predicate weights of
+   `config/graph/ppr.json`, `ITERATIONS` (30) fixed steps.
+4. **Rank.** The section and unit nodes (`tools_graph.RELATED_KINDS`) by mass, then id. A
+   section gives the chunks of the store's active index that start inside it (in document
+   order), a unit node its visible evidence spans; a piece lying inside a piece already given
+   is not given again, and a node with nothing new is passed over. Nodes are taken while fewer
+   than `depth` (`DEPTH`, 100) ranked items are out or their tokens are under `budget`.
+
+The parameters (`PARAMS`: `damping`, `w_lex`, `w_dense`, `k_seed`) are the corpus's entry of
+`config/graph/tuning.json` (`load_tuning`; `DEFAULT_PARAMS` when it has none), or
+`config["ppr_params"]` when given.
+
+**Metrics** (`score_item`, §14.2; tokens at the cut, `tokens`, everywhere):
+- `gov-graph`, `research-graph`: `recall`, evidence recall at 2,000 tokens: the share of
+  `gold_evidence` spans a piece of the cut touches (`evidence_recall` = `phase4.rule_recall`,
+  the Phase 0 `touches` rule; every piece type counts by the span it quotes).
+- `gov-rules`: `phase4.score_rule` (rule-ID recall at 2,000 tokens and its companions).
+- `gov-procedures`, `bench-procedures`: `phase4.score_procedure` (Hit@5 and its companions).
+- `gov-v0.2`: `recall` as for the graph sets, over the item's evidence spans; beside it
+  `recall@10` and `ndcg@10`, the Phase 1 functions (`scoring.retrieval_metrics`) over the
+  item's evidence groups and the first ten pieces of the ranked list (each piece standing for
+  a chunk: for `p2-default` they are its chunks). An item without evidence (`insufficient`) has
+  None for each.
+
+**Runs** (`run_p5`) write `<out_root>/<golden>-<system>-<split>-p5-<started>/p5.json` (config,
+summary, rows) under `runs/` (local, gitignored; `OUT_ROOT`, which the tests redirect).
+
+**Tuning** (`tune_ppr`, §7): every point of `PPR_GRID` (in `PARAMS` order, values as listed) is
+scored on the dev items of the goldens given, by the pooled mean of each set's headline metric
+(`HEADLINE`: evidence or rule-ID recall, Hit@5); the best mean wins, ties to the earlier point.
+The corpus's entry of `TUNING_PATH` is written with the parameters, `edge` (the names of those
+at the smallest or largest value of their grid: the 4A lesson), the score and the dev counts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import math
+import time
+from bisect import bisect_left
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Literal
+
+from adr_eval import phase4, runner
+from adr_eval.corpora import REPO_ROOT
+from adr_eval.models import Evidence
+from adr_eval.phase4 import (
+    DEPTH,
+    HIT_K,
+    RECALL_K,
+    TOKEN_BUDGET,
+    UNIT_DEPTH,
+    ChunkSystem,
+    Piece,
+    budget_cut,
+    n_tokens,
+    rule_recall,
+    score_procedure,
+    score_rule,
+    summarize,
+)
+from adr_eval.runner import RunError
+from adr_eval.scoring.retrieval_metrics import ndcg_at_k, recall_at_k
+
+SYSTEMS = ("p2-default", "p4-units", "p4-unit-search", "p5-ppr", "p5-pages", "p5-communities")
+GOLDENS = ("gov-graph", "research-graph", "gov-rules", "gov-procedures", "bench-procedures",
+           "gov-v0.2")
+CORPUS = {"gov-graph": "gov", "research-graph": "research", "gov-rules": "gov",
+          "gov-procedures": "gov", "bench-procedures": "bench", "gov-v0.2": "gov"}
+KIND = {"gov-graph": "evidence", "research-graph": "evidence", "gov-rules": "rule",
+        "gov-procedures": "procedure", "bench-procedures": "procedure", "gov-v0.2": "evidence"}
+HEADLINE = {"evidence": "recall", "rule": "recall", "procedure": f"hit@{HIT_K}"}
+EVIDENCE_METRICS = ("recall", "tokens")
+V02_METRICS = ("recall", "recall@10", "ndcg@10", "tokens")
+PROCEDURE_METRICS = (*phase4.PROCEDURE_METRICS, "tokens")
+PPR_GRID = {"damping": (0.5, 0.65, 0.8, 0.9), "w_lex": (0.0, 0.5, 1.0),
+            "w_dense": (0.5, 1.0), "k_seed": (5, 10, 20)}
+PARAMS = ("damping", "w_lex", "w_dense", "k_seed")
+DEFAULT_PARAMS = {"w_lex": 1.0, "w_dense": 1.0, "k_seed": 10, "damping": 0.65}
+LATER = {"p5-pages": "pages", "p5-communities": "communities"}
+GRAPH_DIRS = {"gov-graph": REPO_ROOT / "golden" / "gov-graph" / "v0.1",
+              "research-graph": REPO_ROOT / "golden" / "research-graph" / "v0.1"}
+V02_PATH = REPO_ROOT / "golden" / "gov" / "v0.2" / "items.jsonl"
+FORMAT = "p5-retrieval@1"
+OUT_ROOT = Path("runs")   # where `adr-eval p5-retrieval` writes by default (tests redirect it)
+TUNING_PATH = REPO_ROOT / "config" / "graph" / "tuning.json"
+
+
+class GoldenMissing(RunError):
+    """A golden set's items file is not there (the graph sets until Task 10 generates them)."""
+
+
+# -- items -------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class P5Item:
+    """An evidence item (the graph sets, gov v0.2) as the harness reads it."""
+
+    id: str
+    question: str
+    as_of: date | None
+    split: str
+    kind: Literal["evidence"] = "evidence"
+    gold: tuple[Evidence, ...] = ()                  # the spans recall counts
+    groups: tuple[tuple[Evidence, ...], ...] = ()    # gov v0.2: evidence groups (Recall@10)
+    template: str | None = None                      # graph sets: the item's template
+    part: str | None = None
+
+
+def golden_file(golden: str) -> Path:
+    if golden in GRAPH_DIRS:
+        return GRAPH_DIRS[golden] / "items.jsonl"
+    if golden == "gov-v0.2":
+        return V02_PATH
+    return phase4._golden_file(golden)
+
+
+def _missing(golden: str, path: Path) -> GoldenMissing:
+    how = ("Task 10's `adr-eval golden graph --gen` generates it" if golden in GRAPH_DIRS
+           else f"run `adr-eval golden {golden.split('-')[1]} --gen`" if golden != "gov-v0.2"
+           else "restore it from git")
+    return GoldenMissing(f"{path}: golden set {golden} not found; {how}")
+
+
+def _graph_item(obj: dict) -> P5Item | None:
+    if obj.get("question") is None:          # drawn but not phrased: not an item of the set
+        return None
+    gold = tuple(Evidence.model_validate(e) for e in obj["gold_evidence"])
+    as_of = obj.get("as_of")
+    return P5Item(obj["item_id"], obj["question"],
+                  date.fromisoformat(as_of) if isinstance(as_of, str) else as_of,
+                  obj["split"], gold=gold, groups=tuple((e,) for e in gold),
+                  template=obj.get("template"))
+
+
+def load_items(golden: str) -> list:
+    """The items of `golden` (`GOLDENS`), sorted by id: `P5Item`s for the evidence sets,
+    `phase4.P4Item`s for the rule and procedure sets (module docstring). `GoldenMissing` when
+    its items file is not there."""
+    from adr_eval.models import jsonl_lines
+    from adr_eval.models import load_items as load_golden_items
+
+    if golden not in GOLDENS:
+        raise RunError(f"unknown golden set {golden!r}; one of {', '.join(GOLDENS)}")
+    path = golden_file(golden)
+    if not path.is_file():
+        raise _missing(golden, path)
+    if KIND[golden] != "evidence":
+        return phase4.load_items(golden)
+    if golden in GRAPH_DIRS:
+        try:
+            rows = [json.loads(x) for x in jsonl_lines(path.read_text(encoding="utf-8"))]
+            items = [i for i in map(_graph_item, rows) if i is not None]
+        except (ValueError, KeyError, TypeError) as e:
+            raise RunError(f"{path}: not a graph golden set ({e})") from e
+        return sorted(items, key=lambda i: i.id)
+    items = [P5Item(i.id, i.question, i.as_of, i.split or "none", gold=tuple(i.evidence),
+                    groups=tuple((e,) for e in i.evidence))
+             for i in load_golden_items(path) if i.status != "rejected"]
+    return sorted(items, key=lambda i: i.id)
+
+
+def _with_groups(items: list[P5Item]) -> list[P5Item]:
+    """gov v0.2 items with their evidence groups (the copies Phase 1 credits) when the gov
+    corpus loads (`phase4._v01`), else as they are (one group per span)."""
+    _, _, groups = phase4._v01("gov", missing_ok=True)
+    groups = groups or {}
+    return [replace(i, groups=tuple(tuple(g) for g in groups[i.id])) if groups.get(i.id)
+            else i for i in items]
+
+
+# -- metrics -----------------------------------------------------------------------------------
+
+def evidence_recall(pieces: list[Piece], gold: list[Evidence]) -> float:
+    """The share of gold evidence spans a piece touches (`phase4.rule_recall`)."""
+    return rule_recall(pieces, gold)
+
+
+@dataclass(frozen=True)
+class _AsChunk:
+    chunk_id: str
+    doc_id: str
+    char_start: int
+    char_end: int
+
+
+def as_chunk(p: Piece) -> _AsChunk:
+    """A piece standing for a chunk in the Phase 1 metrics (its id names source and span)."""
+    return _AsChunk(f"{p.source}@{p.doc_id}:{p.char_start}-{p.char_end}", p.doc_id,
+                    p.char_start, p.char_end)
+
+
+def metrics_of(golden: str) -> tuple[str, ...]:
+    kind = KIND[golden]
+    if kind == "rule":
+        return phase4.RULE_METRICS
+    if kind == "procedure":
+        return PROCEDURE_METRICS
+    return V02_METRICS if golden == "gov-v0.2" else EVIDENCE_METRICS
+
+
+def score_item(golden: str, item, ranked: list[list[Piece]], *, sections: dict | None = None,
+               budget: int = TOKEN_BUDGET) -> dict:
+    """The row metrics of `item` of `golden` for a system's ranked items (module
+    docstring); `sections` (`phase4.irm_section_map`) keys the procedure sets' ranks."""
+    kind = KIND[golden]
+    if kind == "rule":
+        return score_rule(item, ranked, budget)
+    pieces = [p for it in ranked for p in it]
+    cut = budget_cut(pieces, budget)
+    tokens = sum(n_tokens(p.text) for p in cut)
+    if kind == "procedure":
+        return {**score_procedure(item, ranked, sections or {}), "tokens": tokens}
+    out = {"recall": evidence_recall(cut, list(item.gold)) if item.gold else None,
+           "tokens": tokens}
+    if golden == "gov-v0.2":
+        groups = [list(g) for g in item.groups]
+        top = [as_chunk(p) for p in pieces[:RECALL_K]]
+        out["recall@10"] = recall_at_k(top, groups, RECALL_K) if groups else None
+        out["ndcg@10"] = ndcg_at_k(top, groups, RECALL_K) if groups else None
+    return out
+
+
+def summarize5(rows: list[dict], golden: str) -> dict:
+    """Means of every metric of `golden` (each over the items where it is defined, with its
+    count), pooled, by part (rule items) or by template (the graph sets)."""
+    if KIND[golden] == "rule":
+        return summarize(rows, "rule")
+    keys = metrics_of(golden)
+
+    def block(rs: list[dict]) -> dict:
+        return {"n": len(rs),
+                **{k: phase4._mean([r["metrics"][k] for r in rs]) for k in keys},
+                "n_defined": {k: sum(r["metrics"][k] is not None for r in rs) for k in keys}}
+
+    out = {"pooled": block(rows)}
+    templates = sorted({r["template"] for r in rows if r.get("template")})
+    if templates:
+        out["by_template"] = {t: block([r for r in rows if r.get("template") == t])
+                              for t in templates}
+    return out
+
+
+# -- parameters --------------------------------------------------------------------------------
+
+def check_params(params: dict) -> dict:
+    """The four PPR parameters of `params` (others ignored), checked; RunError naming the
+    first bad one."""
+    out = {}
+    for k in PARAMS:
+        v = params.get(k) if isinstance(params, dict) else None
+        if k == "k_seed":
+            ok = isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= DEPTH
+        else:
+            ok = isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) \
+                and v >= 0 and (k != "damping" or v <= 1)
+        if not ok:
+            raise RunError(f"PPR parameter {k} must be "
+                           + (f"an integer from 1 to {DEPTH}" if k == "k_seed" else
+                              "a number from 0 to 1" if k == "damping" else
+                              "a number of at least 0") + f", got {v!r}")
+        out[k] = v
+    return {k: out[k] for k in DEFAULT_PARAMS}
+
+
+def _read_tuning(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise RunError(f"{path}: not readable JSON ({e})") from e
+    if not isinstance(data, dict):
+        raise RunError(f"{path}: expected an object of corpus entries")
+    return data
+
+
+def load_tuning(corpus: str, path: Path | None = None) -> dict:
+    """The PPR parameters of `corpus` in the tuning file (`TUNING_PATH`), checked;
+    `DEFAULT_PARAMS` when the file or the corpus's entry is absent."""
+    entry = _read_tuning(TUNING_PATH if path is None else Path(path)).get(corpus)
+    return dict(DEFAULT_PARAMS) if entry is None else check_params(entry)
+
+
+def write_tuning(corpus: str, entry: dict, path: Path | None = None) -> Path:
+    """Replace `corpus`'s entry of the tuning file (others kept); the path written."""
+    path = TUNING_PATH if path is None else Path(path)
+    data = _read_tuning(path)
+    data[corpus] = entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return path
+
+
+# -- the p5-ppr system -------------------------------------------------------------------------
+
+@dataclass
+class PprSystem:
+    """`p5-ppr` (module docstring) over the p2 store of a corpus, seeded from `base`
+    (`p2-default`)."""
+
+    name: str
+    base: ChunkSystem       # p2-default: the ranking the dense seeds come from
+    graph: object           # adr_store.graph.overlay.Graph: graph/HEAD of the store
+    params: dict            # PARAMS
+    weights: dict           # every predicate's weight (config/graph/ppr.json)
+    access: frozenset[str] | None   # the caller's documents (None: no ACL layer)
+    caller: str | None
+    budget: int = TOKEN_BUDGET
+    depth: int = DEPTH
+    as_of_applied: bool = True
+    cache: dict = field(default_factory=dict)   # shared by `with_params` copies
+
+    @property
+    def store(self):
+        return self.base.store
+
+    def with_params(self, params: dict) -> PprSystem:
+        """This system with other PPR parameters (the caches shared)."""
+        return replace(self, params=check_params(params))
+
+    def p2_hits(self, item) -> list[tuple[str, float]]:
+        """`p2-default`'s ranking for `item` (chunk id, score), deduped, at depth `DEPTH`."""
+        key = ("hits", item.question, item.as_of)
+        if key not in self.cache:
+            self.cache[key] = self.base.hits(item)
+        return self.cache[key]
+
+    def view(self, item):
+        """The caller's visible subgraph under `p2-default`'s filters for `item` (as
+        `Tools._graph_scope` makes it for a graph call)."""
+        from adr_store.applicability import load_overlay
+        from adr_store.graph import view as graph_view
+
+        f = self.base.base.filters_for(item.as_of)
+        key = ("view", json.dumps(f.to_dict(), sort_keys=True, default=str))
+        if key in self.cache:
+            return self.cache[key]
+        store = self.store
+        everything = store.doc_ids()
+        docs = everything if self.access is None else [d for d in everything
+                                                       if d in self.access]
+        hidden = self.access is not None and len(docs) < len(everything)
+        if "overlay" not in self.cache:
+            self.cache["overlay"] = load_overlay(store.path, store.snapshot_id)
+        overlay = self.cache["overlay"]
+        if overlay is None:
+            if f.needs_overlay():
+                raise RunError(f"{store.path}: no applicability overlay for the filters "
+                               f"{f.to_dict()}")
+            allowed = frozenset(docs) if hidden else None
+        else:
+            admitted, excluded = overlay.allowed_docs(docs, f)
+            allowed = admitted if excluded or hidden else None
+        view = graph_view.visible(self.graph, allowed, as_of=f.as_of,
+                                  include_superseded=f.include_superseded, known_at=None)
+        self.cache[key] = view
+        return view
+
+    def seeds(self, item) -> dict[str, float]:
+        """The seed weights for `item` (`tools_graph.text_seeds`, as `related(text=)`)."""
+        from adr_store import tools_graph as tg
+
+        chunks = self.base.base.chunks
+        hits = [(chunks[c].doc_id, chunks[c].char_start, chunks[c].char_end, float(s))
+                for c, s in self.p2_hits(item)[:self.params["k_seed"]]]
+        seeds, _ = tg.text_seeds(self.graph, self.view(item), item.question, hits,
+                                 w_lex=self.params["w_lex"], w_dense=self.params["w_dense"])
+        return seeds
+
+    def nodes(self, item) -> list[tuple[str, float]]:
+        """The visible section and unit nodes by PPR mass, then id."""
+        from adr_store import tools_graph as tg
+        from adr_store.graph.ppr import ppr
+
+        view = self.view(item)
+        return [(i, s) for i, s in ppr(view, self.seeds(item), damping=self.params["damping"],
+                                       weights=self.weights)
+                if view.nodes[i].kind in tg.RELATED_KINDS]
+
+    def _doc_chunks(self, doc_id: str) -> tuple[list[int], list[str]]:
+        """(the starts, the ids) of the index's chunks of `doc_id`, by (start, id)."""
+        if "by_doc" not in self.cache:
+            by: dict[str, list[tuple[int, str]]] = {}
+            for cid, c in self.base.base.chunks.items():
+                by.setdefault(c.doc_id, []).append((c.char_start, cid))
+            self.cache["by_doc"] = {d: ([s for s, _ in sorted(v)], [c for _, c in sorted(v)])
+                                    for d, v in by.items()}
+        return self.cache["by_doc"].get(doc_id, ([], []))
+
+    def _pieces(self, node) -> list[Piece]:
+        if node.kind == "section":
+            a = node.attrs
+            starts, ids = self._doc_chunks(a["doc_id"])
+            chunks = self.base.base.chunks
+            out = []
+            for cid in ids[bisect_left(starts, a["start"]):bisect_left(starts, a["end"])]:
+                c = chunks[cid]
+                out.append(Piece(c.doc_id, c.char_start, c.char_end,
+                                 self.base.text(c.doc_id, c.char_start, c.char_end), cid))
+            return out
+        return [Piece(r.doc_id, r.start, r.end, self.base.text(r.doc_id, r.start, r.end),
+                      node.node_id) for r in node.evidence]
+
+    def ranked_nodes(self, item) -> list[tuple[str, list[Piece]]]:
+        """(node id, its pieces) in rank order, cut as the module docstring says."""
+        view = self.view(item)
+        given: dict[str, list[tuple[int, int]]] = {}
+        out: list[tuple[str, list[Piece]]] = []
+        tokens = 0
+        for nid, _ in self.nodes(item):
+            if len(out) >= self.depth and tokens >= self.budget:
+                break
+            pieces = []
+            for p in self._pieces(view.nodes[nid]):
+                spans = given.setdefault(p.doc_id, [])
+                if any(a <= p.char_start and p.char_end <= b for a, b in spans):
+                    continue
+                spans.append((p.char_start, p.char_end))
+                pieces.append(p)
+            if pieces:
+                out.append((nid, pieces))
+                tokens += sum(n_tokens(p.text) for p in pieces)
+        return out
+
+    def ranked(self, item) -> list[list[Piece]]:
+        return [pieces for _, pieces in self.ranked_nodes(item)]
+
+    def run_config(self) -> dict:
+        from adr_store.graph.ppr import ITERATIONS
+
+        return {"params": dict(self.params), "predicate_weights": dict(self.weights),
+                "iterations": ITERATIONS, "graph": self.graph.graph_id,
+                "graph_seq": self.graph.manifest.seq, "caller": self.caller,
+                "budget": self.budget, "depth": self.depth, "as_of_applied": True,
+                "seeded_by": "p2-default", "p2_default": self.base.config()}
+
+    def config(self) -> dict:          # the run config, as the Phase 4 systems name it
+        return self.run_config()
+
+
+def build_system5(name: str, corpus: str, config: dict):
+    """The system `name` of `SYSTEMS` for `corpus` (module docstring)."""
+    if name not in SYSTEMS:
+        raise RunError(f"unknown system {name!r}; one of {', '.join(SYSTEMS)}")
+    if name in LATER:
+        raise RunError(f"{name} is not built yet: it needs the {LATER[name]} layer, which a "
+                       f"later Phase 5 task builds")
+    if name != "p5-ppr":
+        return phase4.build_system(name, corpus, config, "rule")   # kind: the scoped one only
+    from adr_store import handles
+    from adr_store.graph import view as graph_view
+    from adr_store.graph.model import GraphError
+    from adr_store.graph.ppr import load_ppr_config
+
+    base = phase4.build_system("p2-default", corpus, config, "rule")
+    store = base.store
+    graph_id = handles.graph_head(store.path, store.snapshot_id)
+    if graph_id is None:
+        raise RunError(f"{store.path}: no promoted graph for content snapshot "
+                       f"{store.snapshot_id[:12]}\nfix: `adr graph build` the store and "
+                       f"promote it")
+    try:
+        g = graph_view.load(store.path, graph_id)
+        weights = load_ppr_config().all_weights()
+    except (GraphError, ValueError) as e:
+        raise RunError(str(e)) from e
+    params = check_params(config["ppr_params"]) if config.get("ppr_params") else \
+        load_tuning(corpus)
+    searcher = base.base.searcher
+    access = searcher._access() if getattr(searcher, "acl", False) else None
+    return PprSystem(name, base, g, params, weights,
+                     None if access is None else frozenset(access.docs),
+                     getattr(searcher, "caller", None) if access is not None else None)
+
+
+# -- runs --------------------------------------------------------------------------------------
+
+def _items_for(golden: str) -> list:
+    items = load_items(golden)
+    return _with_groups(items) if golden == "gov-v0.2" else items
+
+
+def _row(golden: str, item, ranked: list[list[Piece]], built, sections: dict) -> dict:
+    metrics = score_item(golden, item, ranked, sections=sections)
+    row = {"item_id": item.id, "kind": KIND[golden], "part": getattr(item, "part", None),
+           "as_of": (item.as_of.isoformat() if item.as_of and built.as_of_applied else None),
+           "ranked": [it[0].source for it in ranked if it][:RECALL_K * 2], "metrics": metrics}
+    if getattr(item, "template", None):
+        row["template"] = item.template
+    if KIND[golden] == "procedure":
+        row["keys"] = phase4.item_keys(ranked, sections)[:RECALL_K * 2]
+    return row
+
+
+def run_p5(golden: str, system: str, split: Literal["dev", "test"], config: dict,
+           out_root: Path | None = None) -> Path:
+    """Run `system` over the `split` items of `golden` (module docstring); writes
+    `<out_root>/<run id>/p5.json` (`out_root` default `OUT_ROOT`) and returns the run
+    directory. `GoldenMissing` when the set is absent. No model is called."""
+    from adr_eval import systems
+
+    t0 = time.perf_counter()
+    started = datetime.now(UTC)
+    if golden not in GOLDENS:
+        raise RunError(f"unknown golden set {golden!r}; one of {', '.join(GOLDENS)}")
+    if system not in SYSTEMS:
+        raise RunError(f"unknown system {system!r}; one of {', '.join(SYSTEMS)}")
+    corpus, kind = CORPUS[golden], KIND[golden]
+    if system == "p4-units" and kind == "evidence":
+        raise RunError(f"p4-units routes rule and procedure sets only (P21); {golden} is "
+                       f"neither: use p4-unit-search")
+    items = [i for i in _items_for(golden) if i.split == split]
+    if not items:
+        raise RunError(f"{golden}: no items in split {split!r}")
+    built = build_system5(system, corpus, config)
+    sections = phase4.irm_section_map(built.store) if kind == "procedure" else {}
+    rows = [_row(golden, item, built.ranked(item), built, sections) for item in items]
+    out_root = OUT_ROOT if out_root is None else Path(out_root)
+    run_dir = runner._new_run_dir(out_root, f"{golden}-{system}-{split}-p5-{started:%Y%m%dT%H%M%S}")
+    gfile = golden_file(golden)
+    store_path = systems.p2_store_dir(config, corpus)
+    cfg = {"run_id": run_dir.name, "format": FORMAT, "golden": golden, "corpus": corpus,
+           "kind": kind, "system": system, "split": split, "n_items": len(items),
+           "budget": TOKEN_BUDGET, "depth": DEPTH, "unit_depth": UNIT_DEPTH, "hit_k": HIT_K,
+           "store": runner._display_path(store_path), "store_snapshot": built.store.snapshot_id,
+           "caller": config.get("p2_caller"), "system_config": built.config(),
+           "golden_file": runner._display_path(gfile),
+           "golden_sha256": hashlib.sha256(gfile.read_bytes()).hexdigest(),
+           "started": started.isoformat(), "finished": datetime.now(UTC).isoformat(),
+           "wall_clock_s": round(time.perf_counter() - t0, 1)}
+    data = {"config": cfg, "summary": summarize5(rows, golden), "rows": rows}
+    (run_dir / "p5.json").write_text(json.dumps(data, indent=2, sort_keys=True) + "\n",
+                                     encoding="utf-8")
+    return run_dir
+
+
+def load_run(run: Path) -> dict:
+    run = Path(run)
+    path = run / "p5.json" if run.is_dir() else run
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise RunError(f"{run}: not a p5-retrieval run (p5.json)") from e
+    if data.get("config", {}).get("format") != FORMAT:
+        raise RunError(f"{run}: not a p5-retrieval run of format {FORMAT}")
+    return data
+
+
+# -- tuning (dev only) -------------------------------------------------------------------------
+
+def grid_points() -> list[dict]:
+    """Every point of `PPR_GRID`, in `PARAMS` order with each parameter's values as listed
+    (the last parameter varies fastest)."""
+    return [dict(zip(PARAMS, combo, strict=True))
+            for combo in itertools.product(*(PPR_GRID[k] for k in PARAMS))]
+
+
+def tune_ppr(corpus: str, goldens: tuple[str, ...], *, config: dict | None = None,
+             path: Path | None = None, report: dict | None = None) -> dict:
+    """Tune `p5-ppr` for `corpus` on the dev items of `goldens` (module docstring) and write
+    the corpus's entry of the tuning file (`path`, default `TUNING_PATH`); the entry. A set
+    whose items are absent is left out (`report["skipped"]`); RunError when no dev item is
+    left. Test items are never read for a score."""
+    goldens = list(dict.fromkeys(goldens))
+    bad = [g for g in goldens if g not in GOLDENS]
+    if not goldens or bad:
+        raise RunError(f"tune_ppr takes golden sets of {', '.join(GOLDENS)}, got "
+                       f"{', '.join(goldens) or 'none'}")
+    other = [g for g in goldens if CORPUS[g] != corpus]
+    if other:
+        raise RunError(f"{', '.join(other)} are not of {corpus} (of "
+                       f"{', '.join(sorted({CORPUS[g] for g in other}))})")
+    config = runner.load_config() if config is None else config
+    dev: dict[str, list] = {}
+    skipped: dict[str, str] = {}
+    for g in goldens:
+        try:
+            every = _items_for(g)
+        except GoldenMissing as e:
+            skipped[g] = str(e)
+            continue
+        dev[g] = [i for i in every if i.split == "dev"]
+    if not any(dev.values()):
+        raise RunError(f"no dev items in {', '.join(goldens)}"
+                       + "".join(f"\n  {g}: {why}" for g, why in skipped.items()))
+    system = build_system5("p5-ppr", corpus, config)
+    sections = (phase4.irm_section_map(system.store)
+                if any(KIND[g] == "procedure" for g in dev) else {})
+    best, best_score = None, None
+    for params in grid_points():
+        s = system.with_params(params)
+        vals = []
+        for g, items in dev.items():
+            for item in items:
+                v = score_item(g, item, s.ranked(item), sections=sections)[HEADLINE[KIND[g]]]
+                if v is not None:
+                    vals.append(float(v))
+        if not vals:
+            raise RunError(f"no dev item of {', '.join(dev)} has a gold to score")
+        mean = sum(vals) / len(vals)
+        if best_score is None or mean > best_score:          # ties keep the earlier point
+            best, best_score = params, mean
+    edge = [k for k in PARAMS if best[k] in (min(PPR_GRID[k]), max(PPR_GRID[k]))]
+    entry = {**best, "edge": edge, "score": best_score, "source": "tuned",
+             "dev": {g: len(items) for g, items in dev.items()},
+             "metric": {g: HEADLINE[KIND[g]] for g in dev},
+             "grid": {k: list(PPR_GRID[k]) for k in PARAMS}}
+    written = write_tuning(corpus, entry, path)
+    if report is not None:
+        report.update(corpus=corpus, skipped=skipped, path=str(written),
+                      points=len(grid_points()), graph=system.graph.graph_id)
+    return entry

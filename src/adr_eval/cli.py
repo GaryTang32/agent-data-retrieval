@@ -22,7 +22,7 @@ from typing import get_args
 
 from pydantic import ValidationError
 
-from adr_eval import phase4, runner, systems
+from adr_eval import phase4, phase5, runner, systems
 from adr_eval.cache import Cache
 from adr_eval.corpora.base import ExtractionError, HashMismatch
 from adr_eval.corpora.registry import (
@@ -759,6 +759,44 @@ def _p4_retrieval(a: argparse.Namespace) -> int:
         shown = ", ".join(f"{k} {p[k]:.3f}" for k in phase4.PROCEDURE_METRICS)
     print(f"{out / run_id} (p4-retrieval): {p['n']} items; {shown}; wall-clock "
           f"{time.perf_counter() - t0:.1f} s")
+    return 0
+
+
+def _p5_retrieval(a: argparse.Namespace) -> int:
+    """`adr-eval p5-retrieval --golden G --system S --split SPLIT`: one Phase 5 retrieval run
+    (`phase5.run_p5`; no model call), written under --out (default runs/). A golden set that is
+    not there yet (the graph sets before Task 10) is reported skipped."""
+    t0 = time.perf_counter()
+    out = phase5.OUT_ROOT if a.out is None else a.out
+    try:
+        run_dir = phase5.run_p5(a.golden, a.system, a.split, runner.load_config(), out)
+    except phase5.GoldenMissing as e:
+        print(f"skipped {a.golden} ({a.system}, {a.split}): {e}")
+        return 0
+    data = phase5.load_run(run_dir)
+    p = data["summary"]["pooled"]
+    shown = ", ".join(f"{k} {'-' if p[k] is None else f'{p[k]:.3f}'}"
+                      for k in phase5.metrics_of(a.golden) if k != "tokens")
+    tokens = p.get("tokens")
+    print(f"{run_dir} (p5-retrieval): {p['n']} items; {shown}; tokens "
+          f"{'-' if tokens is None else f'{tokens:.1f}'}; wall-clock "
+          f"{time.perf_counter() - t0:.1f} s")
+    return 0
+
+
+def _p5_tune(a: argparse.Namespace) -> int:
+    """`adr-eval p5-tune --corpus C --golden G [--golden G2]`: tune `p5-ppr` on the dev items
+    (`phase5.tune_ppr`) and write the corpus's entry of the tuning file (--out, default
+    config/graph/tuning.json). No model call."""
+    report: dict = {}
+    entry = phase5.tune_ppr(a.corpus, tuple(a.golden), config=runner.load_config(),
+                            path=a.out, report=report)
+    params = ", ".join(f"{k} {entry[k]}" for k in phase5.PARAMS)
+    print(f"{a.corpus}: {params}; dev mean {entry['score']:.4f} over {entry['dev']} "
+          f"({report['points']} grid points); written to {report['path']}")
+    print(f"  at a grid edge: {', '.join(entry['edge']) or 'none'}")
+    for g, why in report["skipped"].items():
+        print(f"  skipped {g}: {why}")
     return 0
 
 
@@ -2528,6 +2566,27 @@ def _parser() -> argparse.ArgumentParser:
                    help="the tuning file (default config/units/tuning.json)")
     p.add_argument("--emb-cache", type=Path, default=None, help="embedding cache directory")
     p.set_defaults(fn=_p4_tune)
+
+    p = sub.add_parser("p5-retrieval",
+                       help="Phase 5 retrieval run (no model calls): p5-ppr or a reference "
+                            "system over one golden set (graph evidence recall at 2,000 "
+                            "tokens, rule-ID recall, Hit@5, gov v0.2 evidence recall)")
+    p.add_argument("--golden", required=True, choices=phase5.GOLDENS)
+    p.add_argument("--system", required=True, choices=phase5.SYSTEMS)
+    p.add_argument("--split", choices=("dev", "test"), default="test")
+    p.add_argument("--out", type=Path, default=None, help="run output root (default runs)")
+    p.set_defaults(fn=_p5_retrieval)
+
+    p = sub.add_parser("p5-tune",
+                       help="tune p5-ppr (damping, w_lex, w_dense, k_seed) on dev items over a "
+                            "fixed grid and write the corpus's entry of the tuning file, edge "
+                            "values flagged (no model calls)")
+    p.add_argument("--corpus", required=True, choices=sorted(set(phase5.CORPUS.values())))
+    p.add_argument("--golden", action="append", required=True, choices=phase5.GOLDENS,
+                   help="golden sets of the corpus whose dev items score the grid")
+    p.add_argument("--out", type=Path, default=None,
+                   help="the tuning file (default config/graph/tuning.json)")
+    p.set_defaults(fn=_p5_tune)
 
     p = sub.add_parser("graph-update",
                        help="T5 (Phase 5 §5.5): ten seeded 1%% edits of a store, each in a "

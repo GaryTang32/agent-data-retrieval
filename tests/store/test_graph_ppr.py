@@ -141,3 +141,20 @@ def test_ppr_config_refuses_a_bad_file(tmp_path):
         p.write_text(json.dumps({**good, **change}), encoding="utf-8")
         with pytest.raises(ValueError):
             load_ppr_config(p)
+
+
+def test_adjacency_cache_changes_no_float(tiny_view, monkeypatch):
+    """The adjacency kept per (view, weights) gives the walk of a fresh build, bit for bit,
+    for other weights and other views alike (Task 6: the harness walks one view many times)."""
+    other = {"contains": 2.0}
+    first = ppr(tiny_view, {"a": 1.0}, damping=0.65, weights=WEIGHTS)
+    swapped = ppr(tiny_view, {"a": 1.0}, damping=0.65, weights=other)
+    assert swapped != first
+    again = view_of("tiny", *tiny_graph())        # an equal view, another object
+    assert ppr(again, {"a": 1.0}, damping=0.65, weights=WEIGHTS) == first
+    assert ppr(tiny_view, {"a": 1.0}, damping=0.65, weights=WEIGHTS) == first
+    monkeypatch.setattr(ppr_mod, "ADJ_CACHE", 0)            # nothing kept: built every time
+    ppr_mod._ADJ.clear()
+    assert ppr(tiny_view, {"a": 1.0}, damping=0.65, weights=WEIGHTS) == first
+    assert ppr(tiny_view, {"a": 1.0}, damping=0.65, weights=other) == swapped
+    assert not ppr_mod._ADJ

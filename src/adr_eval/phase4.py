@@ -341,18 +341,21 @@ class ChunkSystem:
             self._text[doc_id] = self.store.text(doc_id)
         return self._text[doc_id][start:end]
 
-    def ranked(self, item: P4Item) -> list[list[Piece]]:
+    def hits(self, item: P4Item) -> list[tuple[str, float]]:
+        """(chunk id, score) of the base system's ranking for `item` at depth `DEPTH`, before
+        the scope (`p5-ppr` seeds from `p2-default`'s)."""
         if self.as_of_applied:
             b = self.base
             res = b.searcher.search(item.question, top=DEPTH, filters=b.filters_for(item.as_of),
                                     dedup=b.spec.dedup)
-            ids = [h.chunk_id for h in res.hits]
-        else:
-            ids = [c for c, _ in self.base.index.retrieve(item.question, fusion="linear",
-                                                          w=self.base.w, top=DEPTH)]
+            return [(h.chunk_id, h.score) for h in res.hits]
+        return list(self.base.index.retrieve(item.question, fusion="linear", w=self.base.w,
+                                             top=DEPTH))
+
+    def ranked(self, item: P4Item) -> list[list[Piece]]:
         chunks = self.base.chunks
         out = []
-        for c in ids:
+        for c, _ in self.hits(item):
             ch = chunks[c]
             p = Piece(ch.doc_id, ch.char_start, ch.char_end,
                       self.text(ch.doc_id, ch.char_start, ch.char_end), c)
