@@ -67,6 +67,7 @@ class Predicate(BaseModel):
     name: str
     domain: tuple[str, ...]
     range: tuple[str, ...]
+    cardinality: Literal["one_to_one", "many_to_one", "one_to_many", "many_to_many"]
     versioned: bool
     source: str
 

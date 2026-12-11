@@ -72,7 +72,7 @@ class BuiltGraph:
     units_id: str | None
     shards: dict[str, tuple[list[Node], list[Edge]]]
     cross: dict[str, list[Edge]]
-    predicates_sha256: str = "0" * 64
+    predicates_sha256: str
     code_version: str = CODE_VERSION
 
 
@@ -134,7 +134,8 @@ def write_graph(store_path: Path, built: BuiltGraph,
     is refused (GraphError). The same edge id twice in one build is refused."""
     old = load_graph(store_path, parent, history=True) if parent else None
     seq = old.manifest.seq + 1 if old else 1
-    prev = {e.edge_id: e for e in old.edges} if old else {}
+    prev = {e.edge_id: e for e in old.edges if e.recorded_to is None} if old else {}
+    closed = [e for e in old.edges if e.recorded_to is not None] if old else []
     seen: set[str] = set()
 
     def stamp(e: Edge) -> Edge:
@@ -142,7 +143,7 @@ def write_graph(store_path: Path, built: BuiltGraph,
             raise GraphError(f"edge {e.edge_id!r} is in the build twice")
         seen.add(e.edge_id)
         p = prev.get(e.edge_id)
-        keep = p.recorded_from if p is not None and p.recorded_to is None else seq
+        keep = p.recorded_from if p is not None else seq
         return e.model_copy(update={"recorded_from": keep, "recorded_to": None})
 
     files: dict[str, bytes] = {}
@@ -150,7 +151,8 @@ def write_graph(store_path: Path, built: BuiltGraph,
     shards: dict[str, ShardFile] = {}
     for doc_id, (ns, es) in sorted(built.shards.items()):
         for n in ns:
-            nodes.setdefault(n.node_id, n)
+            if nodes.setdefault(n.node_id, n) != n:
+                raise GraphError(f"node {n.node_id!r} is defined twice with different content")
         sf, data = _file(f"shards/{_sha256(doc_id.encode())[:16]}.jsonl",
                          _shard_lines(ns, [stamp(e) for e in es]))
         shards[doc_id] = sf
@@ -162,11 +164,13 @@ def write_graph(store_path: Path, built: BuiltGraph,
         sf, data = _file(f"cross/{key}.jsonl", _edge_lines([stamp(e) for e in es]))
         cross[key] = sf
         files[sf.path] = data
-    gone = [e.model_copy(update={"recorded_to": seq}) if e.recorded_to is None else e
+    gone = [e.model_copy(update={"recorded_to": seq})
             for i, e in sorted(prev.items()) if i not in seen]
+    kept = sorted(closed + gone, key=lambda e: (e.edge_id, e.recorded_from))
     history = None
-    if gone:
-        history, data = _file("history.jsonl", _edge_lines(gone))
+    if kept:
+        history, data = _file("history.jsonl", [_json({"edge": e.model_dump(mode="json")})
+                                                for e in kept])
         files[history.path] = data
     lex: dict[str, set[str]] = {}
     for n in nodes.values():
@@ -180,7 +184,7 @@ def write_graph(store_path: Path, built: BuiltGraph,
         units_id=built.units_id, predicates_sha256=built.predicates_sha256,
         code_version=built.code_version, seq=seq, parent=parent, shards=shards, cross=cross,
         history=history, lexicon=lexicon,
-        counts={"nodes": len(nodes), "edges": len(seen), "history": len(gone),
+        counts={"nodes": len(nodes), "edges": len(seen), "history": len(kept),
                 "shards": len(shards), "cross": len(cross), "labels": len(lex)})
     mdata = _json(manifest.model_dump(mode="json"))
     graph_id = _sha256(mdata)

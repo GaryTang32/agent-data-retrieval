@@ -9,7 +9,8 @@
       "section"
     ],
     "versioned": true,
-    "source": "element trees, irm_sections"
+    "source": "element trees, irm_sections",
+    "cardinality": "one_to_many"
   },
   {
     "name": "cites",
@@ -20,7 +21,8 @@
       "provision"
     ],
     "versioned": true,
-    "source": "cross_refs (resolved only)"
+    "source": "cross_refs (resolved only)",
+    "cardinality": "many_to_many"
   },
   {
     "name": "exception_of",
@@ -31,7 +33,8 @@
       "provision"
     ],
     "versioned": true,
-    "source": "closure"
+    "source": "closure",
+    "cardinality": "many_to_many"
   },
   {
     "name": "context_of",
@@ -42,7 +45,8 @@
       "provision"
     ],
     "versioned": true,
-    "source": "closure"
+    "source": "closure",
+    "cardinality": "many_to_many"
   },
   {
     "name": "defines",
@@ -53,7 +57,8 @@
       "concept"
     ],
     "versioned": true,
-    "source": "closure, defined_terms"
+    "source": "closure, defined_terms",
+    "cardinality": "many_to_many"
   },
   {
     "name": "uses_term",
@@ -64,7 +69,8 @@
       "concept"
     ],
     "versioned": true,
-    "source": "closure, defined_terms"
+    "source": "closure, defined_terms",
+    "cardinality": "many_to_many"
   },
   {
     "name": "supersedes",
@@ -85,7 +91,8 @@
       "table_record"
     ],
     "versioned": true,
-    "source": "applicability overlay, envelopes"
+    "source": "applicability overlay, envelopes",
+    "cardinality": "one_to_one"
   },
   {
     "name": "amends_part",
@@ -96,7 +103,8 @@
       "cfr_part"
     ],
     "versioned": false,
-    "source": "Phase 3 tables"
+    "source": "Phase 3 tables",
+    "cardinality": "many_to_many"
   },
   {
     "name": "issued_by",
@@ -107,7 +115,8 @@
       "agency"
     ],
     "versioned": false,
-    "source": "Phase 3 tables"
+    "source": "Phase 3 tables",
+    "cardinality": "many_to_many"
   },
   {
     "name": "in_docket",
@@ -118,7 +127,8 @@
       "docket"
     ],
     "versioned": false,
-    "source": "Phase 3 tables"
+    "source": "Phase 3 tables",
+    "cardinality": "many_to_one"
   },
   {
     "name": "part_of_agency",
@@ -129,7 +139,8 @@
       "agency"
     ],
     "versioned": false,
-    "source": "Phase 3 tables"
+    "source": "Phase 3 tables",
+    "cardinality": "many_to_one"
   },
   {
     "name": "names_waterway",
@@ -141,7 +152,8 @@
       "waterway"
     ],
     "versioned": false,
-    "source": "waterways"
+    "source": "waterways",
+    "cardinality": "many_to_many"
   },
   {
     "name": "authored_by",
@@ -152,7 +164,8 @@
       "author"
     ],
     "versioned": false,
-    "source": "Phase 3 tables, manifest"
+    "source": "Phase 3 tables, manifest",
+    "cardinality": "many_to_many"
   },
   {
     "name": "published_in",
@@ -163,7 +176,8 @@
       "venue"
     ],
     "versioned": false,
-    "source": "Phase 3 tables, manifest"
+    "source": "Phase 3 tables, manifest",
+    "cardinality": "many_to_one"
   },
   {
     "name": "in_topic",
@@ -174,7 +188,8 @@
       "topic"
     ],
     "versioned": false,
-    "source": "Phase 3 tables, manifest"
+    "source": "Phase 3 tables, manifest",
+    "cardinality": "many_to_many"
   },
   {
     "name": "also_listed_in",
@@ -185,7 +200,8 @@
       "topic"
     ],
     "versioned": false,
-    "source": "Phase 3 tables, manifest"
+    "source": "Phase 3 tables, manifest",
+    "cardinality": "many_to_many"
   },
   {
     "name": "cites_paper",
@@ -197,7 +213,8 @@
       "paper"
     ],
     "versioned": false,
-    "source": "regex on arXiv id or DOI"
+    "source": "regex on arXiv id or DOI",
+    "cardinality": "many_to_many"
   },
   {
     "name": "next_step",
@@ -208,7 +225,8 @@
       "step"
     ],
     "versioned": false,
-    "source": "procedure IR"
+    "source": "procedure IR",
+    "cardinality": "many_to_many"
   },
   {
     "name": "calls_system",
@@ -219,7 +237,8 @@
       "system_code"
     ],
     "versioned": false,
-    "source": "procedure IR"
+    "source": "procedure IR",
+    "cardinality": "many_to_many"
   },
   {
     "name": "calls_procedure",
@@ -230,7 +249,8 @@
       "procedure"
     ],
     "versioned": false,
-    "source": "procedure IR"
+    "source": "procedure IR",
+    "cardinality": "many_to_many"
   },
   {
     "name": "mentions",
@@ -247,7 +267,8 @@
       "user"
     ],
     "versioned": false,
-    "source": "regex"
+    "source": "regex",
+    "cardinality": "many_to_many"
   },
   {
     "name": "near_duplicate_of",
@@ -258,7 +279,8 @@
       "section"
     ],
     "versioned": false,
-    "source": "dedup overlay (section level)"
+    "source": "dedup overlay (section level)",
+    "cardinality": "many_to_many"
   },
   {
     "name": "has_unit",
@@ -273,6 +295,7 @@
       "table_record"
     ],
     "versioned": true,
-    "source": "unit envelopes"
+    "source": "unit envelopes",
+    "cardinality": "one_to_many"
   }
 ]
