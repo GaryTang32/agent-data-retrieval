@@ -1423,22 +1423,42 @@ def _print_graph_counts(g: graph_overlay.Graph) -> None:
 
 def _graph_build(a: argparse.Namespace) -> int:
     """`adr graph build`: the graph of units/HEAD (and tables/HEAD) by code, written as a
-    candidate whose parent is graph/HEAD; graph/HEAD does not move."""
+    candidate whose parent is graph/HEAD; graph/HEAD does not move. With `--since GRAPH_ID`,
+    built incrementally from that build (`graph.incremental`), which is then its parent."""
+    from adr_store.graph import incremental
+
     inputs = graph_build.graph_inputs(a.store)
-    built = graph_build.build_graph(inputs)
     head = graph_overlay.read_graph_head(a.store)
-    graph_id, m = graph_overlay.write_graph(a.store, built, head)
+    cost = None
+    if a.since is not None:
+        built, cost = incremental.build_incremental(inputs, a.since)
+        parent = a.since
+    else:
+        built, parent = graph_build.build_graph(inputs), head
+    graph_id, m = graph_overlay.write_graph(a.store, built, parent)
     if a.json:
-        print(json.dumps({"graph_id": graph_id, "head": head,
-                          "manifest": m.model_dump(mode="json")}, indent=2, ensure_ascii=False))
+        out = {"graph_id": graph_id, "head": head, "manifest": m.model_dump(mode="json")}
+        if cost is not None:
+            out["update"] = {"rows_recomputed": cost.rows_recomputed,
+                             "rows_total": cost.rows_total, "ratio": cost.ratio,
+                             "shards_rebuilt": list(cost.shards_rebuilt),
+                             "cross_rebuilt": list(cost.cross_rebuilt),
+                             "docs_processed": len(cost.docs_processed),
+                             "seconds": round(cost.seconds, 3)}
+        print(json.dumps(out, indent=2, ensure_ascii=False))
         return 0
     print(graph_id)
     print(f"candidate graph of {m.corpus} for snapshot {m.snapshot[:12]} (units "
           f"{m.units_id[:12] if m.units_id else 'none'}, tables "
           f"{m.tables_id[:12] if m.tables_id else 'none'}): build {m.seq}, parent "
-          f"{head[:12] if head else 'none'}; {m.counts['shards']} shard(s); graph/HEAD "
+          f"{parent[:12] if parent else 'none'}; {m.counts['shards']} shard(s); graph/HEAD "
           f"{'is this build' if head == graph_id else head[:12] if head else 'none'} "
           f"(a build never moves it)")
+    if cost is not None:
+        print(f"  incremental since {a.since[:12]}: {len(cost.shards_rebuilt)} shard(s) and "
+              f"{len(cost.cross_rebuilt)} cross shard(s) rebuilt, {len(cost.docs_processed)} "
+              f"document(s) processed; rows recomputed {cost.rows_recomputed} of "
+              f"{cost.rows_total} ({100 * cost.ratio:.2f}%) in {cost.seconds:.1f} s")
     _print_graph_counts(graph_overlay.load_graph(a.store, graph_id))
     return 0
 
@@ -2307,6 +2327,9 @@ def _parser() -> argparse.ArgumentParser:
     grb = gr_sub.add_parser("build", help="build the graph by code as a candidate (graph/HEAD "
                                           "does not move)")
     grb.add_argument("--store", type=Path, required=True, help="store directory")
+    grb.add_argument("--since", default=None, metavar="GRAPH_ID",
+                     help="build incrementally from this build (then its parent): only the "
+                          "shards the documents added or removed since then reach are rebuilt")
     grb.add_argument("--json", action="store_true", help="print the result as JSON")
     grb.set_defaults(fn=_graph_build)
     grs = gr_sub.add_parser("stats", help="nodes per kind and edges per predicate of a graph "

@@ -13,6 +13,10 @@
   the edge depends on (those whose id or DOI matched, and the citing paper's row): a hidden
   manifest hides the edge, which would otherwise say the id is in the catalogue (P8). The
   edges are therefore in cross shards.
+
+Both honour `ctx.docs`: a table row is processed when its document is in it; a document's
+reference list when the document is, or when a catalogue row's document is (every citation's
+evidence names catalogue rows).
 """
 
 from __future__ import annotations
@@ -38,7 +42,7 @@ def papers(ctx: SourceCtx) -> Emitted:
     edges: list[Edge] = []
     for r in ctx.tables.get("papers", []):
         row, span = r.row, prov_span(r.prov.get("id"))
-        if span is None:
+        if span is None or not ctx.touches(r.doc_id):
             continue
         paper = node_id("paper", row["id"])
         nodes.append(node("paper", row["id"], [row.get("title"), row["id"]], [span],
@@ -56,6 +60,8 @@ def papers(ctx: SourceCtx) -> Emitted:
                 nodes.append(node("topic", topic, [topic], [at]))
                 edges.append(edge(ctx, "also_listed_in", paper, node_id("topic", topic), [at]))
     for r in ctx.tables.get("paper_authors", []):
+        if not ctx.touches(r.doc_id):
+            continue
         row = r.row
         at = prov_span(r.prov.get("raw")) or prov_span(r.prov.get("id"))
         if not row.get("author_id") or at is None:
@@ -103,8 +109,13 @@ def paper_citations(ctx: SourceCtx) -> Emitted:
     cfg = load_patterns()["citations"]
     pats = cfg["compiled"]
     arxiv, doi, files = _catalogue(ctx)
+    rows_docs = {s.doc_id for index in (arxiv, doi, files) for rows in index.values()
+                 for spans in rows.values() for s in spans}
+    every = ctx.touches(*rows_docs)     # every edge's evidence names catalogue rows
     edges: list[Edge] = []
     for d in ctx.store.doc_ids():
+        if not (every or ctx.touches(d)):
+            continue
         src = ctx.store.source(d)
         regions = _regions(ctx, d, cfg["scan"].get(src.format))
         if not regions:

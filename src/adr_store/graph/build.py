@@ -9,9 +9,13 @@ edges (one id) are kept once. The result must pass `check_graph`. A node is stor
 of its home document (a document node its own, a section its document's, any other node the
 first document of its evidence); an edge whose evidence lies in one document in that
 document's shard, any other in the cross shard keyed by the first 16 hex of the SHA-256 of its
-sorted evidence document ids, one per line. `docs` restricts the shards returned to those
-documents and the cross shards that touch them (incremental builds, Task 3); the whole graph is
-still built and checked. No model is called and nothing depends on the clock or on hash order.
+sorted evidence document ids, one per line. `build_graph(docs=...)` restricts the shards
+returned to those documents and the cross shards that touch them; the whole graph is still
+built and checked. The builders themselves honour `SourceCtx.docs` (incremental builds,
+`incremental.py`): with a set of documents they process only the records, units, table rows and
+chunks needed to emit every node and edge whose evidence (for a document or section node, its
+own document) touches one of them, and may emit more; `run_sources` runs them unchecked. No
+model is called and nothing depends on the clock or on hash order.
 Every mutable input is recorded in `Inputs` and the manifest: the units and tables ids, the
 active index and dedup overlay whose chunks the near-duplicates lift (None only when absent;
 a damaged or mismatched one fails the build) and the hash of the pattern file.
@@ -119,9 +123,14 @@ class SourceCtx:
     tables: dict[str, list[RowRecord]]
     applicability: Applicability | None
     dedup: DedupOverlay | None
-    docs: frozenset[str] | None          # None: every document; else only these (Task 3)
+    docs: frozenset[str] | None          # None: every document; else what touches these
     chunks: Mapping[str, StoreChunk] = field(default_factory=dict)  # the dedup overlay's
     cache: dict[str, Any] = field(default_factory=dict)             # per-build memo
+
+    def touches(self, *doc_ids: str) -> bool:
+        """Whether a builder must emit what is stated in (or depends on) these documents:
+        always without `docs`, else when one of them is in `docs`."""
+        return self.docs is None or any(d in self.docs for d in doc_ids)
 
     def text(self, doc_id: str) -> str:
         texts = self.cache.setdefault("texts", {})
@@ -224,20 +233,44 @@ def _sources() -> dict[str, tuple[Callable[[SourceCtx], Emitted], ...]]:
 SOURCES: dict[str, tuple[Callable[[SourceCtx], Emitted], ...]] = _sources()
 
 
+def run_sources(ctx: SourceCtx) -> tuple[dict[str, Node], dict[str, Edge]]:
+    """Every source builder of the corpus on `ctx`, in `SOURCES` order: the merged nodes and
+    the edges by id, unchecked (with `ctx.docs` an edge may name a node not emitted)."""
+    if ctx.inputs.corpus not in SOURCES:
+        raise GraphError(f"no graph sources for corpus {ctx.inputs.corpus!r}")
+    all_nodes: list[Node] = []
+    edges: dict[str, Edge] = {}
+    for source in SOURCES[ctx.inputs.corpus]:
+        ns, es = source(ctx)
+        all_nodes += ns
+        for e in es:
+            edges.setdefault(e.edge_id, e)
+    return merge_nodes(all_nodes), edges
+
+
+def built_graph(inputs: Inputs, shards: Mapping[str, tuple[list[Node], list[Edge]]],
+                cross: Mapping[str, list[Edge]]) -> BuiltGraph:
+    """A `BuiltGraph` of `inputs` holding these shards and cross shards, in canonical order
+    (keys sorted; nodes by node id, edges by edge id, as `write_graph` writes them)."""
+    def by_id(es: list[Edge]) -> list[Edge]:
+        return sorted(es, key=lambda e: e.edge_id)
+
+    return BuiltGraph(corpus=inputs.corpus, snapshot=inputs.snapshot,
+                      tables_id=inputs.tables_id, units_id=inputs.units_id,
+                      shards={k: (sorted(shards[k][0], key=lambda n: n.node_id),
+                                  by_id(shards[k][1])) for k in sorted(shards)},
+                      cross={k: by_id(cross[k]) for k in sorted(cross)},
+                      predicates_sha256=predicates_sha256(),
+                      patterns_sha256=inputs.patterns_sha256,
+                      index_fingerprint=inputs.index_fingerprint, dedup_id=inputs.dedup_id)
+
+
 def build_graph(inputs: Inputs, *, docs: frozenset[str] | None = None) -> BuiltGraph:
     """The graph of `inputs` by code (module docstring); `docs` restricts the shards returned."""
     if inputs.corpus not in SOURCES:
         raise GraphError(f"no graph sources for corpus {inputs.corpus!r}")
     preds = load_predicates()
-    ctx = load_ctx(inputs, docs)
-    all_nodes: list[Node] = []
-    edges: dict[str, Edge] = {}
-    for source in SOURCES[inputs.corpus]:
-        ns, es = source(ctx)
-        all_nodes += ns
-        for e in es:
-            edges.setdefault(e.edge_id, e)
-    nodes = merge_nodes(all_nodes)
+    nodes, edges = run_sources(load_ctx(inputs))
     check_graph(nodes, edges.values(), preds)
     shards: dict[str, tuple[list[Node], list[Edge]]] = {}
     cross: dict[str, list[Edge]] = {}
@@ -252,10 +285,4 @@ def build_graph(inputs: Inputs, *, docs: frozenset[str] | None = None) -> BuiltG
                 shards.setdefault(d, ([], []))[1].append(e)
         elif docs is None or any(x.doc_id in docs for x in e.evidence):
             cross.setdefault(cross_key(e), []).append(e)
-    return BuiltGraph(corpus=inputs.corpus, snapshot=inputs.snapshot,
-                      tables_id=inputs.tables_id, units_id=inputs.units_id,
-                      shards={k: shards[k] for k in sorted(shards)},
-                      cross={k: cross[k] for k in sorted(cross)},
-                      predicates_sha256=predicates_sha256(),
-                      patterns_sha256=inputs.patterns_sha256,
-                      index_fingerprint=inputs.index_fingerprint, dedup_id=inputs.dedup_id)
+    return built_graph(inputs, shards, cross)

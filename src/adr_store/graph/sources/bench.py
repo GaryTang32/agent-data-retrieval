@@ -32,6 +32,8 @@ def mentions(ctx: SourceCtx) -> Emitted:
     names = load_patterns()["corpora"]["bench"]["patterns"]
     nodes, edges = [], []
     for d in ctx.store.doc_ids():
+        if not ctx.touches(d):
+            continue
         ns, es = mentions_in(ctx, doc_node_id(d), d, 0, len(ctx.text(d)), names)
         nodes += ns
         edges += es

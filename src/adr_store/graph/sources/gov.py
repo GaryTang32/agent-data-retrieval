@@ -21,6 +21,9 @@
 - `procedures`: the IRM procedure steps (`common.procedure_steps`) and `mentions` of IRM
   sections, forms and letters in each step's text (`patterns.json`, P6; a letter is a `form`
   node).
+
+Each builder honours `ctx.docs` (a card is processed when its document or a closure entry's
+is in it, a table row when its document is; a row's cell spans are in its document).
 """
 
 from __future__ import annotations
@@ -92,9 +95,9 @@ def provisions_and_closure(ctx: SourceCtx) -> Emitted:
     for u in sorted(cards.values(), key=lambda c: c.unit_id):
         src = unit_node_id(u)
         here = first_ref(u)
-        if here is None:
-            continue
         closure = u.body.get("closure", [])
+        if here is None or not ctx.touches(u.doc_id, *(e["doc_id"] for e in closure)):
+            continue
         for x in u.body.get("cross_refs", []):
             if x["resolution"] != "resolved":
                 continue
@@ -148,6 +151,8 @@ def fr_links(ctx: SourceCtx) -> Emitted:
     edges: list[Edge] = []
     numbers = _fr_ids(ctx)
     for r in ctx.tables.get("fr_documents", []):
+        if not ctx.touches(r.doc_id):
+            continue
         span = prov_span(r.prov.get("id"))
         if r.row.get("id") is None or span is None:
             continue
@@ -157,6 +162,8 @@ def fr_links(ctx: SourceCtx) -> Emitted:
     def link(table: str, id_col: str, kind: str, predicate: str, label_col: str,
              span_col: str) -> None:
         for r in ctx.tables.get(table, []):
+            if not ctx.touches(r.doc_id):
+                continue
             number, key, span = numbers.get(r.doc_id), r.row.get(id_col), prov_span(
                 r.prov.get(span_col))
             if number is None or key is None or span is None:
@@ -170,7 +177,8 @@ def fr_links(ctx: SourceCtx) -> Emitted:
     link("fr_dockets", "docket_id", "docket", "in_docket", "docket", "docket")
     by_doc: dict[str, list[RowRecord]] = {}
     for r in ctx.tables.get("fr_agencies", []):
-        by_doc.setdefault(r.doc_id, []).append(r)
+        if ctx.touches(r.doc_id):
+            by_doc.setdefault(r.doc_id, []).append(r)
     for rows in by_doc.values():
         for r in rows:
             parent_id = r.row.get("parent_id")
@@ -195,6 +203,8 @@ def waterways(ctx: SourceCtx) -> Emitted:
     named: dict[str, tuple[str, set[str], list[EvidenceRef]]] = {}
     for w in ctx.tables.get("waterways", []):
         row, doc = w.row, w.doc_id
+        if not ctx.touches(doc):
+            continue
         found: list[tuple[str, EvidenceRef]] = []
         if row["source_table"] == "fr_documents":
             fr = fr_rows.get(doc)

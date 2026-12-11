@@ -23,6 +23,10 @@ unit id and step id, with `next_step`, `calls_system` to the step's system or co
 and, for a procedure in another document, that procedure's span) and `mentions_in` (the
 `patterns.json` matches in a span, P6).
 
+Every builder honours `ctx.docs` (`SourceCtx.touches`): with a set of documents it skips the
+documents, units, applicability records and chunk pairs none of whose evidence documents is in
+it, so it emits at least every node and edge whose evidence touches the set.
+
 Valid time (P10, `evidence_time`): the Phase 2 envelope of the evidence document
 (`valid_reason="envelope"`); for evidence in several documents, the intersection of their
 intervals, except that `supersedes` holds over the newer (source) version's interval and
@@ -221,6 +225,8 @@ def structure(ctx: SourceCtx) -> Emitted:
     nodes: list[Node] = []
     edges: list[Edge] = []
     for d in ctx.store.doc_ids():
+        if not ctx.touches(d):
+            continue
         src = ctx.store.source(d)
         title = document_title(src, ctx.store.elements(d), ctx.text(d))
         nodes.append(node("document", d, [title], doc_id=d, uri=src.uri))
@@ -248,7 +254,7 @@ def units_nodes(ctx: SourceCtx) -> Emitted:
     edges: list[Edge] = []
     for u in ctx.units:
         r = first_ref(u)
-        if r is None:
+        if r is None or not ctx.touches(*(x.doc_id for x in u.source_refs)):
             continue
         refs = [ev(x.doc_id, x.start, x.end) for x in u.source_refs]
         nid = unit_node_id(u)
@@ -266,7 +272,7 @@ def supersedes(ctx: SourceCtx) -> Emitted:
     edges: list[Edge] = []
     if ctx.applicability is not None:
         for d, env in sorted(ctx.applicability.records.items()):
-            if env.supersedes is None:
+            if env.supersedes is None or not ctx.touches(d, env.supersedes):
                 continue
             old = env.supersedes
             edges.append(edge(ctx, "supersedes", doc_node_id(d), doc_node_id(old), [
@@ -278,7 +284,7 @@ def supersedes(ctx: SourceCtx) -> Emitted:
             continue
         src, dst = unit_node_id(u), unit_node_id(older)
         a, b = first_ref(u), first_ref(older)
-        if src == dst or a is None or b is None:
+        if src == dst or a is None or b is None or not ctx.touches(a.doc_id, b.doc_id):
             continue
         edges.append(edge(ctx, "supersedes", src, dst, [a, b]))
     return [], edges
@@ -291,7 +297,7 @@ def near_duplicates(ctx: SourceCtx) -> Emitted:
     for c in ctx.dedup.clusters:
         for i, j, _ in c.edges:
             a, b = ctx.chunks.get(c.members[i]), ctx.chunks.get(c.members[j])
-            if a is None or b is None:
+            if a is None or b is None or not ctx.touches(a.doc_id, b.doc_id):
                 continue
             sa = section_of(ctx, a.doc_id, a.char_start, a.char_end)
             sb = section_of(ctx, b.doc_id, b.char_start, b.char_end)
@@ -335,7 +341,7 @@ def procedure_steps(ctx: SourceCtx) -> tuple[list[Node], list[Edge], list[tuple[
         by_ref.setdefault(u.canonical_ref, []).append(u)
     for u in procs:
         whole = first_ref(u)
-        if whole is None:
+        if whole is None or not ctx.touches(u.doc_id, *_targets(u, by_ref)):
             continue
         own = {s["id"]: ev(u.doc_id, *s["span"]) for s in u.body["steps"] if s.get("span")}
         ids = {s["id"] for s in u.body["steps"]}
@@ -371,6 +377,12 @@ def procedure_steps(ctx: SourceCtx) -> tuple[list[Node], list[Edge], list[tuple[
                     edges.append(edge(ctx, "calls_procedure", sid, unit_node_id(target),
                                       [*span, *across]))
     return nodes, edges, kept
+
+
+def _targets(u: Unit, by_ref: dict[str, list[Unit]]) -> list[str]:
+    """The documents of the procedures a procedure's steps call (`calls_procedure` evidence)."""
+    return [r.doc_id for s in u.body["steps"] if s.get("subprocedure_ref")
+            for t in by_ref.get(s["subprocedure_ref"], []) if (r := first_ref(t)) is not None]
 
 
 def mention_key(match: str, how: str) -> str:

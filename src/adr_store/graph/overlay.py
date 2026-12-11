@@ -265,6 +265,27 @@ def load_graph(store_path: Path, graph_id: str, *, history: bool = False) -> Gra
     return Graph(graph_id=graph_id, manifest=m, nodes=nodes, edges=tuple(edges), lexicon=lex)
 
 
+def load_graph_shards(store_path: Path, graph_id: str
+                      ) -> tuple[GraphManifest, dict[str, tuple[list[Node], list[Edge]]],
+                                 dict[str, list[Edge]]]:
+    """The manifest of `graph_id` and its shards as stored, one file at a time: (manifest,
+    doc_id -> (nodes, edges), cross key -> edges). Edges keep their recorded time."""
+    m = load_graph_manifest(store_path, graph_id)
+    directory = _build_dir(store_path, graph_id)
+    shards: dict[str, tuple[list[Node], list[Edge]]] = {}
+    for doc_id, f in m.shards.items():
+        nodes: dict[str, Node] = {}
+        edges: list[Edge] = []
+        _rows(_read_file(directory, f), nodes, edges)
+        shards[doc_id] = (list(nodes.values()), edges)
+    cross: dict[str, list[Edge]] = {}
+    for key, f in m.cross.items():
+        edges = []
+        _rows(_read_file(directory, f), {}, edges)
+        cross[key] = edges
+    return m, shards, cross
+
+
 def read_graph_head(store_path: Path) -> str | None:
     """The graph id in `<store>/graph/HEAD` when it names a build that loads, else None."""
     try:

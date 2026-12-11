@@ -325,7 +325,7 @@ def test_calls_procedure_across_documents_names_the_target():
     local = sample_unit("procedure", ref="IRM 1.3", text="Step three.", doc_id=D1,
                         body={"steps": []})
     ctx = SimpleNamespace(units=[caller, other, local], applicability=None, cache={},
-                          text=texts.__getitem__)
+                          text=texts.__getitem__, touches=lambda *docs: True)
     _, edges, _ = procedure_steps(ctx)
     calls = {e.dst: e for e in edges if e.predicate == "calls_procedure"}
     far = calls[node_id("procedure", other.unit_id)]

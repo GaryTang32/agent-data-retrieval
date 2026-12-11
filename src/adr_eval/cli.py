@@ -761,6 +761,31 @@ def _p4_retrieval(a: argparse.Namespace) -> int:
     return 0
 
 
+def _graph_update(a: argparse.Namespace) -> int:
+    """`adr-eval graph-update --store S --scratch DIR`: T5 (`graph.incremental.t5_run`), its
+    totals written to --out (default DIR/t5.json) and summarised."""
+    from adr_store.graph.incremental import t5_run
+
+    if a.draws < 1:
+        raise runner.RunError("--draws must be at least 1")
+    from adr_store.store import StoreError
+
+    try:
+        res = t5_run(a.store, a.scratch, a.draws, a.base_seed, gov_config=a.gov_config)
+    except StoreError as e:            # GraphError included: what blocked the measure
+        raise runner.RunError(str(e)) from e
+    out = a.scratch / "t5.json" if a.out is None else a.out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(res, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"{out} (graph-update, {res['corpus']}): {len(res['draws'])} draw(s) of "
+          f"{res['per_draw']} of {res['eligible']} document(s) ({len(res['excluded'])} "
+          f"excluded); rows recomputed median {100 * res['median_ratio']:.2f}%, max "
+          f"{100 * res['max_ratio']:.2f}%; locality {'ok' if res['locality_ok'] else 'BROKEN'}"
+          f"; identical to a full build {'yes' if res['identical'] else 'NO'}; T5 "
+          f"{'passed' if res['passed'] else 'failed'}")
+    return 0 if res["locality_ok"] and res["identical"] else 1
+
+
 def _p4_dir(name: str, out: Path) -> Path:
     d = Path(name) if Path(name).is_dir() else out / name
     if not (d / "p4.json").is_file():
@@ -2366,6 +2391,24 @@ def _parser() -> argparse.ArgumentParser:
                    help="the tuning file (default config/units/tuning.json)")
     p.add_argument("--emb-cache", type=Path, default=None, help="embedding cache directory")
     p.set_defaults(fn=_p4_tune)
+
+    p = sub.add_parser("graph-update",
+                       help="T5 (Phase 5 §5.5): ten seeded 1%% edits of a store, each in a "
+                            "scratch copy, built incrementally and in full (no model calls); "
+                            "writes the totals")
+    p.add_argument("--store", type=Path, required=True,
+                   help="the store (never written: every edit is in a copy under --scratch)")
+    p.add_argument("--scratch", type=Path, required=True,
+                   help="an empty or new directory for the copies")
+    p.add_argument("--draws", type=int, default=10, help="number of seeded draws (default 10)")
+    p.add_argument("--base-seed", type=int, default=20261108,
+                   help="the first draw's seed; draw i uses base + i (default 20261108)")
+    p.add_argument("--gov-config", type=Path, default=None,
+                   help="the gov config the applicability overlay was derived under (default "
+                        "corpora/gov/config.json)")
+    p.add_argument("--out", type=Path, default=None,
+                   help="where to write the totals (default SCRATCH/t5.json)")
+    p.set_defaults(fn=_graph_update)
 
     p = sub.add_parser("p3-q2",
                        help="Phase 3 Q2: a p3-typed gov-tables test run against a "
