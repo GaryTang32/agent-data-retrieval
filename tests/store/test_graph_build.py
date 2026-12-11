@@ -216,16 +216,30 @@ def test_valid_time_from_envelope_and_open_for_research(gov_store, research_stor
     assert any(shard_key(e) is None for e in research)     # cites_paper: several documents
 
 
-def test_valid_time_of_evidence_in_several_documents_is_the_intersection(gov_store):
-    """A near-duplicate across the two 117 versions holds where both are in force: from the
-    newer's start to the older's end, here the empty interval at 2026-06-26."""
+def test_valid_time_of_evidence_in_several_documents(gov_store, research_store):
+    """Several evidence documents: `supersedes` holds over the newer version's interval and
+    is admitted inside it; a near-duplicate across versions over the union of both; any
+    other relation over the intersection (research's cites_paper: no valid time)."""
     g = built(gov_store)
-    across = [e for e in edges_of(g, "near_duplicate_of") + edges_of(g, "supersedes")
-              if {r.doc_id for r in e.evidence} == {DOC_117_OLD, DOC_117_NEW}]
-    assert across and all((e.valid_from, e.valid_to, e.valid_reason) == (
-        date(2026, 6, 26), date(2026, 6, 26), "envelope") for e in across)
-    assert not any(in_force(e, date(2025, 9, 1)) or in_force(e, date(2026, 7, 1))
-                   for e in across)
+
+    def across(pred: str) -> list:
+        return [e for e in edges_of(g, pred)
+                if {r.doc_id for r in e.evidence} == {DOC_117_OLD, DOC_117_NEW}]
+
+    sup = across("supersedes")
+    assert sup and all(e.evidence[0].doc_id == DOC_117_NEW for e in sup)
+    assert all((e.valid_from, e.valid_to, e.valid_reason) == (
+        date(2026, 6, 26), None, "envelope") for e in sup)
+    assert all(in_force(e, date(2026, 7, 1)) and not in_force(e, date(2025, 9, 1))
+               for e in sup)
+    dups = across("near_duplicate_of")
+    assert dups and all((e.valid_from, e.valid_to, e.valid_reason) == (
+        date(2025, 6, 27), None, "envelope") for e in dups)
+    assert all(in_force(e, date(2025, 9, 1)) and in_force(e, date(2026, 7, 1)) for e in dups)
+    cites = edges_of(built(research_store), "cites_paper")
+    assert cites and all(len({r.doc_id for r in e.evidence}) == 2 and (
+        e.valid_from, e.valid_to, e.valid_reason) == (None, None, "no_valid_time")
+        for e in cites)
 
 
 def _slice(store: Store, r) -> str:
@@ -442,3 +456,28 @@ def test_build_refuses_without_units_head(tmp_path, capsys):
     assert cli.main(["graph", "build", "--store", str(store.path)]) == 2
     assert "NO_UNITS" in capsys.readouterr().err
     assert not (store.path / "graph").exists()
+
+
+def test_evidence_time_rules_by_predicate():
+    from types import SimpleNamespace
+
+    from adr_store.graph.model import EvidenceRef
+    from adr_store.graph.sources.common import evidence_time
+
+    def env(a, b):
+        return SimpleNamespace(valid_from=a, valid_to=b)
+
+    d1, d2, d3, d4 = date(2024, 1, 1), date(2025, 1, 1), date(2026, 1, 1), date(2027, 1, 1)
+    ctx = SimpleNamespace(applicability=SimpleNamespace(records={
+        "old": env(d1, d3), "new": env(d2, None), "late": env(d4, None),
+        "none": env(None, None)}))
+    ev = [EvidenceRef(doc_id="new", start=0, end=1), EvidenceRef(doc_id="old", start=0, end=1)]
+    assert evidence_time(ctx, ev) == (d2, d3, "envelope")                  # intersection
+    assert evidence_time(ctx, ev, "supersedes") == (d2, None, "envelope")  # the newer's
+    assert evidence_time(ctx, ev, "near_duplicate_of") == (d1, None, "envelope")   # union
+    apart = [EvidenceRef(doc_id="late", start=0, end=1), ev[1]]
+    assert evidence_time(ctx, apart) == (d4, d4, "envelope")     # empty: clamped at its start
+    mixed = [ev[0], EvidenceRef(doc_id="none", start=0, end=1)]
+    for pred in ("", "near_duplicate_of"):
+        assert evidence_time(ctx, mixed, pred) == (None, None, "no_valid_time")
+    assert evidence_time(ctx, mixed, "supersedes") == (d2, None, "envelope")

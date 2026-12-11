@@ -25,9 +25,10 @@ and, for a procedure in another document, that procedure's span) and `mentions_i
 
 Valid time (P10, `evidence_time`): the Phase 2 envelope of the evidence document
 (`valid_reason="envelope"`); for evidence in several documents, the intersection of their
-intervals (so `supersedes` between consecutive versions, and a near-duplicate across them, is
-the empty interval at the newer version's start). Open with `"no_valid_time"` when any evidence
-document's envelope has no dates (research, bench) or there is none.
+intervals, except that `supersedes` holds over the newer (source) version's interval and
+`near_duplicate_of` over the union of its documents' intervals. Open with `"no_valid_time"`
+when an evidence document's envelope (for `supersedes`, the newer's) has no dates (research,
+bench) or there is none.
 """
 
 from __future__ import annotations
@@ -84,16 +85,29 @@ def valid_time(ctx: SourceCtx, doc_id: str) -> tuple[date | None, date | None, s
     return env.valid_from, env.valid_to, "envelope"
 
 
-def evidence_time(ctx: SourceCtx, evidence) -> tuple[date | None, date | None, str]:
-    """The valid time of a relation with this evidence: the intersection of its documents'
-    intervals (latest valid_from, earliest valid_to; an empty intersection is the empty
-    interval at its valid_from), "envelope" only when every document has one."""
+def evidence_time(ctx: SourceCtx, evidence, predicate: str = ""
+                  ) -> tuple[date | None, date | None, str]:
+    """The valid time of a relation with this evidence (module docstring): one document's
+    envelope; for several, the intersection of their intervals (latest valid_from, earliest
+    valid_to; an empty one is the empty interval at its valid_from), except `supersedes`,
+    which holds over the newer (source, first) document's interval, and `near_duplicate_of`,
+    over the union (earliest valid_from, latest valid_to, open when any end is). "envelope"
+    only when every document has one (for `supersedes`, the newer)."""
+    if predicate == "supersedes":
+        return valid_time(ctx, evidence[0].doc_id)
     times = [valid_time(ctx, d) for d in sorted({e.doc_id for e in evidence})]
     if any(r == "no_valid_time" for _, _, r in times):
         return None, None, "no_valid_time"
-    froms = [f for f, _, _ in times if f is not None]
-    tos = [t for _, t, _ in times if t is not None]
-    vf, vt = (max(froms) if froms else None), (min(tos) if tos else None)
+    froms = [f for f, _, _ in times]
+    tos = [t for _, t, _ in times]
+    if predicate == "near_duplicate_of":
+        vf = None if None in froms else min(froms)
+        vt = None if None in tos else max(tos)
+        return vf, vt, "envelope"
+    known_from = [f for f in froms if f is not None]
+    known_to = [t for t in tos if t is not None]
+    vf = max(known_from) if known_from else None
+    vt = min(known_to) if known_to else None
     if vf is not None and vt is not None and vt < vf:
         vt = vf
     return vf, vt, "envelope"
@@ -111,7 +125,7 @@ def edge(ctx: SourceCtx, predicate: str, src: str, dst: str,
     """An edge whose valid time is `evidence_time` of its evidence; `recorded_from` is
     stamped by `write_graph`."""
     evidence = tuple(evidence)
-    vf, vt, reason = evidence_time(ctx, evidence)
+    vf, vt, reason = evidence_time(ctx, evidence, predicate)
     return Edge(edge_id=edge_id(predicate, src, dst, evidence), predicate=predicate, src=src,
                 dst=dst, evidence=evidence, valid_from=vf, valid_to=vt, valid_reason=reason,
                 recorded_from=0)
