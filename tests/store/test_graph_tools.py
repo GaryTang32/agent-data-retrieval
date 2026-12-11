@@ -546,3 +546,31 @@ def test_default_view_matches_dates(gov_store):
     """`date` values: the edges' valid times are ISO strings in results."""
     res = tools_as(gov_store).graph_neighbors(FR1)
     assert all(date.fromisoformat(e.valid_from) for e in res.edges)
+
+
+def test_refusals_after_the_graph_resolves_name_it(gov_store, tmp_path):            # S2
+    """The graph is resolved before any argument is checked: an argument refusal's log line
+    names the graph; a refusal before it resolves (no graph) logs `graph: null`."""
+    t = tools_as(gov_store)
+    head = read_graph_head(gov_store.path)
+    for call in (lambda: t.graph_neighbors(FR1, ["nope"]),
+                 lambda: t.graph_neighbors(FR1, cursor="x"),
+                 lambda: t.graph_neighbors(FR1, direction="up"),
+                 lambda: t.graph_paths(FR1, ["cites"], max_hops=9),
+                 lambda: t.graph_paths(FR1, ["cites"] * 4),
+                 lambda: t.related(FR1, k=99),
+                 lambda: t.related(FR1, text="x"),
+                 lambda: t.graph_find("x", kinds=["nope"]),
+                 lambda: t.graph_find(3),
+                 lambda: t.graph_neighbors(FR1, known_at=0),
+                 lambda: t.graph_neighbors(FR1, as_of="yesterday")):
+        with pytest.raises(ToolError):
+            call()
+        line = log_lines(gov_store.path)[-1]
+        assert line["error"] and line["graph"] == head, line["error"]
+    path = _copy(gov_store, tmp_path / "s")
+    bare = tools.Tools(path, acl=True, caller=AUDITOR, clock=lambda: NOW)
+    with pytest.raises(ToolError) as e:
+        bare.graph_neighbors(FR1, ["nope"])         # no graph: refused before the arguments
+    assert str(e.value).startswith("no promoted graph")
+    assert log_lines(path)[-1]["graph"] is None

@@ -264,7 +264,9 @@ otherwise), or the handle's graph (`tools_graph.NO_HANDLE_GRAPH` for a handle wi
 filters are applied first and the caller's view next (`_graph_scope`): the tools see only the
 visible subgraph (`graph.view.visible`, P8), where a hidden node does not exist. What they compute
 is in `adr_store.tools_graph`. Log lines carry `graph`, `filters` and `applicability` beside the
-Phase 2 fields; node ids a request named that the caller cannot see go to `not_visible`.
+Phase 2 fields; node ids a request named that the caller cannot see go to `not_visible`. The
+graph is resolved before any argument is checked, so `graph` is null only on a refusal before it
+resolves (an ACL denial, no graph, a handle without one or a refused handle).
 """
 
 from __future__ import annotations
@@ -2852,11 +2854,13 @@ class Tools:
     def _graph_fields() -> dict:
         return {"graph": None, "filters": None, "applicability": None}
 
-    def _graph_scope(self, fields: dict, as_of: object, include_superseded: object,
-                     known_at: object) -> tg.Scope:
-        """The graph the call reads (logged in `fields`): the handle's, or `graph/HEAD` when
-        it is of the call's content snapshot and the store's units (never a fallback to
-        HEAD); the filters applied, then the caller's view of it at build `known_at`."""
+    def _graph_id(self, fields: dict) -> str:
+        """The id of the graph the call reads (logged in `fields`): the handle's, or
+        `graph/HEAD` when it is of the call's content snapshot and the store's units (never a
+        fallback to HEAD). Resolved first, before any argument is checked, so every line
+        written after it (an answer or any later refusal) names the graph (S2)."""
+        if "graph" in self._memo:
+            return self._memo["graph"]
         if self._pin is not None:
             graph_id = self._pin.graph
             if graph_id is None:
@@ -2866,6 +2870,13 @@ class Tools:
             if graph_id is None:
                 raise ToolError(tg.NO_GRAPH.format(self.snapshot[:12]))
         fields["graph"] = self._memo["graph"] = graph_id
+        return graph_id
+
+    def _graph_scope(self, fields: dict, as_of: object, include_superseded: object,
+                     known_at: object) -> tg.Scope:
+        """The graph the call reads (`_graph_id`), loaded; the filters applied, then the
+        caller's view of it at build `known_at`."""
+        graph_id = self._graph_id(fields)
         try:
             g = graph_view.load(self.store_path, graph_id)
         except GraphError as e:
@@ -2896,6 +2907,7 @@ class Tools:
         fields = self._graph_fields()
 
         def run():
+            self._graph_id(fields)
             _must_be_str(text, "text")
             wanted = tg.kinds_arg(kinds)
             sc = self._graph_scope(fields, as_of, include_superseded, known_at)
@@ -2923,6 +2935,7 @@ class Tools:
         fields = self._graph_fields()
 
         def run():
+            self._graph_id(fields)
             if direction not in tg.DIRECTIONS:
                 raise ToolError(f"direction must be one of {', '.join(tg.DIRECTIONS)}, got "
                                 f"{_filters_arg(direction)!r}")
@@ -2960,6 +2973,7 @@ class Tools:
         fields = self._graph_fields()
 
         def run():
+            self._graph_id(fields)
             if isinstance(max_hops, bool) or not isinstance(max_hops, int) or \
                     not 1 <= max_hops <= tg.MAX_HOPS:
                 raise ToolError(f"max_hops must be from 1 to {tg.MAX_HOPS}, got "
@@ -3001,6 +3015,7 @@ class Tools:
         fields = self._graph_fields()
 
         def run():
+            self._graph_id(fields)
             if (node is None) == (text is None):
                 raise ToolError("give a node or a text, not both")
             _must_be_str(text, "text", optional=True)
