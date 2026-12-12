@@ -1,0 +1,454 @@
+"""The agent comparisons G and N (Phase 5 spec §12, §15, §16.1 T2; Task 12), with a stub agent
+only: no model is called. The store is `graph_fixtures.make_gov_graph_store` (per-document access
+synced at `T0`, a lexical index, its graph at graph/HEAD); every tool call runs as the auditor at
+`NOW`, so the ACL stays fresh and `keep_fresh` re-syncs nothing. The stub agent
+(`stub_agent`) is a `CachedStubClient` that finds the item by its question in the rendered
+transcript, counts the replies already given, and answers with `script(item, turn, system,
+user)` (a dict is sent as JSON, a string as it is)."""
+
+from __future__ import annotations
+
+import difflib
+import json
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("mcp")
+
+from adr_eval import agent5  # noqa: E402
+from adr_eval.cache import Cache  # noqa: E402
+from adr_eval.golden import graph as gg  # noqa: E402
+from adr_eval.golden import units as gu  # noqa: E402
+from adr_eval.llm import CachedStubClient  # noqa: E402
+from adr_eval.models import Evidence, Provenance  # noqa: E402
+from adr_store import tools  # noqa: E402
+from adr_store.tables.extract import metered_client  # noqa: E402
+from adr_store.units.ecfr import provisions  # noqa: E402
+from tests.store.graph_fixtures import DOC_117_NEW, make_gov_graph_store  # noqa: E402
+from tests.store.tables_fixtures import T0  # noqa: E402
+
+NOW = T0 + timedelta(minutes=1)
+
+
+# -- fixtures --------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def gov(tmp_path_factory):
+    """(the gov graph store's path, its ACL directory, its ACL policy)."""
+    store = make_gov_graph_store(tmp_path_factory.mktemp("agent5") / "gov")
+    config = store.path.parent / f"{store.path.name}-acl"
+    return store.path, config / "directory.json", config / "policy.json"
+
+
+class ServedStub(CachedStubClient):
+    """A cached stub whose provider reports the model that answered (as Claude Code does)."""
+
+    def _attempt(self, system, user, max_tokens, repeat):
+        return replace(super()._attempt(system, user, max_tokens, repeat),
+                       served_model=self.model)
+
+
+def stub_agent(cache_dir: Path, script, items, *, model: str = "stub-agent"):
+    by = {i.question: i for i in items}
+
+    def fn(system: str, user: str, repeat: int) -> str:
+        (q,) = [q for q in by if q in user]
+        turn = user.count(agent5.REPLY_MARK) - 1
+        out = script(by[q], turn, system, user)
+        return out if isinstance(out, str) else json.dumps(out)
+
+    return ServedStub(model, Cache(Path(cache_dir)), fn)
+
+
+def _ev(store_path: Path, ref: str) -> Evidence:
+    from adr_store.store import Store
+
+    p = next(x for x in provisions(Store.open(store_path), DOC_117_NEW) if x.provision_id == ref)
+    return Evidence(doc_id=p.doc_id, char_start=p.start, char_end=p.end, quote=p.text)
+
+
+def graph_item(store_path: Path, n: int, question: str, refs: list[str],
+               template: str = "cites_out", corpus: str = "gov") -> gg.GraphItem:
+    gold = sorted({gg.section_key(r) for r in refs})
+    return gg.GraphItem(item_id=f"{corpus}-graph-{n:03d}", corpus=corpus, template=template,
+                        params={"n": n}, question=question, answer_type="provision",
+                        gold_ids=gold, gold_evidence=[_ev(store_path, r) for r in refs],
+                        as_of=None, split="test", prompt_version=gg.PROMPT_VERSION)
+
+
+@pytest.fixture
+def g_items(gov):
+    path = gov[0]
+    items = [
+        graph_item(path, 1, "Which sections does the drawtender rule cite?",
+                   ["33 CFR 117.31(a)", "33 CFR 117.5(p1)"]),
+        graph_item(path, 2, "Which sections set out the definitions of the part?",
+                   ["33 CFR 117.4(p1)"], template="cites_in"),
+        graph_item(path, 3, "Which sections cite the general opening rule?",
+                   ["33 CFR 117.31(b)"], template="cites_in"),
+    ]
+    return [agent5.AgentItem(i, i.corpus, path) for i in items]
+
+
+def n_item(store_path: Path, n: int, question: str, gold: list[Evidence],
+           golden: str = "gov-v0.2", group: str = "factoid") -> agent5.AgentItem:
+    item = agent5.NItem(f"{golden}-{n:03d}", golden, "gov", group, question, None, tuple(gold))
+    return agent5.AgentItem(item, "gov", store_path)
+
+
+def run(kind, arm, items, client, out_dir, gov, **kw):
+    _, directory, policy = gov
+    return agent5.run_comparison(kind, arm, items, client, out_dir, directory=directory,
+                                 policy=policy, clock=lambda: NOW, **kw)
+
+
+def make_tools(store_path: Path) -> tools.Tools:
+    return tools.Tools(store_path, acl=True, caller=agent5.CALLER, clock=lambda: NOW)
+
+
+def rows(out_dir: Path) -> list[dict]:
+    return [json.loads(x) for x in (out_dir / "rows.jsonl").read_text().splitlines()]
+
+
+def summary(out_dir: Path) -> dict:
+    return json.loads((out_dir / "summary.json").read_text())
+
+
+def answer_g(item, turn, system, user):
+    """Turn 0 calls a tool of the arm; turn 1 answers with the gold."""
+    if turn == 0:
+        call = ({"tool": "graph_find", "args": {"text": "§117.31"}} if "graph_find" in system
+                else {"tool": "search", "args": {"query": "drawtender"}})
+        return {"tool_calls": [call], "answer": None}
+    return {"tool_calls": [], "answer": list(item.item.gold_ids)}
+
+
+def never_answers(item, turn, system, user):
+    return {"tool_calls": [{"tool": "read", "args": {"doc_id": DOC_117_NEW, "start": 0,
+                                                     "end": 40}}], "answer": None}
+
+
+# -- the prompts ---------------------------------------------------------------------------------
+
+def _tool_block(prompt: str) -> tuple[int, int]:
+    start = prompt.index(agent5.TOOLS_START)
+    return start, prompt.index(agent5.TOOLS_END, start) + len(agent5.TOOLS_END)
+
+
+@pytest.mark.parametrize("kind", ["G", "N"])
+def test_arms_differ_only_in_tools(kind, gov, g_items):
+    """The two arms of a comparison render the same template for the same item: the system
+    prompts differ only inside the tool list block, the first user messages not at all, and
+    each tool's description is the MCP server's."""
+    path = gov[0]
+    arms = agent5.G_ARMS if kind == "G" else agent5.N_ARMS
+    item = g_items[0] if kind == "G" else n_item(path, 1, "How must a drawtender act?", [])
+    rendered = {}
+    for arm, names in arms.items():
+        specs = agent5.tool_specs(path, names)
+        assert [s["name"] for s in specs] == list(names)
+        rendered[arm] = (agent5.system_prompt(kind, specs),
+                         agent5.render_transcript(kind, item, []))
+    (a_sys, a_user), (b_sys, b_user) = rendered.values()
+    assert a_user == b_user and item.question in a_user
+    assert a_sys != b_sys
+    (sa, ea), (sb, eb) = _tool_block(a_sys), _tool_block(b_sys)
+    assert a_sys[:sa] == b_sys[:sb] and a_sys[ea:] == b_sys[eb:]
+    lines_a, lines_b = a_sys.splitlines(), b_sys.splitlines()
+    block_a = range(a_sys[:sa].count("\n"), a_sys[:ea].count("\n") + 1)
+    block_b = range(b_sys[:sb].count("\n"), b_sys[:eb].count("\n") + 1)
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, lines_a, lines_b,
+                                                       autojunk=False).get_opcodes():
+        if tag != "equal":
+            assert all(i in block_a for i in range(i1, i2))
+            assert all(j in block_b for j in range(j1, j2))
+    # the descriptions are the MCP server's, and the handle is the harness's (pinned)
+    mcp = {t.name: t for t in agent5._mcp_tools(str(path))}
+    for s in agent5.tool_specs(path, ("read", "browse", "graph_paths")):
+        assert s["description"] == mcp[s["name"]].description
+        assert s["description"] in agent5.system_prompt(kind, [s])
+        assert "handle" not in s["input_schema"]["properties"]
+    assert agent5.G_PROMPT_VERSION == "graph-agent@1"
+    assert agent5.N_PROMPT_VERSION == "nav-agent@1"
+
+
+# -- scoring ---------------------------------------------------------------------------------------
+
+def test_g_scoring_exact_and_f1(gov, g_items):
+    item = g_items[0].item           # gold: 33 CFR 117.31, 33 CFR 117.5
+    assert item.gold_ids == ["33 CFR 117.31", "33 CFR 117.5"]
+    exact = agent5.score_g(item, ["§ 117.31(a)", "33 CFR 117.5"])
+    assert exact["exact"] is True and exact["f1"] == 1.0
+    half = agent5.score_g(item, ["33 CFR 117.31", "33 CFR 117.40"])
+    assert half["exact"] is False and half["f1"] == pytest.approx(0.5)
+    assert half["precision"] == pytest.approx(0.5) and half["recall"] == pytest.approx(0.5)
+    dup = agent5.score_g(item, ["33 CFR 117.31", "§ 117.31", "33 CFR 117.5"])
+    assert dup["exact"] is True            # duplicates by key count once
+    assert agent5.score_g(item, [])["f1"] == 0.0
+    none = agent5.score_g(item, None)
+    assert none["exact"] is False and none["f1"] == 0.0 and none["answered"] is False
+    fr = item.model_copy(update={"answer_type": "fr_document", "gold_ids": ["2025-20001"]})
+    assert agent5.score_g(fr, ["FR Doc. 2025-20001"])["exact"] is True
+
+
+def test_n_scoring_by_opened_evidence(gov, tmp_path):
+    path = gov[0]
+    gold = Evidence(doc_id="d" * 64, char_start=100, char_end=200, quote="x" * 100)
+    item = n_item(path, 1, "q", [gold]).item
+
+    def ev(doc, s, e):
+        return Evidence(doc_id=doc, char_start=s, char_end=e, quote="")
+
+    assert agent5.score_n(item, [])["found"] is False
+    assert agent5.score_n(item, [ev("d" * 64, 0, 100)])["found"] is False     # touching only
+    assert agent5.score_n(item, [ev("d" * 64, 150, 300)])["found"] is True
+    assert agent5.score_n(item, [ev("e" * 64, 100, 200)])["found"] is False
+    # `opened` is every read range and every browse leaf fetched
+    t = make_tools(path)
+    leaf = None
+    stack = ["/"]
+    while leaf is None:
+        b = t.browse(stack.pop())
+        if b.kind == "leaf":
+            leaf = b
+        else:
+            stack += [b.path + c["name"] for c in reversed(b.children)]
+    target = _ev(path, "33 CFR 117.31(a)")
+    items = [n_item(path, 2, "How must a drawtender act for an emergency vehicle?", [target])]
+
+    def tree(item, turn, system, user):
+        return {"tool_calls": [{"tool": "browse", "args": {"path": "/"}},
+                               {"tool": "browse", "args": {"path": leaf.path}},
+                               {"tool": "read", "args": {"doc_id": DOC_117_NEW,
+                                                         "start": target.char_start,
+                                                         "end": target.char_start + 20}}],
+                "done": True}
+
+    res = agent5.run_item("N", "tree", items[0], t,
+                          stub_agent(tmp_path / "llm", tree, items))
+    assert res["ended"] == "done" and res["calls"] == 1
+    assert [tuple(o) for o in res["opened"]] == [
+        (leaf.read["doc_id"], leaf.read["start"], leaf.read["end"]),
+        (DOC_117_NEW, target.char_start, target.char_start + 20)]
+    assert res["found"] is True and res["n_opened"] == 2
+    # the flat arm has no browse: the call is a tool error returned to the agent, not raised
+    res = agent5.run_item("N", "flat", items[0], t,
+                          stub_agent(tmp_path / "llm-flat", tree, items))
+    assert res["tool_errors"] == 2 and res["found"] is True
+    turn = res["transcript"]["turns"][0]
+    assert "unknown tool" in turn["calls"][0]["result"]
+
+
+# -- the caps ------------------------------------------------------------------------------------
+
+def test_call_cap_ends_item_unanswered(gov, g_items, tmp_path):
+    path = gov[0]
+    t = make_tools(path)
+    res = agent5.run_item("G", "graph", g_items[0], t,
+                          stub_agent(tmp_path / "a", never_answers, g_items))
+    assert res["calls"] == agent5.G_MAX_CALLS == 3
+    assert res["ended"] == "cap" and res["answer"] is None
+    assert res["exact"] is False and res["f1"] == 0.0
+    assert res["prompt_tokens"] > 0 and res["completion_tokens"] > 0
+    assert res["served_models"] == ["stub-agent"]
+    # a reply that is no JSON object counts its call and records parse_error; extra tool
+    # calls beyond MAX_TOOL_CALLS are dropped; a bad tool or bad arguments is a tool error
+    def messy(item, turn, system, user):
+        if turn == 0:
+            return "I think I will look around first."
+        if turn == 1:
+            return {"tool_calls": [{"tool": "graph_find", "args": {"text": "Coast Guard"}},
+                                   {"tool": "graph_find", "args": {"nope": 1}},
+                                   {"tool": "sql", "args": {"statement": "SELECT 1"}},
+                                   {"tool": "graph_find", "args": {"text": "x"}}],
+                    "answer": None}
+        return "Here it is: " + json.dumps({"tool_calls": [], "answer": ["§ 117.31"]})
+
+    res = agent5.run_item("G", "graph", g_items[0], t,
+                          stub_agent(tmp_path / "b", messy, g_items))
+    assert res["calls"] == 3 and res["parse_errors"] == 1
+    assert res["tool_calls"] == 3 and res["dropped_tool_calls"] == 1
+    assert res["tool_errors"] == 2
+    assert res["ended"] == "answer" and res["answer"] == ["§ 117.31"]
+    assert res["json_recovered"] == 1 and res["f1"] == pytest.approx(2 / 3)
+    calls = res["transcript"]["turns"][1]["calls"]
+    assert "invalid arguments" in calls[1]["result"] and "unknown tool" in calls[2]["result"]
+    # N: four calls without `done`
+    items = [n_item(path, 1, "How must a drawtender act?", [])]
+
+    def browse_forever(item, turn, system, user):
+        return {"tool_calls": [{"tool": "read", "args": {"doc_id": DOC_117_NEW, "start": 0,
+                                                         "end": 10}}], "done": False}
+
+    res = agent5.run_item("N", "flat", items[0], t,
+                          stub_agent(tmp_path / "c", browse_forever, items))
+    assert res["calls"] == agent5.N_MAX_CALLS == 4 and res["ended"] == "cap"
+    assert res["n_opened"] == 4 and res["found"] is False
+
+
+# -- the run -------------------------------------------------------------------------------------
+
+def test_budget_stop_leaves_whole_rounds(gov, g_items, tmp_path):
+    """The run stops before an item that could exceed --max-calls: rows and transcripts hold
+    whole items only, and the summary says so with counts. --max-calls 0 makes no call; a
+    stop inside an item (a replay that misses the cache) drops that item; a canary is one item.
+    The summary holds totals only."""
+    stub = stub_agent(tmp_path / "llm", never_answers, g_items)
+    out = run("G", "graph", g_items, metered_client(5, client=stub), tmp_path / "r5", gov)
+    assert summary(out)["status"] == "stopped at budget" and stub.calls == 3
+    assert [r["item_id"] for r in rows(tmp_path / "r5")] == ["gov-graph-001"]
+    assert sorted(p.name for p in (tmp_path / "r5" / "transcripts").iterdir()) == \
+        ["gov-graph-001.json"]
+    s = summary(tmp_path / "r5")
+    assert s["status"] == "stopped at budget"
+    assert s["items"] == {"planned": 3, "done": 1}
+    assert s["calls"]["made"] == 3
+    text = json.dumps(s)
+    for i in g_items:
+        assert i.id not in text and i.question not in text
+    assert s["totals"]["all"]["items"] == 1
+    assert set(s["totals"]["by_corpus"]) == {"gov"} and "cites_out" in s["totals"]["by_template"]
+    # --max-calls 0 proves zero calls
+    zero = stub_agent(tmp_path / "llm0", never_answers, g_items)
+    out = run("G", "graph", g_items, metered_client(0, client=zero), tmp_path / "r0", gov)
+    assert zero.calls == 0 and rows(tmp_path / "r0") == []
+    assert summary(tmp_path / "r0")["items"] == {"planned": 3, "done": 0}
+    # a stop inside an item drops it (the replay path has no pre-check)
+    mid = stub_agent(tmp_path / "llm-mid", never_answers, g_items)
+    out = run("G", "graph", g_items, metered_client(4, client=mid), tmp_path / "rm", gov,
+              replay=True)
+    assert summary(out)["status"] == "stopped at budget" and mid.calls == 4
+    assert [r["item_id"] for r in rows(tmp_path / "rm")] == ["gov-graph-001"]
+    assert len(list((tmp_path / "rm" / "transcripts").iterdir())) == 1
+    # the canary: one item, then stop for inspection
+    can = stub_agent(tmp_path / "llm-c", answer_g, g_items)
+    out = run("G", "graph", g_items, metered_client(10, client=can), tmp_path / "rc", gov,
+              canary=True)
+    assert summary(out)["status"] == "canary" and can.calls == 2
+    assert [r["item_id"] for r in rows(tmp_path / "rc")] == ["gov-graph-001"]
+    assert rows(tmp_path / "rc")[0]["exact"] is True
+    with pytest.raises(ValueError, match="holds a run"):
+        run("G", "graph", g_items, metered_client(10, client=can), tmp_path / "rc", gov)
+
+
+def test_replay_is_identical_with_zero_calls(gov, g_items, tmp_path):
+    for kind, arm in (("G", "graph"), ("G", "flat")):
+        stub = stub_agent(tmp_path / f"llm-{arm}", answer_g, g_items)
+        first = tmp_path / f"{arm}-run"
+        out = run(kind, arm, g_items, metered_client(20, client=stub), first, gov)
+        assert summary(out)["status"] == "complete" and stub.calls == 6
+        assert [r["exact"] for r in rows(first)] == [True, True, True]
+        again = stub_agent(tmp_path / f"llm-{arm}", answer_g, g_items)
+        replay = tmp_path / f"{arm}-replay"
+        out = run(kind, arm, g_items, metered_client(0, client=again), replay, gov,
+                  replay=True)
+        assert again.calls == 0 and summary(out)["status"] == "complete"
+        cmp = agent5.replay_compare(first, replay)
+        assert cmp == {"items": 3, "identical": 3, "differ": []}
+        assert all(r["cached"] == r["calls"] for r in rows(replay))
+    # a run of another arm is not a replay
+    with pytest.raises(ValueError, match="not a replay"):
+        agent5.replay_compare(tmp_path / "graph-run", tmp_path / "flat-run")
+
+
+def test_cli_agent_graph_and_replay(tmp_path, monkeypatch, capsys):
+    """`adr-eval agent graph` over both corpora's stores under --max-calls (the ACL kept fresh
+    at the real clock), then `adr-eval agent replay RUN` with zero calls; --max-calls is
+    required."""
+    from adr_eval import cli
+    from adr_store.tables import extract
+
+    store = make_gov_graph_store(tmp_path / "gov")
+    path = store.path
+    config = path.parent / f"{path.name}-acl"
+    items = [graph_item(path, 1, "Which sections does the drawtender rule cite?",
+                        ["33 CFR 117.31(a)", "33 CFR 117.5(p1)"]),
+             graph_item(path, 2, "Which sections set out the definitions of the part?",
+                        ["33 CFR 117.4(p1)"], template="cites_in")]
+    research = graph_item(path, 9, "Which sections define a drawbridge for research?",
+                          ["33 CFR 117.4(p2)"], template="coauthored", corpus="research")
+    gg.write_items(gg.GOV_GRAPH_DIR, items + [items[0].model_copy(update={
+        "item_id": "gov-graph-005", "split": "dev", "question": "A dev question?"})], [])
+    gg.write_items(gg.RESEARCH_GRAPH_DIR, [research], [])
+    bound = [agent5.AgentItem(i, i.corpus, path) for i in items + [research]]
+    stub = stub_agent(tmp_path / "llm", answer_g, bound)
+    made = []
+
+    def meter(max_calls, *, client=None, profile=None):
+        assert profile == "claude_code_sonnet"
+        made.append(metered_client(max_calls, client=stub))
+        return made[-1]
+
+    monkeypatch.setattr(extract, "metered_client", meter)
+    base = ["agent", "graph", "--arm", "graph", "--split", "test", "--store-gov", str(path),
+            "--store-research", str(path), "--directory", str(config / "directory.json"),
+            "--policy", str(config / "policy.json"), "--out", str(tmp_path / "runs")]
+    with pytest.raises(SystemExit):
+        cli.main(base)                                    # no --max-calls
+    assert cli.main(base + ["--max-calls", "20"]) == 0
+    out = capsys.readouterr().out
+    assert "status: complete" in out and "3 of 3 item(s)" in out
+    (run_dir,) = (tmp_path / "runs").iterdir()
+    s = summary(run_dir)
+    assert s["totals"]["by_corpus"]["gov"]["items"] == 2
+    assert s["totals"]["by_corpus"]["research"]["items"] == 1
+    assert s["totals"]["all"]["exact"] == 3
+    assert s["served_models"] == ["stub-agent"] and s["model"] == "stub-agent"
+    assert cli.main(["agent", "replay", str(run_dir)]) == 0
+    out = capsys.readouterr().out
+    assert "3 of 3 item(s) identical" in out and "0 budget unit(s)" in out
+    assert made[-1].budget.calls == 0 and stub.calls == 6
+
+
+# -- the N items -----------------------------------------------------------------------------------
+
+def _bench_items(n_test: int = 35, n_dev: int = 5) -> list[str]:
+    prov = Provenance(model="stub", prompt_hash="0" * 64, seed=1,
+                      created="2026-06-26T00:00:00Z")
+    out = []
+    for k in range(n_test + n_dev):
+        ev = Evidence(doc_id="b" * 64, char_start=k * 10, char_end=k * 10 + 5, quote="xxxxx")
+        item = gu.ProcedureItem(id=f"bench-procedures-{k:03d}", corpus="bench-procedures",
+                                snapshot="0" * 64, question=f"How do I do task {k}?",
+                                gold=f"doc{k}", evidence=[ev],
+                                split="test" if k < n_test else "dev", provenance=prov,
+                                status="auto_verified")
+        out.append(item.model_dump_json() + "\n")
+    return out
+
+
+def test_n_items_sample_is_seeded_and_stratified(tmp_path):
+    from adr_eval import phase5
+
+    d = gu.procedures_dir("bench-procedures")
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "items.jsonl").write_text("".join(_bench_items()), encoding="utf-8")
+    gov_path, bench_path = tmp_path / "gov", tmp_path / "bench"
+    items = agent5.n_items(gov_path, bench_path)
+    gov_items = [i for i in items if i.corpus == "gov"]
+    bench = [i for i in items if i.corpus == "bench"]
+    assert len(gov_items) == agent5.N_GOV_ITEMS == 40 and len(bench) == 35
+    assert all(i.store == gov_path for i in gov_items) and all(i.store == bench_path
+                                                               for i in bench)
+    assert agent5.N_SEED == 20261108
+    pool = [i for i in phase5.load_items("gov-v0.2")
+            if i.split == "test" and i.qtype != "insufficient"]
+    by_type: dict[str, int] = {}
+    for i in pool:
+        by_type[i.qtype] = by_type.get(i.qtype, 0) + 1
+    got: dict[str, int] = {}
+    for i in gov_items:
+        assert i.item.golden == "gov-v0.2" and i.group != "insufficient"
+        got[i.group] = got.get(i.group, 0) + 1
+    assert set(got) == set(by_type)               # every type of the pool, insufficient out
+    for t, n in by_type.items():                  # proportional: within one of the share
+        assert abs(got[t] - 40 * n / len(pool)) < 1
+    assert len({i.id for i in items}) == 75
+    assert {i.id for i in bench} == {f"bench-procedures-{k:03d}" for k in range(35)}
+    # seeded: the same draw again, another under another seed
+    assert [i.id for i in agent5.n_items(gov_path, bench_path)] == [i.id for i in items]
+    other = agent5.n_items(gov_path, bench_path, seed=agent5.N_SEED + 1)
+    assert {i.id for i in other if i.corpus == "gov"} != {i.id for i in gov_items}

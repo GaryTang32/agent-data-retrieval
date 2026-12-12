@@ -4,8 +4,8 @@ equivalence; the table probes tables-leak, tables-sql, tables-equivalence, table
 tables-applicability, tables-mcp; the unit probes units-leak, units-equivalence,
 units-failclosed, units-applicability, units-define, units-closure, units-procedures,
 units-mcp; the gate probes gate-failclosed; the graph probes graph-leak, graph-equivalence,
-graph-failclosed, graph-mcp), tools-retrieval, tools-probes, mcp-probes, report,
-doctor."""
+graph-failclosed, graph-mcp), tools-retrieval, tools-probes, mcp-probes, sim, agent (graph, nav,
+replay), report, doctor."""
 
 from __future__ import annotations
 
@@ -2480,6 +2480,150 @@ def _sim_runtime_check(a: argparse.Namespace) -> int:
     return 0
 
 
+AGENT_KINDS = {"graph": "G", "nav": "N"}       # `adr-eval agent graph | nav` (Phase 5 §12)
+AGENT_CORPORA = {"G": ("gov", "research"), "N": ("gov", "bench")}
+
+
+def _agent_items(kind: str, stores: dict[str, Path], split: str) -> list:
+    from adr_eval import agent5
+
+    if kind == "G":
+        return agent5.g_items(stores, split)
+    return agent5.n_items(stores["gov"], stores["bench"])
+
+
+def _agent_report(run_dir: Path) -> dict:
+    """Print a run's totals (overall and per corpus; no item) and return its summary."""
+    s = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
+
+    def score(b: dict) -> str:
+        if not b["items"]:
+            return "no item"
+        if s["kind"] == "G":
+            return (f"exact {b['exact']} ({b['exact_rate']:.3f}), mean F1 {b['f1_mean']:.3f}, "
+                    f"{b['answered']} answered")
+        return f"gold evidence opened in {b['found']} ({b['found_rate']:.3f})"
+
+    t = s["totals"]["all"]
+    print(f"{s['kind']} {s['arm']}: {s['items']['done']} of {s['items']['planned']} item(s); "
+          f"{score(t)}; {t['calls']} call(s), {t['prompt_tokens']} prompt and "
+          f"{t['completion_tokens']} completion token(s) (median {t['tokens_median']} per item)")
+    for corpus, b in s["totals"]["by_corpus"].items():
+        print(f"  {corpus}: {b['items']} item(s); {score(b)}; {b['calls']} call(s)")
+    return s
+
+
+def _agent_run(a: argparse.Namespace) -> int:
+    """`adr-eval agent graph | nav --arm A --split test --max-calls N [--canary]`: comparison G
+    (gov-graph and research-graph items, each against its corpus's store) or N (the 40 gov v0.2
+    and 35 bench-procedures test items) in arm `A` (`agent5.run_comparison`), the agent's model
+    profile `--generator` under `N` budget units (every transport attempt counts), written to
+    `<out>/agent-<graph|nav>-<arm>-<split>-<time>/` (local: rows and transcripts; summary.json
+    holds totals only). It refuses (exit 2) before any call: missing items or stores, a store
+    whose graph/HEAD is not its current graph. The ACL of each store is kept fresh before every
+    item. The run stops before an item that could exceed `N` (exit 1; whole items kept, the
+    summary says "stopped at budget"); `--canary` runs the first item and stops. A served model
+    other than the profile's writes the outputs and exits 1."""
+    from datetime import UTC, datetime
+
+    from adr_eval import agent5
+    from adr_store.tables.extract import metered_client
+
+    kind = AGENT_KINDS[a.agent_command]
+    if a.max_calls < 0:
+        print("error: --max-calls must not be negative", file=sys.stderr)
+        return 2
+    config = runner.load_config()
+    stores = {c: Path(getattr(a, f"store_{c}") or systems.p2_store_dir(config, c))
+              for c in AGENT_CORPORA[kind]}
+    try:
+        items = _agent_items(kind, stores, a.split)
+        if not items:
+            raise agent5.AgentError(f"no {a.split} item to run")
+    except (agent5.AgentError, runner.RunError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    try:
+        meter = metered_client(a.max_calls, profile=a.generator)
+    except runner.ProfileError as e:
+        raise runner.RunError(str(e)) from e
+    started = datetime.now(UTC)          # names the run directory only
+    run_dir = runner._new_run_dir(Path(a.out or agent5.OUT_ROOT),
+                                  f"agent-{a.agent_command}-{a.arm}-{a.split}-"
+                                  f"{started:%Y%m%dT%H%M%S}")
+    meta = {"command": a.agent_command, "profile": a.generator, "split": a.split,
+            "max_calls": a.max_calls}
+    try:
+        agent5.run_comparison(kind, a.arm, items, meter, run_dir, canary=a.canary,
+                              directory=a.directory, policy=a.policy, meta=meta)
+    except agent5.AgentError as e:              # refused before any call or file
+        run_dir.rmdir()
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:  # noqa: BLE001 - run_comparison wrote summary.json for whole items
+        print(f"status: failed: {type(e).__name__}: {' '.join(str(e).split())}; "
+              f"{meter.budget.calls} budget unit(s) of {a.max_calls} used -> {run_dir}")
+        return 1
+    s = _agent_report(run_dir)
+    served = sorted(meter.served_models)
+    other = [m for m in served if m != meter.model]
+    head = s["status"]
+    if s["status"] == "stopped at budget":
+        head = (f"stopped at --max-calls {a.max_calls} before item {s['stop']['before_item'] + 1} "
+                f"of {s['items']['planned']}; {s['items']['done']} whole item(s) kept")
+    if other:
+        head = f"served model mismatch: {', '.join(other)} != {meter.model}; {head}"
+    print(f"status: {head}; {meter.budget.calls} budget unit(s) of {a.max_calls} used; "
+          f"served {', '.join(served) or 'none reported'} -> {run_dir}")
+    return 1 if other or s["status"] not in ("complete", "canary") else 0
+
+
+def _agent_replay(a: argparse.Namespace) -> int:
+    """`adr-eval agent replay RUN`: T2 of an agent run. The run's items, in its order, are run
+    again in its arm by its model profile at `--max-calls 0` (`replay=True`: every call must be
+    a reply-cache hit) into `RUN-replay/` beside it, then compared with the run
+    (`agent5.replay_compare`: transcripts byte for byte, rows less `made`, `cached` and
+    `seconds`). Exit 0 when every item is identical and no budget unit was used, 1 otherwise,
+    2 when RUN cannot be replayed."""
+    from adr_eval import agent5
+    from adr_store.tables.extract import metered_client
+
+    run = Path(a.run)
+    try:
+        config = json.loads((run / "config.json").read_text(encoding="utf-8"))
+        ids = [json.loads(x)["item_id"] for x in (run / "rows.jsonl").read_text(
+            encoding="utf-8").splitlines() if x.strip()]
+        kind, meta = config["kind"], config["meta"]
+        stores = {c: Path(config["stores"].get(c, {}).get("path", "."))
+                  for c in AGENT_CORPORA[kind]}
+        if not ids:
+            raise agent5.AgentError(f"{run} holds no item to replay")
+        by = {i.id: i for i in _agent_items(kind, stores, meta.get("split", "test"))}
+        missing = [i for i in ids if i not in by]
+        if missing:
+            raise agent5.AgentError(f"{len(missing)} item(s) of {run} are no longer in the "
+                                    f"golden sets")
+        items = [by[i] for i in ids]
+        meter = metered_client(0, profile=meta["profile"])
+    except (OSError, ValueError, KeyError, agent5.AgentError, runner.RunError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    replay = runner._new_run_dir(run.parent, f"{run.name}-replay")
+    try:
+        agent5.run_comparison(kind, config["arm"], items, meter, replay, replay=True,
+                              directory=a.directory, policy=a.policy,
+                              meta={**meta, "replay_of": run.name})
+        res = agent5.replay_compare(run, replay)
+    except ValueError as e:              # the replay missed the cache: fewer items
+        print(f"error: not identical: {e}; {meter.budget.calls} budget unit(s) used",
+              file=sys.stderr)
+        return 1
+    print(f"{res['identical']} of {res['items']} item(s) identical; {meter.budget.calls} "
+          f"budget unit(s) used (a replay makes no call) -> {replay}"
+          + (f"; differ: {json.dumps(res['differ'])}" if res["differ"] else ""))
+    return 0 if res["identical"] == res["items"] and meter.budget.calls == 0 else 1
+
+
 def _report(a: argparse.Namespace) -> int:
     run_dir = _run_dir(a.run_id, a.out)
     rep = write_report(run_dir)
@@ -2989,6 +3133,47 @@ def _parser() -> argparse.ArgumentParser:
     q.add_argument("--config", type=Path, default=None,
                    help="the per-profile flags to write (default config/runtime.json)")
     q.set_defaults(fn=_sim_runtime_check)
+
+    from adr_eval import agent5
+
+    p = sub.add_parser("agent", help="the Phase 5 agent comparisons (§12): `agent graph` (G) "
+                                     "and `agent nav` (N) run one arm under --max-calls; "
+                                     "`agent replay RUN` replays a run with zero calls (T2)")
+    agent_sub = p.add_subparsers(dest="agent_command", required=True)
+    for name, arms, splits in (("graph", agent5.G_ARMS, ("test", "dev")),
+                               ("nav", agent5.N_ARMS, ("test",))):
+        kind = AGENT_KINDS[name]
+        q = agent_sub.add_parser(
+            name, help=f"comparison {kind}: one arm over its items, the agent's model called "
+                       f"under --max-calls (every transport attempt counts); the stores' ACL "
+                       f"is kept fresh before every item; writes <out>/agent-{name}-<arm>-"
+                       f"<split>-<time>/ (local; summary.json holds totals only)")
+        q.add_argument("--arm", required=True, choices=tuple(arms))
+        q.add_argument("--split", default="test", choices=splits,
+                       help="the items' split (default test)")
+        q.add_argument("--max-calls", type=int, required=True,
+                       help="budget units: every transport attempt, retries included")
+        q.add_argument("--canary", action="store_true",
+                       help="run the first item only and stop for inspection")
+        q.add_argument("--generator", default="claude_code_sonnet",
+                       help="the agent's model profile (default claude_code_sonnet)")
+        for c in AGENT_CORPORA[kind]:
+            q.add_argument(f"--store-{c}", type=Path, default=None,
+                           help=f"the {c} store (default <p2_store_dir>/{c})")
+        q.add_argument("--out", type=Path, default=None, help="output root (default runs)")
+        q.add_argument("--directory", type=Path, default=acl_config / "directory.json",
+                       help="the directory the stores' ACL is kept fresh from")
+        q.add_argument("--policy", type=Path, default=acl_config / "policy.json",
+                       help="the policy the stores' ACL is kept fresh from")
+        q.set_defaults(fn=_agent_run)
+    q = agent_sub.add_parser("replay", help="T2: replay an agent run from the reply cache with "
+                                            "zero calls and compare it with the run")
+    q.add_argument("run", help="the run directory (agent-<graph|nav>-<arm>-<split>-<time>)")
+    q.add_argument("--directory", type=Path, default=acl_config / "directory.json",
+                   help="the directory the stores' ACL is kept fresh from")
+    q.add_argument("--policy", type=Path, default=acl_config / "policy.json",
+                   help="the policy the stores' ACL is kept fresh from")
+    q.set_defaults(fn=_agent_replay)
 
     p = sub.add_parser("report", help="write report.json/report.md for a run")
     p.add_argument("run_id")

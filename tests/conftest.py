@@ -98,7 +98,8 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     `adr-eval golden procedures --gen` write), and so is the simulation tasks directory
     (`sim.tasks.TASKS_DIR`, which `adr-eval sim tasks --gen` writes and `load_tasks` reads),
     and the default output root of `adr-eval sim drawbridge` (`sim.agent.OUT_ROOT`) goes to the
-    session directory's `runs` (N9).
+    session directory's `runs` (N9), as does that of `adr-eval agent graph | nav`
+    (`agent5.OUT_ROOT`, Phase 5 Task 12).
     The gov-graph and research-graph golden directories (`golden.graph.GOV_GRAPH_DIR`,
     `RESEARCH_GRAPH_DIR`, which `adr-eval golden graph --gen` writes, and `phase5.GRAPH_DIRS`,
     which reads them) are one fresh empty directory each per test, and the K0 output root of
@@ -185,8 +186,11 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     monkeypatch.setattr(phase5, "OUT_ROOT", writable_state / "runs")
     monkeypatch.setattr(phase5, "TUNING_PATH",
                         tmp_path_factory.mktemp("graph-tuning") / "tuning.json")
+    from adr_eval import agent5
     from adr_eval.sim import agent as sim_agent
     from adr_eval.sim import tasks as sim_tasks
+
+    monkeypatch.setattr(agent5, "OUT_ROOT", writable_state / "runs")
 
     monkeypatch.setattr(sim_agent, "OUT_ROOT", writable_state / "runs")
     monkeypatch.setattr(sim_tasks, "TASKS_DIR",
