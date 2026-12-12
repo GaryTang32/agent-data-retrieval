@@ -131,9 +131,20 @@ def test_no_leak_on_fixture(store, views_root):
         res["probes"], res["results"], res["summary"])
 
 
-def test_references_hold_the_view_graph(store, views_root):
+def test_references_hold_the_view_graph(store, tmp_path, monkeypatch):
+    views_root = tmp_path / "views"             # fresh: every reference is built here
     ctx = pg.graph_context(store.path)
     refs = pg.GraphReferences(ctx, views_root, **kw(store))
+    # the reference of a view is the view's own build (ruling "T5 I2 reversed"), never the
+    # whole graph's build cut to the view
+    asked = []
+    real = pg.build_graph
+
+    def recorded(inputs, *, docs=None):
+        asked.append(docs)
+        return real(inputs, docs=docs)
+
+    monkeypatch.setattr(pg, "build_graph", recorded)
     full = build_graph(graph_inputs(store.path))
     for v in ctx.views[:3]:
         path = refs.path_of(v)
@@ -149,6 +160,7 @@ def test_references_hold_the_view_graph(store, views_root):
         # store's: no claim, citation or match there comes from a hidden document
         assert all(c.evidence.doc_id in v.docs for p in g.pages for c in p.claims)
         assert {p.concept_id for p in g.pages} <= set(g.nodes)
+    assert None not in asked and set(asked) == {v.docs for v in ctx.views[:3]}
     info = {i["path"]: i for i in refs.info}
     assert len(info) == 3 and all(i["graph"] != ctx.graph_id or i["documents"] == len(
         ctx.store.doc_ids()) for i in info.values())

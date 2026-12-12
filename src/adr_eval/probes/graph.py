@@ -40,22 +40,23 @@ title (`GraphContext.titles`) in the store's files and not the reference's. Summ
 sets of the directory's users) has a reference store: the store's content, index, units and
 tables hard-linked (read-only parts; a file that cannot be linked is copied), its ACL and root
 files copied (`keep_fresh` writes the ACL), without its graph or log, so the probes never write
-the store. Its graph/HEAD is the store's full graph build restricted to the view's documents:
-`restrict(build_graph(graph_inputs(store)), view docs)`, which is `build_graph(..., docs=view
-docs)` (the shards of a full build, filtered) with the cross shards kept only when every document
-of their evidence is the view's (the whole graph is built once per run and restricted per view),
-and pages built from those shards alone (`build.restricted_pages`), never cut from the store's.
-When the store's graph/HEAD has parents, each earlier build of the chain is written first,
-restricted the same way from its stored shards, so the reference has the same build numbers,
-recorded times and history (`graph_neighbors(history=True)`, `known_at`). `graph-view.json`,
-written last, records what the reference holds; a reference whose record matches is reused (its
-ACL kept fresh), anything else at its path is refused.
+the store. Its graph/HEAD is the view's own build by code, with no model call
+(`GraphReferences.view_built`: `build_graph(graph_inputs(store), docs=view docs)`, run once per
+view, as the fixture tests build a caller's graph) with the cross shards kept only when every
+document of their evidence is the view's, and pages built from those shards alone
+(`build.restricted_pages`), never cut from the store's. When the store's graph/HEAD has parents,
+each earlier build of the chain is written first, restricted from its stored shards
+(`restrict`: an earlier build may be of another code version, which cannot be rebuilt), so the
+reference has the same build numbers, recorded times and history (`graph_neighbors(history=
+True)`, `known_at`). `graph-view.json`, written last, records what the reference holds; a
+reference whose record matches is reused (its ACL kept fresh), anything else at its path is
+refused.
 
-*What the reference can and cannot catch.* It is not a graph built from the view's documents
-alone: the builders still read every document, units and table row (rebuilding the units and
-tables of each view would need model calls), and the view's shards are cut from that build. So
-the comparison catches every leak made when a caller's graph is read: hidden nodes, edges,
-labels, evidence, lexicon hits, degrees, path steps and PPR mass reaching a result. It cannot
+*What the reference can and cannot catch.* The view's build reads the store's own units and
+tables (graph inputs, as every build does): its builders run over every document, units and
+table row, and the build keeps the view's shards. So the comparison catches every leak made
+when a caller's graph is read: hidden nodes, edges, labels, evidence, lexicon hits, degrees,
+path steps and PPR mass reaching a result. It cannot
 catch a leak made at build time inside a visible document's own shard (a label, attribute or
 edge a builder put there because of what a hidden document says): both sides hold it. The
 build check below covers the part of that which evidence shows; content derived from a hidden
@@ -954,7 +955,6 @@ class GraphReferences:
         self.views = ctx.views
         self._view_of = {u: v for v in self.views for u in v.users}
         self._paths: dict[str, Path] = {}
-        self._built: BuiltGraph | None = None
         self._texts: dict[str, dict[str, str]] = {}
         self.offsets: dict[Path, int] = {}
         self.calls0: dict[Path, int] = {}
@@ -973,11 +973,14 @@ class GraphReferences:
 
         return text
 
-    def built(self) -> BuiltGraph:
-        """The store's graph built by code (once per run)."""
-        if self._built is None:
-            self._built = build_graph(graph_inputs(self.ctx.store_path))
-        return self._built
+    def view_built(self, v: eq.View) -> BuiltGraph:
+        """The graph of view `v` built on its own by code, with no model call: `build_graph(
+        inputs, docs=v.docs)`, run for this view, with the cross shards whose every evidence
+        document is the view's (as the fixture tests build a caller's graph)."""
+        built = build_graph(graph_inputs(self.ctx.store_path), docs=v.docs)
+        return dataclasses.replace(built, cross={
+            k: es for k, es in built.cross.items()
+            if all(r.doc_id in v.docs for e in es for r in e.evidence)})
 
     def path_for(self, caller: str | None) -> Path | None:
         v = self._view_of.get(caller) if isinstance(caller, str) else None
@@ -1024,9 +1027,7 @@ class GraphReferences:
             old = stored_built(self.ctx.store_path, gid)
             parent, _ = write_graph(path, restrict(old, v.docs, self.text(old.snapshot)),
                                     parent)
-        built = self.built()
-        graph_id, _ = write_graph(path, restrict(built, v.docs, self.text(built.snapshot)),
-                                  parent)
+        graph_id, _ = write_graph(path, self.view_built(v), parent)
         _set_graph_head(path, graph_id)
         tp.keep_fresh(path, self.directory, self.policy, self.clock)
         f.write_text(json.dumps({**rec, "graph": graph_id}, indent=2, sort_keys=True) + "\n",
