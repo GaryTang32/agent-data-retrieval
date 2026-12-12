@@ -27,14 +27,22 @@ quoted is passed over. Lines are added in that order while the whole stays withi
 `Community.quoted` holds exactly the quoted spans, in order. Labels are the view's (only
 visible labels), each cut to `LABEL_MAX` characters.
 
-**The cache** (`communities`). `<store>/graph/communities/<graph id>/<view key>/<scope>.json`,
-canonical JSON, written once (a temporary file renamed) on the first request; an existing file
-is read, never recomputed or rewritten, and a file that does not parse or was made under other
-parameters is refused (GraphError), not replaced. The view key (`view_key`) is the SHA-256 of
-the canonical JSON of the view's documents (those whose document node it holds) and its time
-filter (`GraphView.time`), never a caller's name: views with equal visibility share a file, views
-with other visibility never do. Only the scope `corpus` (`SCOPES`) exists. The last
-`COMMUNITY_CACHE` results are kept in memory.
+**The cache** (`communities`).
+`<store>/graph/communities/<graph id>/<view key>/<settings key>/<scope>.json`, canonical JSON,
+written once (a temporary file renamed) on the first request; an existing file is read, never
+recomputed or rewritten. The settings key (`settings_key`) is the SHA-256 of everything else
+that shapes the result (`settings`: the format, Louvain's parameters, the summary bounds, the
+unit kinds and the PPR parameters of `config/graph/ppr.json`), so changed settings give a new
+file beside the old, each readable under its own settings. The file records the graph, view
+key, scope and settings; a file that does not parse or whose record does not match its place
+is damaged and refused (GraphError), not replaced. `cache_root(root)` (in process) or
+`$ADR_COMMUNITIES_ROOT` (a subprocess) puts the files under another root, `<root>/<graph
+id>/…`: the graph probes compute communities there, so they never write the store.
+
+The view key (`view_key`) is the SHA-256 of the canonical JSON of the view's documents (those
+whose document node it holds) and its time filter (`GraphView.time`), never a caller's name:
+views with equal visibility share a file, views with other visibility never do. Only the
+scope `corpus` (`SCOPES`) exists. The last `COMMUNITY_CACHE` results are kept in memory.
 
 **Seeding** (`seeded`, P24): the communities holding the most seed mass (the weights of the seeds
 in the view that they hold), by (-mass, cid), those without mass left out, at most `n`.
@@ -45,9 +53,11 @@ Only this module imports networkx, inside `groups`, so the core install does not
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import json
+import os
 import threading
 from collections import Counter, OrderedDict
 from collections.abc import Iterator, Mapping
@@ -71,6 +81,8 @@ TITLE_NODES = 3
 FORMAT = "communities@1"
 COMMUNITY_CACHE = 8
 COMMUNITIES_DIR = "communities"
+ROOT_ENV = "ADR_COMMUNITIES_ROOT"    # a cache root outside the store (a subprocess's `cache_root`)
+_ROOT: Path | None = None
 
 _LOCK = threading.Lock()
 _CACHE: OrderedDict[str, list] = OrderedDict()
@@ -167,7 +179,7 @@ def summarize(view: GraphView, nodes: tuple[str, ...], store
     `store.text(doc_id)` gives a document's stored text."""
     from adr_eval.phase4 import _longest_prefix, n_tokens
     from adr_store.graph.pages import QUOTE
-    from adr_store.graph.ppr import load_ppr_config, ppr
+    from adr_store.graph.ppr import ppr
 
     members = set(nodes)
     top = top_nodes(view, nodes)
@@ -192,7 +204,7 @@ def summarize(view: GraphView, nodes: tuple[str, ...], store
             preds.items(), key=lambda x: (-x[1], x[0])))
         if fits(["", line]):
             lines += ["", line]
-    cfg = load_ppr_config()
+    cfg = _ppr_config()
     sub = view_of(view.graph_id, (view.nodes[n] for n in sorted(nodes)), inner)
     kinds = _unit_kinds()
     units = [n for n, _ in ppr(sub, dict.fromkeys(top, 1.0), damping=cfg.damping,
@@ -250,20 +262,59 @@ def _json(obj) -> bytes:
             + "\n").encode("utf-8")
 
 
-def cache_path(store_path: Path, graph_id: str, key: str, scope: str = "corpus") -> Path:
+def _ppr_config():
+    """The PPR parameters of the `related` tool (`config/graph/ppr.json`, read at call time
+    from `ppr.PPR_PATH`)."""
+    from adr_store.graph import ppr as ppr_mod
+
+    return ppr_mod.load_ppr_config(ppr_mod.PPR_PATH)
+
+
+def settings() -> dict:
+    """Everything that shapes the communities and their summaries besides the view: the
+    format, Louvain's seed, resolution and excluded predicates, the summary bounds, the unit
+    kinds and the PPR parameters."""
+    cfg = _ppr_config()
+    return {"format": FORMAT, "seed": SEED, "resolution": RESOLUTION,
+            "excluded": list(EXCLUDED), "top_nodes": TOP_NODES, "title_nodes": TITLE_NODES,
+            "summary_tokens": SUMMARY_TOKENS, "excerpt_tokens": EXCERPT_TOKENS,
+            "min_excerpt": MIN_EXCERPT, "label_max": LABEL_MAX,
+            "unit_kinds": sorted(_unit_kinds()),
+            "ppr": {"damping": cfg.damping, "weights": cfg.all_weights()}}
+
+
+def settings_key(values: dict) -> str:
+    """The SHA-256 of the canonical JSON of `settings()`."""
+    return hashlib.sha256(_json(values)).hexdigest()
+
+
+@contextlib.contextmanager
+def cache_root(root: Path) -> Iterator[None]:
+    """Within the block, cache files go under `root` instead of each store's
+    `graph/communities/` (the probes' scratch directory: they never write the store)."""
+    global _ROOT
+    before, _ROOT = _ROOT, Path(root)
+    try:
+        yield
+    finally:
+        _ROOT = before
+
+
+def cache_path(store_path: Path, graph_id: str, key: str, settings_hex: str,
+               scope: str = "corpus") -> Path:
+    """`<root>/<graph id>/<view key>/<settings key>/<scope>.json`; the root is the store's
+    `graph/communities/` unless `cache_root` or `$ADR_COMMUNITIES_ROOT` names another."""
     from adr_store.graph.overlay import GRAPH_DIR
 
-    return Path(store_path) / GRAPH_DIR / COMMUNITIES_DIR / graph_id / key / f"{scope}.json"
+    root = _ROOT or (Path(os.environ[ROOT_ENV]) if os.environ.get(ROOT_ENV) else
+                     Path(store_path) / GRAPH_DIR / COMMUNITIES_DIR)
+    return root / graph_id / key / settings_hex / f"{scope}.json"
 
 
 def _header(graph_id: str, key: str, scope: str) -> dict:
-    from adr_store.graph.ppr import load_ppr_config
-
-    cfg = load_ppr_config()
-    return {"format": FORMAT, "graph": graph_id, "view_key": key, "scope": scope, "seed": SEED,
-            "resolution": RESOLUTION, "excluded": list(EXCLUDED), "top_nodes": TOP_NODES,
-            "summary_tokens": SUMMARY_TOKENS, "excerpt_tokens": EXCERPT_TOKENS,
-            "ppr": {"damping": cfg.damping, "weights": cfg.all_weights()}}
+    values = settings()
+    return {"graph": graph_id, "view_key": key, "scope": scope,
+            "settings_key": settings_key(values), **values}
 
 
 def _read(path: Path, header: dict) -> list[Community]:
@@ -277,8 +328,8 @@ def _read(path: Path, header: dict) -> list[Community]:
         raise GraphError(f"{path}: not a community file ({e}); it is not replaced") from e
     if got != header:
         bad = sorted(k for k in header if got[k] != header[k])
-        raise GraphError(f"{path}: made with other {', '.join(bad)}; it is not replaced "
-                         f"(remove its directory to compute it again)")
+        raise GraphError(f"{path}: its recorded {', '.join(bad)} do not match its place; it is "
+                         f"damaged and not replaced (remove it to compute it again)")
     return comms
 
 
@@ -305,13 +356,13 @@ def communities(store_path: Path, view: GraphView, view_key: str, scope: str = "
 
     if scope not in SCOPES:
         raise ValueError(f"scope must be one of {', '.join(SCOPES)}, got {scope!r}")
-    path = cache_path(store_path, view.graph_id, view_key, scope)
+    header = _header(view.graph_id, view_key, scope)
+    path = cache_path(store_path, view.graph_id, view_key, header["settings_key"], scope)
     key = str(path.resolve())
     with _LOCK:
         if key in _CACHE:
             _CACHE.move_to_end(key)
             return list(_CACHE[key])
-    header = _header(view.graph_id, view_key, scope)
     if path.exists():
         comms = _read(path, header)
     else:

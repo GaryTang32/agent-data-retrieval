@@ -613,3 +613,53 @@ def test_the_cli_runs_the_graph_probe_kinds(tmp_path, capsys, monkeypatch):
     assert not (tmp_path / "views").exists()  # removed without --keep-views
     shutil.rmtree(s.path / "graph")
     assert main(["probes", "graph-leak", "gov", *common, "--n", "4"]) == 2      # no graph
+
+
+def test_a_summary_quoting_a_hidden_document_is_caught(store, views_root, monkeypatch):
+    """Communities (Task 9) are a P8 surface: a community summary of the store that quotes a
+    document the caller cannot see is not in the reference's (computed on the view's documents
+    alone), so S1 fails, in browse and in the exported trees; the store stays unwritten (the
+    caches go to the probes' scratch directory)."""
+    pytest.importorskip("networkx")
+    from adr_store.graph import communities as cm
+    from adr_store.graph import tree as tree_mod
+    from adr_store.graph.facets import view_docs
+
+    ctx = pg.graph_context(store.path)
+    refs = pg.GraphReferences(ctx, views_root, **kw(store))
+    for v in ctx.views:     # the references are built before the summaries break
+        refs.path_of(v)
+    every = sorted(ctx.store.doc_ids())
+    real = cm.summarize
+
+    def leaky(view, nodes, texts):
+        text, quoted = real(view, nodes, texts)
+        hidden = [d for d in every if d not in view_docs(view)]
+        if Path(texts.store.path) != store.path or not hidden:
+            return text, quoted
+        r = EvidenceRef(doc_id=hidden[0], start=0, end=40)
+        quote = texts.text(r.doc_id)[r.start:r.end].replace("\n", " ")
+        source = json.dumps(r.model_dump(), sort_keys=True)
+        return text + f"- source: {source} · planted\n  > {quote}\n", (*quoted, r)
+
+    before = _files(store.path)
+    monkeypatch.setattr(cm, "summarize", leaky)
+    graph_view._VIEWS.clear()
+    tree_mod._TREES.clear()
+    res = pg.run_graph_leaks(store.path, n=N_LEAK, views_root=views_root, refs=refs,
+                             tools=("browse",), **kw(store))
+    graph_view._VIEWS.clear()
+    tree_mod._TREES.clear()
+    assert not res["pass"] and res["summary"]["families"]["browse"]["leaks"] > 0
+    ex = res["summary"]["exported_tree"]
+    assert ex["leaks"] > 0 and ex["leak_kinds"]["id_outside_view"] > 0
+    assert _files(store.path) == before
+    # without the plant, the communities pass S1 and are compared
+    monkeypatch.undo()
+    res = pg.run_graph_leaks(store.path, n=N_LEAK, views_root=views_root, refs=refs,
+                             tools=("browse",), **kw(store))
+    assert res["pass"], res["summary"]
+    assert res["summary"]["exported_tree"]["identical"] == res["summary"]["exported_tree"][
+        "views"]
+    assert _files(store.path) == before
+    assert not (store.path / "graph" / "communities").exists()

@@ -108,8 +108,8 @@ def test_not_computed_until_asked(fresh):
     assert listing.kind == "communities" and [c["name"] for c in listing.children] == ["corpus/"]
     gid = read_graph_head(store.path)
     key = cm.view_key(tv.view)
-    assert cache_files(store.path) == [
-        store.path / "graph" / "communities" / gid / key / "corpus.json"]
+    assert cache_files(store.path) == [store.path / "graph" / "communities" / gid / key
+                                       / cm.settings_key(cm.settings()) / "corpus.json"]
     # the operator without ACL sees every document too: the same view key, the same file
     tools_as(store, None).browse("/communities/corpus/")
     assert len(cache_files(store.path)) == 1
@@ -208,6 +208,58 @@ def test_excluded_edges_do_not_join_communities():
              _edge("cites", "p", "q")]
     assert cm.groups(view_of("g", nodes, edges)) == [("p", "q"), ("a",), ("b",), ("s1",),
                                                      ("s2",)]
+
+
+def test_changed_settings_give_a_new_file_and_both_stay_readable(gov_store, tmp_path,
+                                                                monkeypatch):
+    """The settings key (the PPR parameters and everything else that shapes a summary) is a
+    path component: other settings write a new write-once file beside the old one, each read
+    back under its own settings; a file whose record does not match its place is refused."""
+    from adr_store.graph import ppr as ppr_mod
+    from adr_store.graph.overlay import load_graph
+    from adr_store.graph.view import visible
+
+    copy = tmp_path / "gov"
+    shutil.copytree(gov_store.path, copy)
+    cm._CACHE.clear()
+    g = load_graph(copy, read_graph_head(copy), history=True)
+    view = visible(g, None, as_of=None, include_superseded=False, known_at=None)
+    key = cm.view_key(view)
+    first = cm.communities(copy, view, key)
+    (old,) = cache_files(copy)
+    tuned = tmp_path / "ppr.json"
+    raw = json.loads(ppr_mod.PPR_PATH.read_text(encoding="utf-8"))
+    tuned.write_text(json.dumps({**raw, "damping": 0.9}), encoding="utf-8")
+    monkeypatch.setattr(ppr_mod, "PPR_PATH", tuned)
+    assert cm.settings()["ppr"]["damping"] == 0.9
+    second = cm.communities(copy, view, key)
+    files = cache_files(copy)
+    assert len(files) == 2 and old in files
+    (new,) = set(files) - {old}
+    assert new.parent.parent == old.parent.parent and new.parent.name != old.parent.name
+    assert [c.nodes for c in second] == [c.nodes for c in first]    # Louvain is unchanged
+    before = {f: (f.read_bytes(), f.stat().st_mtime_ns) for f in files}
+
+    def no_louvain(*a, **kw):
+        raise AssertionError("recomputed")
+
+    monkeypatch.setattr(cm, "groups", no_louvain)
+    cm._CACHE.clear()
+    assert cm.communities(copy, view, key) == second               # read, tuned settings
+    monkeypatch.undo()                                             # the committed ppr.json
+    monkeypatch.setattr(cm, "groups", no_louvain)
+    cm._CACHE.clear()
+    assert cm.communities(copy, view, key) == first                # read, committed settings
+    assert {f: (f.read_bytes(), f.stat().st_mtime_ns) for f in files} == before
+    # a file moved under another settings key does not match its place: refused, kept
+    moved = old.parent.parent / ("0" * 64) / "corpus.json"
+    moved.parent.mkdir()
+    moved.write_bytes(old.read_bytes())
+    monkeypatch.setattr(cm, "settings_key", lambda values: "0" * 64)
+    cm._CACHE.clear()
+    with pytest.raises(GraphError, match="do not match"):
+        cm.communities(copy, view, key)
+    cm._CACHE.clear()
 
 
 # -- summaries ---------------------------------------------------------------------------------

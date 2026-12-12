@@ -19,7 +19,14 @@ quoting it (its claims must never appear); an equivalence call on a concept node
 is chosen on each side's own view (by degree in the view, `pages.view_page_worthy`). The
 exported trees hold every page, so S1 compares the caller's `/concepts/` listing and pages
 byte for byte with pages that never saw a hidden document: a page whose content came from one
-(a label in a citation, a title matched through a hidden label) differs.
+(a label in a citation, a title matched through a hidden label) differs. The communities (Task
+9) likewise: leak calls name `/communities/corpus/` and community summaries (`c0001.md` …, the
+largest eight, by seeded choice), equivalence calls the listing or a summary, and the exported
+trees hold them, so S1 compares the caller's communities and summaries with those of the
+reference's graph, built from the view's documents alone (a summary quoting a hidden document
+differs, and shows its id). Every runner computes them within `scratch_communities` (a scratch
+cache root, `communities.cache_root`; for the MCP servers `$ADR_COMMUNITIES_ROOT`), so the
+store is never written.
 
 **Exported trees** (`export_cases`, S1, run by the leak and equivalence runners when `browse` is
 probed). Each view's tree is exported (`Tools.tree_view`, `tree.export_tree`) on the store and on
@@ -578,6 +585,37 @@ register(GraphTool("related", _leak_related, _eq_related, _fc_related, "nodes"))
 _PLACES: dict[tuple[str, str], dict[str, str]] = {}
 _PAGE_PLACES: dict[tuple[str, str], dict[str, str]] = {}
 CONCEPTS_DIR = f"/{tree_mod.CONCEPTS}/"
+COMMUNITIES_DIR = f"/{tree_mod.COMMUNITIES}/corpus/"
+N_COMMUNITY_LEAVES = 8      # a community leaf is drawn among the first (largest) eight
+
+
+def _community_leaf(pick: _Pick) -> str:
+    """A community summary's path, `c0001.md` … `c0008.md` by seeded choice (a caller's tree
+    may list fewer: then both sides refuse alike)."""
+    return f"{COMMUNITIES_DIR}c{1 + pick.n('community') % N_COMMUNITY_LEAVES:04d}.md"
+
+
+def cm_root_env() -> str:
+    """The environment variable an `adr mcp` server reads its community cache root from."""
+    from adr_store.graph.communities import ROOT_ENV
+
+    return ROOT_ENV
+
+
+@contextlib.contextmanager
+def scratch_communities() -> Iterator[Path]:
+    """A scratch directory that the community caches of every store go to within the block
+    (`communities.cache_root`), removed after it: browsing `/communities/` computes them, and
+    the probes never write the store."""
+    from adr_store.graph import communities as cm
+
+    with tempfile.TemporaryDirectory(prefix="graph-communities-") as tmp, \
+            cm.cache_root(Path(tmp)):
+        cm._CACHE.clear()
+        try:
+            yield Path(tmp)
+        finally:
+            cm._CACHE.clear()
 
 
 def _full_tree(ctx: GraphContext) -> tree_mod.Tree:
@@ -635,19 +673,24 @@ def _leak_browse(d: Draw) -> list[dict]:
     path = tree_places(d.ctx).get(d.doc)
     doc = node_id("document", d.doc)
     if v == 0:
-        return [{"path": "/"}, {"path": doc, **WIDE}, {"path": CONCEPTS_DIR, **WIDE}]
+        return [{"path": "/"}, {"path": doc, **WIDE}, {"path": CONCEPTS_DIR, **WIDE},
+                {"path": COMMUNITIES_DIR}]
     if v == 1:
         node = d.node.node_id if d.node.kind in ("document", "section") else doc
         return [{"path": _group_of(path), **WIDE}, {"path": node},
-                {"path": _page_of(d.ctx, d.doc, d.pick, quoted=False), **WIDE}]
+                {"path": _page_of(d.ctx, d.doc, d.pick, quoted=False), **WIDE},
+                {"path": _community_leaf(d.pick)}]
     return [{"path": path or "/", **WIDE}, {"path": _group_of(path), "page": 2},
-            {"path": _page_of(d.ctx, d.doc, d.pick, quoted=True)}]
+            {"path": _page_of(d.ctx, d.doc, d.pick, quoted=True)},
+            {"path": _community_leaf(d.pick), **WIDE}]
 
 
 def _eq_browse(ctx: GraphContext, n: Node, pick: _Pick) -> dict:
     docs = sorted({d for d, _ in ctx.graph.contributions.get(n.node_id, ())})
     shape = pick.n("shape") % 4
-    if shape == 0 or not docs:          # the root, or the pages' listing (Task 8)
+    if shape == 0 or not docs:          # the root, the pages' or the communities' listing
+        if pick.n("communities") % 3 == 0:      # the communities (Task 9): listing or a leaf
+            return {"path": COMMUNITIES_DIR if pick.n("listing") % 2 else _community_leaf(pick)}
         return {"path": CONCEPTS_DIR if pick.n("concepts") % 2 else "/"}
     doc = pick.of(docs, "doc")
     path = tree_places(ctx).get(doc)
@@ -1228,7 +1271,7 @@ def run_graph_leaks(store_path: Path, *, n: int = N_LEAK, seed: int = SEED5,
     log = log_path(store_path)
     offset, calls0 = log_size(log), graph_calls(log)
     exported = None
-    with _root(views_root) as root:
+    with _root(views_root) as root, scratch_communities():
         refs = refs or GraphReferences(ctx, root, directory=directory, policy=policy,
                                        clock=clock)
         if "browse" in _tools(tools):
@@ -1273,15 +1316,15 @@ EXPORT_KINDS = ("id_outside_view", "hidden_title", "differs")
 
 def _export(t, out: Path) -> dict[str, bytes] | tuple:
     """The files of the caller's tree written by `tree.export_tree` (relative path -> bytes),
-    or the refusal. Without `/communities/` (the export is not given the store): computing them
-    would write the store's community cache, and the probes never write the store."""
+    or the refusal; with `/communities/` (the export is given the store; run within
+    `scratch_communities`, so their caches go to a scratch directory, not the store)."""
     try:
         tv = t.tree_view()
     except AccessDenied as e:
         return ("denied", e.code)
     except ToolError as e:
         return ("refused", str(e))
-    tree_mod.export_tree(tv.view, tv.facets, out)
+    tree_mod.export_tree(tv.view, tv.facets, out, store_path=tv.store_path)
     return {f.relative_to(out).as_posix(): f.read_bytes() for f in sorted(out.rglob("*"))
             if f.is_file()}
 
@@ -1424,7 +1467,7 @@ def run_graph_equivalence(store_path: Path, *, n: int = N_EQUIVALENCE, seed: int
     offset, calls0 = log_size(log), graph_calls(log)
     rows: dict[int, dict] = {}
     exported = None
-    with _root(views_root) as root:
+    with _root(views_root) as root, scratch_communities():
         refs = refs or GraphReferences(ctx, root, directory=directory, policy=policy,
                                        clock=clock)
         if "browse" in _tools(tools):
@@ -1887,10 +1930,9 @@ def run_graph_mcp(store_path: Path, *, n: int = N_MCP, seed: int = SEED5, n_leak
 
         cache = store_tools.DEFAULT_EMB_CACHE if emb_cache is None else emb_cache
 
-        def make_server(caller):
+        def make_server(caller):    # its community caches go to the scratch directory too
             return mcp_client.McpTools(store_path, caller, emb_cache=cache, cwd=REPO_ROOT,
-                                       env={"HF_HUB_OFFLINE": "1"}, timeout=timeout,
-                                       all_layers=True)
+                                       env=server_env, timeout=timeout, all_layers=True)
 
     log = log_path(store_path)
     offset, calls0 = log_size(log), graph_calls(log)
@@ -1898,7 +1940,8 @@ def run_graph_mcp(store_path: Path, *, n: int = N_MCP, seed: int = SEED5, n_leak
     python: list[dict] = []
     replays: list[dict] = []
     calls: Counter = Counter()
-    with _root(views_root) as root:
+    with _root(views_root) as root, scratch_communities() as scratch:
+        server_env = {"HF_HUB_OFFLINE": "1", cm_root_env(): str(scratch)}
         refs = GraphReferences(ctx, root, directory=directory, policy=policy, clock=clock)
         for caller in sorted({p.caller for p in selected}, key=str):
             ref_path = refs.path_for(caller)
