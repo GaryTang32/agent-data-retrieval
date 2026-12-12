@@ -488,3 +488,34 @@ def test_a_long_value_gives_a_bounded_path_segment(tmp_path):
     assert all(len(s) <= tree.SLUG_MAX + 3 for s in segs)
     (tmp_path / segs[0] / segs[1]).mkdir(parents=True)        # no "File name too long"
     assert tree._slug_list(["x" * 500], page_name=True) == ["x" * tree.SLUG_MAX]
+
+
+def test_a_leaf_browse_shows_its_section_text_beyond_the_index_limit(tmp_path):     # FR3
+    """A leaf browse shows the text of its read range beside the leaf page. A leaf is no index
+    page: the 10 KB index limit (N1) bounds index pages only, so a leaf's text may exceed it
+    while lint passes; the exported leaf stays the leaf page browse shows (`index_text`)."""
+    from tests.store.graph_fixtures import bench_md
+
+    body = "\n\n".join(f"Paragraph {i}: " + "the runbook step and its checks " * 8
+                       for i in range(60))
+    store = make_bench_graph_store(tmp_path / "bench", [bench_md(1, "Long runbook", "confluence",
+                                                                 body)])
+    t = tools_as(store, None)
+    stack, leaf = ["/"], None
+    while leaf is None:
+        b = t.browse(stack.pop())
+        if b.kind == "leaf" and len(b.text or "") > tree.INDEX_LIMIT:
+            leaf = b
+        elif b.kind != "leaf":
+            stack += [b.path + c["name"] for c in b.children]
+    whole = store.text(leaf.read["doc_id"])
+    assert leaf.text == whole[leaf.read["start"]:leaf.read["end"]]
+    assert len(leaf.text.encode("utf-8")) > tree.INDEX_LIMIT          # no index limit on it
+    assert leaf.text not in leaf.index_text                         # the page is the handle
+    g = graph_of(store)
+    view = visible(g, None, as_of=None, include_superseded=False, known_at=None)
+    report = tree.lint(view, facets_for(store, view), frozenset())
+    assert report["ok"] and report["max_page_bytes"] <= tree.INDEX_LIMIT
+    for p in (tmp_path / "export",):
+        tree.export_tree(view, facets_for(store, view), p)
+        assert (p / leaf.path.lstrip("/")).read_text(encoding="utf-8") == leaf.index_text

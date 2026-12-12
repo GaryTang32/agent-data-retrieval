@@ -581,6 +581,7 @@ class BrowseOut(_Strict):
     applicability_filters: FiltersOut
     known_at: int
     handle: Handle
+    text: str | None
 
 
 OUTPUTS = {"search": SearchOut, "read": ReadOut, "grep": GrepOut,
@@ -789,6 +790,8 @@ def render(name: str, res) -> str:
         lines = [res.index_text.rstrip("\n"),
                  f"(page {res.page} of {res.pages}; graph {res.graph[:12]}, snapshot "
                  f"{res.snapshot[:12]})"]
+        if res.text is not None:                      # a leaf: its section's text (FR3)
+            lines.append(f"text:\n{res.text}")
     else:
         lines = [f"tool {res.tool_id} ({res.source_kind}, {res.source_uri})",
                  json.dumps(res.definition, ensure_ascii=False)]

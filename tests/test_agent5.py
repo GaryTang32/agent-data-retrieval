@@ -299,6 +299,14 @@ def test_n_opened_credits_the_shown_window_in_both_arms(gov, tmp_path, monkeypat
     text = Store.open(path).text(doc)
     assert text[start:start + window] in shown and text[start:start + window + 1] not in shown
     assert f"[cut: {end - start - window} more characters not shown" in shown
+    # FR3: a browse of the same leaf shows the same window of text, its header kept
+    res = agent5.run_item("N", "tree", items[0], t, stub_agent(
+        tmp_path / "tree-show", lambda *a: {"tool_calls": [calls["tree"]], "done": True},
+        items))
+    shown = res["transcript"]["turns"][0]["calls"][0]["result"]
+    assert shown.startswith(leaf.index_text.rstrip("\n"))           # the leaf page, whole
+    assert text[start:start + window] in shown and text[start:start + window + 1] not in shown
+    assert f"[cut: {end - start - window} more characters not shown" in shown
 
 
 # -- the caps ------------------------------------------------------------------------------------

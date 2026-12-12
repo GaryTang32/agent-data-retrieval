@@ -3079,7 +3079,8 @@ class Tools:
                handle: handles_mod.Handle | dict | None = None) -> BrowseResult:
         """One page of the caller's navigation tree (`graph.tree`): the index page `page` of
         the directory at `path` ("/" the root; "…/index-N.md" names a page), a leaf's `read`
-        handle, or the place of a document or section node id. A hidden or absent node is
+        handle with the text of that range (`text`, FR3), or the place of a document or section
+        node id. A hidden or absent node is
         `UNKNOWN_NODE`, a path the caller's tree lacks `tree.UNKNOWN_PATH`. `handle` pins the
         call."""
         fields = self._graph_fields()
@@ -3095,9 +3096,14 @@ class Tools:
                                          store_path=self.store_path)
             except tree_mod.TreeError as e:
                 raise ToolError(str(e)) from e
+            text = None
+            if p.kind == "leaf" and p.read is not None:     # the leaf's section (FR3)
+                whole = self.store.text(p.read["doc_id"])
+                end = p.read.get("end")
+                text = whole[p.read.get("start") or 0:len(whole) if end is None else end]
             res = BrowseResult(p.path, p.kind, p.title, p.page, p.pages, p.text, p.children,
                                p.node_id, p.read, self.snapshot, sc.graph_id, sc.filters,
-                               sc.known_at, handle=self._result_handle())
+                               sc.known_at, handle=self._result_handle(), text=text)
             return res, [p.path + c["name"] for c in p.children] or [p.path], {}
 
         args = self._graph_args({"path": path, "page": page}, as_of, include_superseded, None)

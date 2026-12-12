@@ -37,10 +37,10 @@ shown with its visible labels, its visible evidence and its `SHOWN_ATTRS` (where
 section is; an FR document's type, publication and effective dates), `node_out`.
 
 `browse(path, page)` (Task 7) shows one page of the caller's navigation tree (`graph.tree`): a
-directory's index page, a leaf's `read` handle or a concept page (`/concepts/`, Task 8: the
-caller's evidence-first page, `graph.pages`), as `BrowseResult`. `lexicon_scan` is the
-longest-match lexical scan that `lexical_seeds`, the pages' `named_in` claims and the L5 item
-selection (`adr_eval.phase5.select_l5_items`) share.
+directory's index page, a leaf's `read` handle with the text of that range (`text`) or a concept
+page (`/concepts/`, Task 8: the caller's evidence-first page, `graph.pages`), as `BrowseResult`.
+`lexicon_scan` is the longest-match lexical scan that `lexical_seeds`, the pages' `named_in`
+claims and the L5 item selection (`adr_eval.phase5.select_l5_items`) share.
 
 `config/graph/layers.json` (`load_layers`) says which Phase 5 layers are on: `adr mcp` serves the
 graph tools while `graph_tools` is `on` (`related` also needs `ppr`), and `browse` while `tree`
@@ -199,6 +199,9 @@ class BrowseResult(_Result):
     applicability_filters: dict
     known_at: int
     handle: dict | None = None
+    # a leaf: the text of its `read` range (FR3: a leaf browse shows the section it names;
+    # `index_text` stays the leaf page the exported tree holds); None for a directory
+    text: str | None = None
 
 
 def node_out(n: Node) -> NodeOut:

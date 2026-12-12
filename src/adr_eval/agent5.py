@@ -29,9 +29,10 @@ arguments checked against the tool's input schema (as the MCP SDK checks them); 
 `Tools` method of the same name with the run's pinned `handle`, and its result is the server's
 text rendering (`mcp_server.render`, less the handle line) cut at `RESULT_CHARS` characters
 (the cut is said; a `read` keeps its header line and cuts the document text at `RESULT_CHARS`,
-the window `shown_span` credits). An unknown tool, invalid arguments, a refusal (`ToolError`) or
-any other error of the call is returned to the agent as the call's result and counted
-(`tool_errors`), never raised.
+the window `shown_span` credits, and a `browse` of a leaf keeps the leaf page and cuts the text
+of its read range at the same window). An unknown tool, invalid arguments, a refusal
+(`ToolError`) or any other error of the call is returned to the agent as the call's result and
+counted (`tool_errors`), never raised.
 
 **Scoring by code.** G (`score_g`): the answer's identifiers keyed by `golden.graph.answer_key`
 of the item's answer type (provisions key to their section), duplicates once; `exact` is set
@@ -395,6 +396,19 @@ def _read_text(res) -> str:
     return header + res.text[:RESULT_CHARS] + _cut_note(len(res.text) - RESULT_CHARS)
 
 
+def _browse_text(res) -> str:
+    """A `browse` result as the agent sees it (FR3): a leaf's page whole, then the text of its
+    read range cut at the `RESULT_CHARS` window (`shown_span`), the cut said; a directory's
+    page cut as any other result."""
+    from dataclasses import replace
+
+    if res.text is None:
+        return _cut(_render("browse", res))
+    if len(res.text) > RESULT_CHARS:
+        res = replace(res, text=res.text[:RESULT_CHARS] + _cut_note(len(res.text) - RESULT_CHARS))
+    return _render("browse", res)
+
+
 def _opened(name: str, res, store) -> Evidence | None:
     """The span a `read` showed, or the same window of a `browse` leaf's read range (the
     leaf's end is the document's when absent): `shown_span` for both."""
@@ -440,7 +454,8 @@ def _call_tool(tools, specs: dict[str, dict], call: Any, handle: dict) -> tuple[
         return out | {"ok": False, "result": f"error: {e}"}, None
     except Exception as e:  # noqa: BLE001 - a tool error goes back to the agent, never raised
         return out | {"ok": False, "result": f"error: {type(e).__name__}: {e}"}, None
-    shown = _read_text(res) if name == "read" else _cut(_render(name, res))
+    shown = (_read_text(res) if name == "read" else _browse_text(res) if name == "browse"
+             else _cut(_render(name, res)))
     return out | {"ok": True, "result": shown}, res
 
 
