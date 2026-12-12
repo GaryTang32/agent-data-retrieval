@@ -109,6 +109,16 @@ def make_tools(store_path: Path) -> tools.Tools:
     return tools.Tools(store_path, acl=True, caller=agent5.CALLER, clock=lambda: NOW)
 
 
+def first_leaf(t: tools.Tools):
+    """The first leaf of the auditor's tree (depth first, in index order)."""
+    stack = ["/"]
+    while True:
+        b = t.browse(stack.pop())
+        if b.kind == "leaf":
+            return b
+        stack += [b.path + c["name"] for c in reversed(b.children)]
+
+
 def rows(out_dir: Path) -> list[dict]:
     return [json.loads(x) for x in (out_dir / "rows.jsonl").read_text().splitlines()]
 
@@ -208,14 +218,7 @@ def test_n_scoring_by_opened_evidence(gov, tmp_path):
     assert agent5.score_n(item, [ev("e" * 64, 100, 200)])["found"] is False
     # `opened` is every read range and every browse leaf fetched
     t = make_tools(path)
-    leaf = None
-    stack = ["/"]
-    while leaf is None:
-        b = t.browse(stack.pop())
-        if b.kind == "leaf":
-            leaf = b
-        else:
-            stack += [b.path + c["name"] for c in reversed(b.children)]
+    leaf = first_leaf(t)
     target = _ev(path, "33 CFR 117.31(a)")
     items = [n_item(path, 2, "How must a drawtender act for an emergency vehicle?", [target])]
 
@@ -240,6 +243,50 @@ def test_n_scoring_by_opened_evidence(gov, tmp_path):
     assert res["tool_errors"] == 2 and res["found"] is True
     turn = res["transcript"]["turns"][0]
     assert "unknown tool" in turn["calls"][0]["result"]
+
+
+def test_n_opened_credits_the_shown_window_in_both_arms(gov, tmp_path, monkeypatch):
+    """`opened` credits exactly the span shown, in both arms, through one rule (`shown_span`):
+    a browse leaf longer than RESULT_CHARS credits only its shown prefix, a read of the same
+    range credits the identical span, and a gold span wholly past the window is not found in
+    either arm."""
+    path = gov[0]
+    t = make_tools(path)
+    leaf = first_leaf(t)
+    doc, start, end = leaf.read["doc_id"], leaf.read["start"], leaf.read["end"]
+    window = 50
+    assert end - start > window
+    monkeypatch.setattr(agent5, "RESULT_CHARS", window)
+    assert agent5.shown_span(doc, start, end) == Evidence(
+        doc_id=doc, char_start=start, char_end=start + window, quote="")
+    past = Evidence(doc_id=doc, char_start=start + window + 10, char_end=end, quote="x")
+    inside = Evidence(doc_id=doc, char_start=start + 5, char_end=start + 15, quote="x")
+    items = [n_item(path, 1, "Where are the terms of the part defined?", [past]),
+             n_item(path, 2, "Which term is defined first in the part?", [inside])]
+    calls = {"tree": {"tool": "browse", "args": {"path": leaf.path}},
+             "flat": {"tool": "read", "args": {"doc_id": doc, "start": start, "end": end}}}
+    got = {}
+    for arm, call in calls.items():
+        def script(item, turn, system, user, call=call):
+            return {"tool_calls": [call], "done": True}
+
+        for it in items:
+            res = agent5.run_item("N", arm, it, t, stub_agent(tmp_path / f"{arm}-{it.id}",
+                                                               script, items))
+            got[arm, it.id] = (res["opened"], res["found"])
+    for it, found in zip(items, (False, True), strict=True):
+        assert got["tree", it.id] == got["flat", it.id] == ([[doc, start, start + window]],
+                                                            found)
+    # the read shows that window of text and says it cut the rest
+    res = agent5.run_item("N", "flat", items[0], t, stub_agent(
+        tmp_path / "flat-show", lambda *a: {"tool_calls": [calls["flat"]], "done": True},
+        items))
+    shown = res["transcript"]["turns"][0]["calls"][0]["result"]
+    from adr_store.store import Store
+
+    text = Store.open(path).text(doc)
+    assert text[start:start + window] in shown and text[start:start + window + 1] not in shown
+    assert f"[cut: {end - start - window} more characters not shown" in shown
 
 
 # -- the caps ------------------------------------------------------------------------------------

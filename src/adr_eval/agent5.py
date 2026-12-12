@@ -27,17 +27,20 @@ ends the item (`ended` "input_rejected"); every other model failure and a budget
 propagate to `run_comparison`. **A tool call** names a tool of the arm and a JSON object of
 arguments checked against the tool's input schema (as the MCP SDK checks them); it runs as the
 `Tools` method of the same name with the run's pinned `handle`, and its result is the server's
-text rendering (`mcp_server.render`, less the handle line) cut at `RESULT_CHARS` characters (the
-cut is said). An unknown tool, invalid arguments, a refusal (`ToolError`) or any other error of
-the call is returned to the agent as the call's result and counted (`tool_errors`), never
-raised.
+text rendering (`mcp_server.render`, less the handle line) cut at `RESULT_CHARS` characters
+(the cut is said; a `read` keeps its header line and cuts the document text at `RESULT_CHARS`,
+the window `shown_span` credits). An unknown tool, invalid arguments, a refusal (`ToolError`) or
+any other error of the call is returned to the agent as the call's result and counted
+(`tool_errors`), never raised.
 
 **Scoring by code.** G (`score_g`): the answer's identifiers keyed by `golden.graph.answer_key`
 of the item's answer type (provisions key to their section), duplicates once; `exact` is set
 equality with `gold_ids`, `f1` from precision and recall (an unanswered item: not exact, F1 0).
-N (`score_n`): `opened` is every `read` range the agent was shown (the range of the text that
-the cut kept) and every `browse` leaf it fetched (the leaf's `read` range), as `Evidence`
-(document and span); `found` is whether any opened span overlaps a gold evidence span.
+N (`score_n`): `opened` credits exactly the span shown to the agent, in both arms, through one
+rule (`shown_span`): every `read` range and every `browse` leaf's `read` range, each cut at the
+same `RESULT_CHARS` window (a range longer than the window credits only its first
+`RESULT_CHARS` characters), as `Evidence` (document and span); `found` is whether any opened
+span overlaps a gold evidence span.
 
 **Items.** G (`g_items`): the phrased items of the `split` (default `test`) of gov-graph and
 research-graph v0.1, each run against its own corpus's store. N (`n_items`): `N_GOV_ITEMS` (40)
@@ -96,7 +99,8 @@ __all__ = ["CALLER", "G_ARMS", "G_MAX_CALLS", "G_PROMPT_VERSION", "MAX_TOKENS", 
            "N_ARMS", "N_GOV_ITEMS", "N_MAX_CALLS", "N_PROMPT_VERSION", "N_SEED", "OUT_ROOT",
            "REPLY_MARK", "RESULT_CHARS", "TOOLS_END", "TOOLS_START", "AgentError", "AgentItem",
            "NItem", "g_items", "n_items", "pinned_handle", "render_transcript", "replay_compare",
-           "run_comparison", "run_item", "score_g", "score_n", "system_prompt", "tool_specs"]
+           "run_comparison", "run_item", "score_g", "score_n", "shown_span", "system_prompt",
+           "tool_specs"]
 
 G_ARMS = {"graph": ("graph_find", "graph_neighbors", "graph_paths", "related", "read"),
           "flat": ("search", "read", "grep", "sql", "describe_tables", "query_table", "define",
@@ -360,29 +364,47 @@ def _render(name: str, res) -> str:
     return text.rsplit("\nhandle: ", 1)[0] if "\nhandle: " in text else text
 
 
+def _cut_note(more: int) -> str:
+    return f"\n[cut: {more} more characters not shown; ask for less, e.g. a narrower range]"
+
+
 def _cut(text: str) -> str:
     if len(text) <= RESULT_CHARS:
         return text
-    return (text[:RESULT_CHARS] + f"\n[cut: {len(text) - RESULT_CHARS} more characters not "
-            f"shown; ask for less, e.g. a narrower range]")
+    return text[:RESULT_CHARS] + _cut_note(len(text) - RESULT_CHARS)
+
+
+def shown_span(doc_id: str, start: int, end: int) -> Evidence | None:
+    """The span of a document range the agent is credited with opening (N): the range's first
+    `RESULT_CHARS` characters, the window a `read` shows; None for an empty range. The one rule
+    for both arms: a `read` and a `browse` leaf of the same range credit the same span."""
+    end = min(end, start + RESULT_CHARS)
+    if end <= start:
+        return None
+    return Evidence(doc_id=doc_id, char_start=start, char_end=end, quote="")
+
+
+def _read_text(res) -> str:
+    """A `read` result as the agent sees it: the server's rendering with the document text cut
+    at the `RESULT_CHARS` window (`shown_span`), the cut said."""
+    text = _render("read", res)
+    header = text[:len(text) - len(res.text)]                # the line before the text
+    if len(res.text) <= RESULT_CHARS:
+        return text
+    return header + res.text[:RESULT_CHARS] + _cut_note(len(res.text) - RESULT_CHARS)
 
 
 def _opened(name: str, res, store) -> Evidence | None:
-    """The span a read showed (what the cut kept) or a browse leaf's read range."""
+    """The span a `read` showed, or the same window of a `browse` leaf's read range (the
+    leaf's end is the document's when absent): `shown_span` for both."""
     if name == "read":
-        header = len(_render(name, res)) - len(res.text)     # the line before the text
-        shown = max(0, min(len(res.text), RESULT_CHARS - header))
-        if shown == 0:
-            return None
-        return Evidence(doc_id=res.doc_id, char_start=res.char_start,
-                        char_end=res.char_start + shown, quote="")
+        return shown_span(res.doc_id, res.char_start, res.char_end)
     if name == "browse" and res.kind == "leaf" and res.read is not None:
         r = res.read
         end = r.get("end")
         if end is None:
             end = len(store.text(r["doc_id"]))
-        return Evidence(doc_id=r["doc_id"], char_start=r.get("start") or 0, char_end=end,
-                        quote="")
+        return shown_span(r["doc_id"], r.get("start") or 0, end)
     return None
 
 
@@ -417,7 +439,8 @@ def _call_tool(tools, specs: dict[str, dict], call: Any, handle: dict) -> tuple[
         return out | {"ok": False, "result": f"error: {e}"}, None
     except Exception as e:  # noqa: BLE001 - a tool error goes back to the agent, never raised
         return out | {"ok": False, "result": f"error: {type(e).__name__}: {e}"}, None
-    return out | {"ok": True, "result": _cut(_render(name, res))}, res
+    shown = _read_text(res) if name == "read" else _cut(_render(name, res))
+    return out | {"ok": True, "result": shown}, res
 
 
 # -- one item -----------------------------------------------------------------------------------
