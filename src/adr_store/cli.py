@@ -56,11 +56,15 @@ an inherited file descriptor, never an argument), `adr gate verify --log DIR` (t
 and G1) and `adr gate replay --store S --log DIR` (G3), the statement graph
 (Phase 5 spec §5, code in `adr_store.graph`): `adr graph build --store S` (the graph of
 units/HEAD and tables/HEAD built by code as a candidate; graph/HEAD does not move; it
-prints its id and counts), `adr graph stats --store S [--graph ID]` (nodes per kind and
-edges per predicate, default graph/HEAD) and, for debugging, the graph tools `adr graph find
-TEXT [--kind K]`, `adr graph neighbors NODE [--predicate P] [--direction D] [--history]` and `adr
-graph paths START --predicate P... [--end NODE] [--max-hops N]` (each with `--store`, `--as-of`,
-`--include-superseded`, `--known-at`, `--as USER` and `--json`); the navigation tree (spec
+prints its id and counts), `adr graph promote --store S --candidate ID [--gold NAME... |
+--draws] [--max-flips N]` (the graph merge gate, `adr_store.graph.gate`: the dev items of the
+named golden sets, or of the unphrased draw of the store's corpus, run through their plans on
+graph/HEAD and on the candidate; exit 1 when refused for flips), `adr graph stats --store S
+[--graph ID]` (nodes per kind and edges per predicate, default graph/HEAD) and, for
+debugging, the graph tools `adr graph find TEXT [--kind K]`, `adr graph neighbors NODE
+[--predicate P] [--direction D] [--history]` and `adr graph paths START --predicate P...
+[--end NODE] [--max-hops N]` (each with `--store`, `--as-of`, `--include-superseded`,
+`--known-at`, `--as USER` and `--json`); the navigation tree (spec
 §9.1, code in `adr_store.graph.tree`): `adr graph export-tree --store S [--as USER] --out DIR`
 (one view's tree as files, the bytes `browse` serves), `adr graph lint --store S [--as USER...]`
 (N1 over every view of the ACL directory, exit 1 on a failure) and `adr graph facets --store S
@@ -1479,6 +1483,72 @@ def _graph_build(a: argparse.Namespace) -> int:
     return 0
 
 
+GRAPH_GOLD = ("gov-graph", "research-graph")
+
+
+def _graph_gold(name: str, corpus: str) -> list:
+    """The items of golden set `name`: `gov-graph` or `research-graph` (its committed or local
+    `items.jsonl`, `golden.graph.graph_dir`), else a path (a directory with items.jsonl, or
+    the file)."""
+    from adr_eval.golden import graph as graph_golden
+
+    if name in GRAPH_GOLD:
+        path = graph_golden.graph_dir(name.removesuffix("-graph")) / "items.jsonl"
+    else:
+        path = _gold_path(Path(name))
+    try:
+        items = graph_golden.load_items(path)
+    except (OSError, ValueError) as e:
+        raise tools.ToolError(f"cannot read the gold set {path}: {_one_line(e)}") from e
+    if bad := sorted({i.corpus for i in items} - {corpus}):
+        raise tools.ToolError(f"the gold set {path} holds {', '.join(bad)} items; the "
+                              f"candidate is a graph of {corpus}")
+    return items
+
+
+def _graph_promote(a: argparse.Namespace) -> int:
+    """`adr graph promote`: the graph merge gate (`graph.gate.graph_gate`) on the dev items of
+    `--gold` sets or of `--draws` (`golden.graph.draw_items` of the store's corpus, unphrased,
+    so the graph can be promoted before its golden set is phrased); without either only a
+    first promotion (no graph/HEAD) or the HEAD itself can pass. Counts are printed, and the
+    ids of the flips."""
+    from adr_eval.golden import graph as graph_golden
+    from adr_store.graph.gate import GraphCase, graph_gate
+
+    corpus = graph_overlay.load_graph_manifest(a.store, a.candidate).corpus
+    items = []
+    if a.draws:
+        try:
+            items = graph_golden.draw_items(corpus, Store.open(a.store))
+        except (ValueError, graph_golden.GraphGoldenError) as e:
+            raise tools.ToolError(f"cannot draw graph items of {corpus}: {_one_line(e)}") from e
+    for name in a.gold or ():
+        items += _graph_gold(name, corpus)
+    cases = [GraphCase(i.item_id, i) for i in items]
+    n = sum(1 for i in items if i.split == "dev")
+    try:
+        r = graph_gate(a.store, a.candidate, cases, a.max_flips)
+    except ValueError as e:
+        raise tools.ToolError(str(e)) from e
+    if a.json:
+        print(json.dumps(dataclasses.asdict(r), indent=2, ensure_ascii=False))
+        return 0 if r.promoted else EXIT_CONFORMANCE
+    was = r.head_before[:12] if r.head_before else "none"
+    if r.promoted and r.head_before == a.candidate:
+        print(f"already HEAD: {a.candidate[:12]} is graph/HEAD; nothing to do")
+    elif r.promoted and r.head_before is None:
+        print(f"promoted: {a.candidate[:12]} is graph/HEAD (was none); first promotion, no "
+              f"comparison")
+    else:
+        verdict = (f"promoted: {a.candidate[:12]} is graph/HEAD (was {was})" if r.promoted
+                   else f"refused: graph/HEAD stays {was}")
+        print(f"{verdict}; {len(r.flips)} flip(s) of {n} dev case(s) (at most {a.max_flips}), "
+              f"{len(r.gains)} gain(s)")
+        if r.flips:
+            print(f"  flips: {', '.join(r.flips)}")
+    return 0 if r.promoted else EXIT_CONFORMANCE
+
+
 def _graph_stats(a: argparse.Namespace) -> int:
     """`adr graph stats`: counts per node kind and edge predicate of a graph build."""
     head = graph_overlay.read_graph_head(a.store)
@@ -2487,7 +2557,8 @@ def _parser() -> argparse.ArgumentParser:
                         description="The statement graph of the store's units/HEAD and "
                                     "tables/HEAD, built by code: `build` writes a candidate "
                                     "(graph/HEAD does not move), `stats` prints counts per "
-                                    "node kind and edge predicate, `find`, `neighbors` and "
+                                    "node kind and edge predicate, `promote` runs the graph "
+                                    "merge gate, `find`, `neighbors` and "
                                     "`paths` run the graph tools (for debugging), "
                                     "`export-tree`, `lint` and `facets` write, check and "
                                     "report a view's navigation tree. "
@@ -2502,6 +2573,24 @@ def _parser() -> argparse.ArgumentParser:
                           "rebuilt")
     grb.add_argument("--json", action="store_true", help="print the result as JSON")
     grb.set_defaults(fn=_graph_build)
+    grm = gr_sub.add_parser("promote", help="the graph merge gate: run the dev items' plans on "
+                                            "graph/HEAD and on a candidate and promote it when "
+                                            "it has at most --max-flips flips")
+    grm.add_argument("--store", type=Path, required=True, help="store directory")
+    grm.add_argument("--candidate", required=True, metavar="ID", help="the candidate's graph id")
+    grm_gold = grm.add_mutually_exclusive_group()
+    grm_gold.add_argument("--gold", nargs="+", default=None, metavar="NAME",
+                          help="golden sets: gov-graph or research-graph (committed or local "
+                               "items), or a directory with items.jsonl or the file; their dev "
+                               "items are run")
+    grm_gold.add_argument("--draws", action="store_true",
+                          help="run the dev items of the unphrased draw of the store's corpus "
+                               "(before the golden set is phrased)")
+    grm.add_argument("--max-flips", type=_non_negative, default=0,
+                     help="dev items exact on HEAD that the candidate may answer otherwise "
+                          "(default 0)")
+    grm.add_argument("--json", action="store_true", help="print the result as JSON")
+    grm.set_defaults(fn=_graph_promote)
     grs = gr_sub.add_parser("stats", help="nodes per kind and edges per predicate of a graph "
                                           "(default: graph/HEAD)")
     grs.add_argument("--store", type=Path, required=True, help="store directory")

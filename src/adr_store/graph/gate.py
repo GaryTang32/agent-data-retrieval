@@ -1,0 +1,176 @@
+"""The graph merge gate (Phase 5 spec §5.4, §13.3, criterion T6): the only code that moves
+`<store>/graph/HEAD`.
+
+Each dev case (a `gov-graph` or `research-graph` item, `adr_eval.golden.graph.GraphItem`) is
+executed through its recorded plan (`adr_eval.golden.graph_plans.execute_plan`) twice: with the
+tools pinned to HEAD and pinned to the candidate. A case is **exact** when the plan's answer
+keys are its `gold_ids` (each normalised by `answer_key`); a plan that fails with a ToolError is
+not exact. A **flip** is a case exact on HEAD and not on the candidate, a **gain** the reverse;
+the candidate becomes HEAD only when it has at most `max_flips` flips (default 0). Test-split
+cases are never run.
+
+- **Refusals first** (`GraphError`, nothing run, HEAD unchanged): a candidate that does not load
+  (no such build, or a manifest or a file it lists that fails its check), one of another
+  `CODE_VERSION`, one whose content snapshot or units id is not the store's (`HEAD`,
+  `units/HEAD`); a `graph/HEAD` that names a build that does not load (rather than read as no
+  HEAD); with a HEAD, a case list with no dev case (it cannot show that the candidate keeps
+  HEAD's exact cases); and a build either pin cannot be resolved for.
+- **First promotion** (no HEAD): no comparison, no plan run, no flips.
+- **The candidate that is HEAD**: a no-op success (`head_before == head_after`).
+- **Pinning**: each graph is read through a handle naming it, at its own content snapshot and
+  units (`handles.current`, then `handles.resolve`): there is no fallback to HEAD.
+- **Nothing else is written**: the gate's tools log nothing (`Tools` would append to the
+  store's `log/retrieval.jsonl`), and HEAD moves by `overlay._set_graph_head` (temporary file
+  and rename). Like the tables and units gates, the gate takes no lock.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from adr_store import handles
+from adr_store.graph.model import GraphError
+from adr_store.graph.overlay import (
+    CODE_VERSION,
+    GRAPH_DIR,
+    GraphManifest,
+    _set_graph_head,
+    load_graph_manifest,
+    read_graph_head,
+)
+from adr_store.store import Store
+from adr_store.tools import ToolError, Tools
+from adr_store.units.overlay import read_units_head
+
+if TYPE_CHECKING:
+    from adr_eval.golden.graph import GraphItem
+
+
+@dataclass(frozen=True)
+class GraphCase:
+    item_id: str
+    item: GraphItem
+
+
+@dataclass(frozen=True)
+class GraphGateResult:
+    promoted: bool
+    flips: tuple[str, ...]      # exact on HEAD, not on the candidate (sorted)
+    gains: tuple[str, ...]      # not exact on HEAD, exact on the candidate (sorted)
+    head_before: str | None
+    head_after: str | None
+
+
+class _PinnedTools(Tools):
+    """Tools whose graph calls and reads run on one graph build (a handle naming it) and that
+    log nothing: the gate writes nothing in the store but `graph/HEAD`."""
+
+    def __init__(self, store_path: Path, handle: dict):
+        super().__init__(store_path)
+        self._gate_handle = handle
+
+    def _append_log(self, entry: dict) -> None:
+        pass
+
+    def graph_find(self, *args, **kw):
+        return super().graph_find(*args, handle=self._gate_handle, **kw)
+
+    def graph_neighbors(self, *args, **kw):
+        return super().graph_neighbors(*args, handle=self._gate_handle, **kw)
+
+    def graph_paths(self, *args, **kw):
+        return super().graph_paths(*args, handle=self._gate_handle, **kw)
+
+    def read(self, *args, **kw):
+        return super().read(*args, handle=self._gate_handle, **kw)
+
+
+def _head_file(store_path: Path) -> str | None:
+    try:
+        return (Path(store_path) / GRAPH_DIR / "HEAD").read_text(encoding="utf-8").strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _pin(store_path: Path, graph_id: str, m: GraphManifest) -> dict:
+    """The handle of build `graph_id` at its own content snapshot and units, resolved."""
+    h = handles.current(store_path, m.snapshot, units=m.units_id, graph=graph_id).model_dump()
+    try:
+        handles.resolve(store_path, h)
+    except ToolError as e:
+        raise GraphError(f"graph {graph_id[:12]} cannot be pinned: {e}; graph/HEAD is "
+                         f"unchanged") from e
+    return h
+
+
+def _exact(tools: Tools, item: GraphItem) -> bool:
+    from adr_eval.golden import graph_plans
+    from adr_eval.golden.graph import answer_key
+
+    try:
+        got = set(graph_plans.execute_plan(tools, item))
+    except ToolError:
+        return False
+    return got == {answer_key(item.answer_type, g) for g in item.gold_ids}
+
+
+def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_flips: int = 0
+               ) -> GraphGateResult:
+    """Evaluate `candidate` against `graph/HEAD` on the dev cases of `cases` and move HEAD to it
+    when it has at most `max_flips` flips (module docstring). GraphError: refused before any
+    plan ran, HEAD unchanged."""
+    store_path = Path(store_path)
+    if max_flips < 0:
+        raise ValueError(f"max_flips must not be negative, got {max_flips}")
+    ids = [c.item_id for c in cases]
+    if len(set(ids)) != len(ids):
+        raise ValueError("graph cases must have distinct item ids")
+    if bad := [c.item_id for c in cases if c.item.item_id != c.item_id]:
+        raise ValueError(f"graph cases whose item has another id: {bad[:3]}")
+    cand = load_graph_manifest(store_path, candidate)   # no such build, or damaged: refused
+    if cand.code_version != CODE_VERSION:
+        raise GraphError(f"graph {candidate[:12]} was built by {cand.code_version}, this code "
+                         f"is {CODE_VERSION}; rebuild it (graph/HEAD is unchanged)")
+    snapshot = Store.open(store_path).snapshot_id
+    if cand.snapshot != snapshot:
+        raise GraphError(f"graph {candidate[:12]} is of snapshot {cand.snapshot[:12]}, the "
+                         f"store's HEAD is {snapshot[:12]}; graph/HEAD is unchanged")
+    units = read_units_head(store_path)
+    if cand.units_id is None or cand.units_id != units:
+        raise GraphError(f"graph {candidate[:12]} is built on units "
+                         f"{(cand.units_id or 'none')[:12]}, the store's units/HEAD is "
+                         f"{(units or 'none')[:12]}; graph/HEAD is unchanged")
+    if bad := sorted({c.item.corpus for c in cases} - {cand.corpus}):
+        raise GraphError(f"graph {candidate[:12]} is of {cand.corpus}, the cases name "
+                         f"{', '.join(bad)}; graph/HEAD is unchanged")
+    head = read_graph_head(store_path)
+    named = _head_file(store_path)
+    if head is None and named is not None:
+        raise GraphError(f"graph/HEAD names {named[:12]}, a build that does not load; "
+                         f"graph/HEAD is unchanged")
+    if head == candidate:
+        return GraphGateResult(True, (), (), head, head)
+    if head is None:                                    # first promotion: no comparison
+        _set_graph_head(store_path, candidate)
+        return GraphGateResult(True, (), (), None, read_graph_head(store_path))
+    dev = sorted((c for c in cases if c.item.split == "dev"), key=lambda c: c.item_id)
+    if not dev:
+        raise GraphError(f"graph/HEAD is {head[:12]}: no dev case to show that the candidate "
+                         f"keeps HEAD's exact cases; give gold cases (graph/HEAD is "
+                         f"unchanged)")
+    pin_new = _pin(store_path, candidate, cand)
+    pin_old = _pin(store_path, head, load_graph_manifest(store_path, head))
+    try:
+        on_new, on_old = _PinnedTools(store_path, pin_new), _PinnedTools(store_path, pin_old)
+    except ToolError as e:                              # the store does not open
+        raise GraphError(f"{e}; graph/HEAD is unchanged") from e
+    exact_new = {c.item_id for c in dev if _exact(on_new, c.item)}
+    exact_old = {c.item_id for c in dev if _exact(on_old, c.item)}
+    flips = tuple(sorted(exact_old - exact_new))
+    gains = tuple(sorted(exact_new - exact_old))
+    if len(flips) > max_flips:
+        return GraphGateResult(False, flips, gains, head, read_graph_head(store_path))
+    _set_graph_head(store_path, candidate)
+    return GraphGateResult(True, flips, gains, head, read_graph_head(store_path))
