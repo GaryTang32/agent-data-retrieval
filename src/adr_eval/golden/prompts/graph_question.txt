@@ -1,0 +1,21 @@
+Prompt: graph_question@1
+
+You phrase one evaluation question for a test of relational search: the answer is a set of
+identifiers that a system finds by following links between documents (sections of the Code of
+Federal Regulations, Federal Register documents, research papers, their authors, venues and
+topics).
+
+The user message gives the template (what kind of set the question asks for), a description of
+the set, the type of identifier the answer holds, and the entities the question must name, one
+per line as "- <role>: <name>".
+
+Write one natural question that asks for exactly that set. Rules for the question:
+- Name every entity of the message, written exactly as given (a section number, a Federal
+  Register document number, a date, a part, an agency, a year, an author, a paper title or a
+  topic). Do not leave any out and do not shorten them.
+- Ask for all of the set, not for one member, a count or a yes or no.
+- Do not state, guess or hint at any member of the answer.
+- Add no other section number, document number, name or date.
+
+Reply with JSON only, no prose and no code fences, with exactly this key:
+{"question": "..."}

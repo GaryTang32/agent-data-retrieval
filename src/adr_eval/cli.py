@@ -377,6 +377,8 @@ def _exclusions(corpus: str) -> dict[str, str]:
 def _golden_gen(a: argparse.Namespace) -> int:
     if a.corpus == TABLES_GOLDEN:
         return _golden_tables_gen(a)
+    if a.corpus == GRAPH_GOLDEN:
+        return _golden_graph_gen(a)
     if a.corpus in UNITS_GOLDEN:
         return _golden_units_gen(a)
     items = runner.golden_dir(a.corpus) / "items.jsonl"
@@ -441,6 +443,103 @@ TABLES_GOLDEN = "tables"   # `adr-eval golden tables`: the gov-tables v0.1 set (
 # `adr-eval golden rules` (gov-rules v0.1) and `golden procedures` (gov- and bench-procedures
 # v0.1): the Phase 4 sets (§14)
 UNITS_GOLDEN = ("rules", "procedures")
+# `adr-eval golden graph --corpus gov|research`: gov-graph and research-graph v0.1 (Phase 5 §13)
+GRAPH_GOLDEN = "graph"
+GRAPH_CORPORA = ("gov", "research")
+
+
+def _golden_graph_gen(a: argparse.Namespace) -> int:
+    """`adr-eval golden graph --gen --corpus C --store S --generator P --max-calls N [--limit
+    L]`: the gov-graph or research-graph v0.1 items drawn by code from the raw sources of store
+    `S` and phrased by profile `P` under `N` budget units (every transport attempt counts); with
+    `L`, only the first `L` items of the full run (a canary to inspect). The draw is
+    printed before the first call. A stop at the cap or on a model failure that is no input
+    rejection exits 1 and writes nothing; a rerun reads the completed calls from the cache. A
+    template that cannot fill its count exits 2 and writes nothing. A served model other than
+    the profile's writes the items and exits 1."""
+    from adr_eval.golden import graph as gg
+    from adr_eval.llm import ModelError
+    from adr_eval.pipeline import BudgetExceeded, stop_status
+    from adr_store.store import Store
+    from adr_store.tables.extract import metered_client
+
+    out = gg.graph_dir(a.graph_corpus)
+    if (out / "items.jsonl").exists() and not a.overwrite:  # before any client or call
+        print(f"error: {out / 'items.jsonl'} exists and is frozen (a regenerated set is a new "
+              f"version); pass --overwrite to replace it", file=sys.stderr)
+        return 2
+    try:
+        meter = metered_client(a.max_calls, profile=a.generator)
+    except runner.ProfileError as e:
+        raise runner.RunError(str(e)) from e
+
+    def on_plan(plan: dict) -> None:
+        for t, x in plan.items():
+            print(f"{a.graph_corpus}-graph {t}: {x['pool']} candidate(s); draw {x['count']}")
+        sys.stdout.flush()
+
+    report: dict = {}
+    try:
+        items, rejected = gg.generate(a.graph_corpus, Store.open(a.store[0]), meter,
+                                      limit=a.limit, report=report, on_plan=on_plan)
+    except gg.GraphGoldenError as e:
+        raise runner.RunError(str(e)) from e
+    except (BudgetExceeded, ModelError) as e:   # a stored input rejection never reaches here
+        print(stop_status(meter.budget, e))
+        return 1
+    gg.write_items(out, items, rejected)
+    dev = sum(i.split == "dev" for i in items)
+    reasons = Counter(r["reason"].split(":", 1)[0] for r in rejected)
+    print(f"{out}: {len(items)} items ({dev} dev, {len(items) - dev} test); {len(rejected)} "
+          f"rejected phrasing(s) {dict(sorted(reasons.items()))}"
+          + (f"; limited to {a.limit} item(s) (a canary: the first items of the full run)"
+             if a.limit is not None else ""))
+    for t, r in report.items():
+        if t != "calls":
+            g = r["gold_sizes"]
+            print(f"  {t}: {r['drawn']} drawn, {r['redraws']} redrawn for gold size, "
+                  f"{r['phrasing_rejected']} phrasing(s) rejected; gold size {g['min']}-"
+                  f"{g['max']} (median {g['median']})")
+    calls = report["calls"]
+    served = sorted(meter.served_models)
+    other = [m for m in served if m != meter.model]
+    head = f"served model mismatch: {', '.join(other)} != {meter.model}" if other else "complete"
+    print(f"status: {head}; {calls['made']} model call(s) made, {calls['cached']} cached, "
+          f"{calls['failed']} failed; {meter.budget.calls} budget unit(s) of {a.max_calls} "
+          f"used; served {', '.join(served) or 'none reported'}")
+    return 1 if other else 0
+
+
+def _golden_graph_verify(a: argparse.Namespace) -> int:
+    """`adr-eval golden graph --verify --corpus C --store S [--plans]`: every item checked
+    against the raw sources of store `S` (`golden.graph.verify_items`); with `--plans`, K0: every
+    item's plan executed on the store's graph/HEAD (`golden.graph_plans.k0`), its result written
+    locally (it names item ids) and its totals printed. No model call."""
+    from adr_eval.golden import graph as gg
+    from adr_eval.golden import graph_plans
+    from adr_store.store import Store
+    from adr_store.tools import Tools
+
+    path = gg.graph_dir(a.graph_corpus) / "items.jsonl"
+    if not path.is_file():
+        raise runner.RunError(f"{path}: not found; generate it with `adr-eval golden graph "
+                              f"--gen --corpus {a.graph_corpus} --store S --generator P "
+                              f"--max-calls N`")
+    try:
+        items = gg.load_items(path)
+    except ValidationError as e:
+        raise runner.RunError(f"{path}: not a graph golden set ({e.errors()[0]['msg']})") from e
+    failures = gg.verify_items(a.graph_corpus, Store.open(a.store[0]), items)
+    for item_id, reason in failures:
+        print(f"{path}: {item_id}: {reason}", file=sys.stderr)
+    bad = {i for i, _ in failures}
+    print(f"{path}: {sum(i.item_id not in bad for i in items)} ok, {len(failures)} failed")
+    if a.plans:
+        result = graph_plans.k0(Tools(a.store[0]), items)
+        where = graph_plans.write_k0(result, a.graph_corpus)
+        print(f"K0: {result['n']} items, {result['exact']} exact ({result['share']:.4f}); "
+              f"{len(result['misses'])} miss(es) listed in {where}")
+    return 1 if failures else 0
 
 
 def _golden_tables_gen(a: argparse.Namespace) -> int:
@@ -574,6 +673,8 @@ def _golden_units_gen(a: argparse.Namespace) -> int:
 def _golden_verify(a: argparse.Namespace) -> int:
     from adr_eval.golden.verify import verify_items
 
+    if a.corpus == GRAPH_GOLDEN:
+        return _golden_graph_verify(a)
     path = runner.golden_items_path(a.corpus)
     if not path.is_file():
         local = (f"the {a.corpus} golden set is local only (not in git); "
@@ -2441,14 +2542,17 @@ def _parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("golden", help="generate or verify the golden set; `golden tables --gen` "
                                       "generates gov-tables v0.1 (3B drawbridge questions), "
-                                      "`golden rules --gen` gov-rules v0.1 and `golden "
-                                      "procedures --gen` gov- and bench-procedures v0.1")
-    p.add_argument("corpus", choices=(*NAMES, TABLES_GOLDEN, *UNITS_GOLDEN),
+                                      "`golden rules --gen` gov-rules v0.1, `golden "
+                                      "procedures --gen` gov- and bench-procedures v0.1 and "
+                                      "`golden graph --gen` gov-graph and research-graph v0.1")
+    p.add_argument("corpus", choices=(*NAMES, TABLES_GOLDEN, *UNITS_GOLDEN, GRAPH_GOLDEN),
                    help=f"a corpus, or {TABLES_GOLDEN!r} for gov-tables v0.1 (--gen only, with "
                         f"--store, --facts, --generator and --max-calls), 'rules' for gov-rules "
                         f"v0.1 (--gen only, with --store GOV, --generator and --max-calls), "
                         f"'procedures' for gov- and bench-procedures v0.1 (--gen only, with "
-                        f"--store GOV --store BENCH, --generator and --max-calls)")
+                        f"--store GOV --store BENCH, --generator and --max-calls), "
+                        f"{GRAPH_GOLDEN!r} for gov-graph and research-graph v0.1 (--corpus and "
+                        f"--store; --gen with --generator and --max-calls, --verify [--plans])")
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--gen", action="store_const", const=_golden_gen, dest="fn")
     mode.add_argument("--verify", action="store_const", const=_golden_verify, dest="fn")
@@ -2459,10 +2563,16 @@ def _parser() -> argparse.ArgumentParser:
                         "the gov store; golden procedures: the gov store and the bench store "
                         "(repeat --store)")
     p.add_argument("--limit", type=int, default=None, metavar="N",
-                   help="golden rules and procedures: stop after N items per set")
+                   help="golden rules and procedures: stop after N items per set; golden "
+                        "graph --gen: after the first N items (a canary)")
     p.add_argument("--facts", default=None, metavar="ID",
                    help="golden tables: the second-pass facts id (`adr tables extract "
                         "--second-pass` prints it)")
+    p.add_argument("--corpus", dest="graph_corpus", choices=GRAPH_CORPORA, default=None,
+                   help="golden graph: gov-graph (gov) or research-graph (research)")
+    p.add_argument("--plans", action="store_true",
+                   help="golden graph --verify: also run K0 (every item's plan on the store's "
+                        "graph); no model call")
     _profile_args(p, judge=True)
 
     p = sub.add_parser("index", help="build (or check) the saved hybrid index")
@@ -2930,10 +3040,36 @@ def main(argv: list[str] | None = None) -> int:
             ap.error("--max-calls must not be negative")
         if a.limit is not None and a.limit < 1:
             ap.error("--limit must be at least 1")
+    elif a.command == "golden" and a.corpus == GRAPH_GOLDEN:
+        # --max-calls is required in code on --gen: `_profile_args` gives it no default
+        need = (("--corpus", a.graph_corpus), ("--store", a.store))
+        if a.fn is _golden_gen:
+            need += (("--generator", a.generator), ("--max-calls", a.max_calls))
+        missing = [f for f, v in need if v is None]
+        if missing:
+            ap.error(f"golden graph {'--gen' if a.fn is _golden_gen else '--verify'} needs "
+                     f"{', '.join(missing)}")
+        if len(a.store) != 1:
+            ap.error("golden graph takes one --store")
+        if a.plans and a.fn is _golden_gen:
+            ap.error("--plans is an option of `golden graph --verify` only")
+        if a.facts is not None:
+            ap.error("--facts is not an option of golden graph")
+        if a.limit is not None and a.fn is not _golden_gen:
+            ap.error("--limit is an option of `golden graph --gen` only")
+        if a.limit is not None and a.limit < 1:
+            ap.error("--limit must be at least 1")
+        if a.judge is not None:
+            ap.error("golden graph makes no judge call; remove --judge")
+        if a.max_calls is not None and a.max_calls < 0:
+            ap.error("--max-calls must not be negative")
     elif a.command == "golden" and (a.store is not None or a.facts is not None
                                     or a.limit is not None):
         ap.error("--store and --facts are options of `golden tables`, `golden rules` and "
                  "`golden procedures` only, and --limit of the last two")
+    if a.command == "golden" and a.corpus != GRAPH_GOLDEN and (a.graph_corpus is not None
+                                                               or a.plans):
+        ap.error("--corpus and --plans are options of `golden graph` only")
     if a.command == "golden" and a.fn is _golden_verify:
         given = [f for f, v in (("--generator", a.generator), ("--judge", a.judge),
                                 ("--max-calls", a.max_calls),

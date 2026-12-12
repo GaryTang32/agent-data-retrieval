@@ -1,0 +1,483 @@
+"""The gov-graph and research-graph golden generators, their plans and K0 (Phase 5 spec §13,
+§16 K0, ruling P18; Task 10): the gold is drawn by code from the raw sources (eCFR XML, FR JSON,
+the papers manifest, PDF reference lists), never from the graph; the phrasing is a stub model
+behind the reply cache; the plans run the graph tools of `adr_store.tools.Tools`. No test calls
+a model; the fixture stores sit under `tmp_path` and the graph golden directories are fresh per
+test (conftest)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from adr_eval import phase5, runner
+from adr_eval.cache import Cache
+from adr_eval.cli import main
+from adr_eval.golden import graph as graph_golden
+from adr_eval.golden import graph_plans
+from adr_eval.golden.graph import (
+    GOV_TEMPLATES,
+    MAX_GOLD,
+    PROMPT_VERSION,
+    RESEARCH_TEMPLATES,
+    SEED5,
+    GraphGoldenError,
+    GraphItem,
+    answer_key,
+    draw_items,
+    gold_of,
+    phrase,
+)
+from adr_eval.golden.graph_plans import execute_plan, k0, plan_calls
+from adr_eval.golden.verify import assign_split
+from adr_eval.llm import CachedStubClient
+from adr_store.store import Store
+from adr_store.tools import Tools
+from tests.store.graph_fixtures import (
+    DOC_117_OLD,
+    make_gov_store,
+    make_research_store,
+    promote_graph,
+)
+
+REPO = Path(__file__).resolve().parents[1]
+ONE_EACH_GOV = dict.fromkeys(GOV_TEMPLATES, 1)
+ONE_EACH_RESEARCH = dict.fromkeys(RESEARCH_TEMPLATES, 1)
+
+
+@pytest.fixture(scope="module")
+def gov_store(tmp_path_factory):
+    path = tmp_path_factory.mktemp("graph-golden") / "gov"
+    make_gov_store(path)
+    promote_graph(path)
+    return Store.open(path)
+
+
+@pytest.fixture(scope="module")
+def research_store(tmp_path_factory):
+    path = tmp_path_factory.mktemp("graph-golden") / "research"
+    make_research_store(path)
+    promote_graph(path)
+    return Store.open(path)
+
+
+def counts(monkeypatch, gov: dict | None = None, research: dict | None = None) -> None:
+    """Size the draw to the fixture stores (the real counts need the real stores)."""
+    if gov is not None:
+        monkeypatch.setattr(graph_golden, "GOV_TEMPLATES", gov)
+    if research is not None:
+        monkeypatch.setattr(graph_golden, "RESEARCH_TEMPLATES", research)
+
+
+ENTITY_LINE = re.compile(r"^- [^:]+: (.+)$", re.MULTILINE)
+
+
+def echo_reply(system: str, user: str, repeat: int) -> str:
+    """A clean phrasing: it names every entity line of the message as given, nothing else."""
+    names = ENTITY_LINE.findall(user)
+    return json.dumps({"question": "Which ones concern " + " and ".join(names) + "?"})
+
+
+def stub(tmp_path, fn=echo_reply, name: str = "stub-sonnet") -> CachedStubClient:
+    return CachedStubClient(name, Cache(tmp_path / "llm"), fn)
+
+
+def reslices(store: Store, item: GraphItem) -> bool:
+    return all(store.text(e.doc_id)[e.char_start:e.char_end] == e.quote
+               for e in item.gold_evidence)
+
+
+# -- P18 -------------------------------------------------------------------------------------------
+
+
+def test_gold_code_does_not_import_the_graph_package():          # P18
+    assert "adr_store.graph" not in Path(graph_golden.__file__).read_text()
+    assert "adr_store.graph" not in Path(graph_plans.__file__).read_text()   # plans use Tools only
+    # nor transitively: importing the gold code loads no module of the graph package
+    code = ("import sys, adr_eval.golden.graph; "
+            "print(sorted(m for m in sys.modules if m.startswith('adr_store.graph')))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         cwd=REPO, check=True).stdout.strip()
+    assert out == "[]"
+
+
+def test_constants_and_paths_are_owned_by_the_gold_module():
+    from adr_eval.probes import graph as probes_graph
+
+    assert PROMPT_VERSION == "graph_question@1" and graph_golden.MAX_TOKENS == 400
+    assert SEED5 == probes_graph.SEED5 == 20261211
+    assert sum(GOV_TEMPLATES.values()) == 100 and sum(RESEARCH_TEMPLATES.values()) == 80
+    assert graph_golden.DEV_SHARE == 0.20 and MAX_GOLD == 25
+    # phase5 reads the graph sets from the paths this module owns (redirected per test)
+    assert phase5.GRAPH_DIRS == {"gov-graph": graph_golden.GOV_GRAPH_DIR,
+                                 "research-graph": graph_golden.RESEARCH_GRAPH_DIR}
+    for d in (graph_golden.GOV_GRAPH_DIR, graph_golden.RESEARCH_GRAPH_DIR):
+        assert not str(d).startswith(str(REPO / "golden"))
+    assert graph_golden.GOV_GRAPH_DIR.parts[-2:] == ("gov-graph", "v0.1")
+    assert graph_golden.RESEARCH_GRAPH_DIR.parts[-2:] == ("research-graph", "v0.1")
+    prompt = (Path(graph_golden.__file__).parent / "prompts" / "graph_question.txt").read_text()
+    assert prompt.startswith(f"Prompt: {PROMPT_VERSION}\n")
+
+
+def test_research_graph_items_are_gitignored_and_gov_graph_is_not():
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+
+    def ignored(rel: str) -> bool:
+        r = subprocess.run(["git", "check-ignore", "--no-index", "-q", rel], cwd=REPO,
+                           capture_output=True)
+        assert r.returncode in (0, 1), r.stderr
+        return r.returncode == 0
+
+    for name in ("items.jsonl", "rejected.jsonl"):
+        assert ignored(f"golden/research-graph/v0.1/{name}")
+        assert not ignored(f"golden/gov-graph/v0.1/{name}")
+    assert (REPO / "golden" / "gov-graph" / "v0.1" / "README.md").is_file()
+    assert not (REPO / "golden" / "gov-graph" / "v0.1" / "items.jsonl").exists()
+
+
+# -- the draw --------------------------------------------------------------------------------------
+
+
+def test_templates_draw_counts_and_splits(gov_store, research_store, monkeypatch):
+    counts(monkeypatch, ONE_EACH_GOV, ONE_EACH_RESEARCH)
+    for corpus, store, templates in (("gov", gov_store, GOV_TEMPLATES),
+                                     ("research", research_store, RESEARCH_TEMPLATES)):
+        report: dict = {}
+        items = draw_items(corpus, store, report=report)
+        assert [i.template for i in items] == list(templates)          # template order
+        assert [i.item_id for i in items] == [f"{corpus}-graph-{n:03d}"
+                                              for n in range(1, len(templates) + 1)]
+        assert all(i.corpus == corpus and i.question is None and i.prompt_version is None
+                   for i in items)
+        assert all(i.split == assign_split(i.item_id) for i in items)
+        assert all(1 <= len(i.gold_ids) <= MAX_GOLD for i in items)
+        assert all(len(i.gold_evidence) == len(i.gold_ids) for i in items)
+        assert all(i.gold_ids == sorted(set(i.gold_ids)) for i in items)
+        assert all(reslices(store, i) for i in items)
+        assert set(report) == set(templates)
+        assert all(r["drawn"] == 1 and r["gold_sizes"]["min"] >= 1 for r in report.values())
+        # deterministic: the same seed draws the same bytes
+        again = draw_items(corpus, store)
+        assert [i.model_dump_json() for i in again] == [i.model_dump_json() for i in items]
+    asof = next(i for i in draw_items("gov", gov_store) if i.template == "asof_cites")
+    assert asof.as_of == date(2025, 6, 27) and asof.params["as_of"] == "2025-06-27"
+    assert {e.doc_id for e in asof.gold_evidence} == {DOC_117_OLD}
+
+
+def test_gold_size_rule_redraws_and_fails_loudly(gov_store, monkeypatch):
+    # agency_part's candidates hold one or two FR documents (three hold one): a bound of 1
+    # redraws the others, wherever the seed ranks them
+    counts(monkeypatch, {"agency_part": 3})
+    monkeypatch.setattr(graph_golden, "MAX_GOLD", 1)
+    redrawn = 0
+    for seed in range(SEED5, SEED5 + 20):
+        report: dict = {}
+        items = draw_items("gov", gov_store, seed=seed, report=report)
+        assert len(items) == 3 and all(len(i.gold_ids) == 1 for i in items)
+        assert report["agency_part"]["attempts"] == 3 + report["agency_part"]["redraws"]
+        redrawn += report["agency_part"]["redraws"]
+    assert redrawn >= 1
+    # a template that cannot fill its count fails, naming the template and the attempts
+    counts(monkeypatch, {"waterway_sections": 2})
+    with pytest.raises(GraphGoldenError, match=r"waterway_sections: 1 of 2 items after \d+ "
+                                               r"draw attempts"):
+        draw_items("gov", gov_store)
+    # the attempts are bounded: never more than DRAWS_PER_ITEM per wanted item (a bound of 0
+    # redraws every candidate)
+    monkeypatch.setattr(graph_golden, "MAX_GOLD", 0)
+    monkeypatch.setattr(graph_golden, "DRAWS_PER_ITEM", 1)
+    counts(monkeypatch, {"amends_between": 3})
+    with pytest.raises(GraphGoldenError, match=r"amends_between: 0 of 3 items after 3 draw "
+                                               r"attempts"):
+        draw_items("gov", gov_store)
+
+
+GOV_TRUTH = [
+    ("cites_out", {"section": "33 CFR 117.1081"}, ["33 CFR 117.31", "33 CFR 117.5"]),
+    ("cites_in", {"section": "33 CFR 117.5"}, ["33 CFR 117.1081"]),
+    ("cites_in", {"section": "33 CFR 117.31"}, ["33 CFR 117.1081"]),
+    ("exception_then_cites", {"section": "33 CFR 117.901"}, ["33 CFR 117.31", "33 CFR 117.5"]),
+    ("docket_predecessor", {"document": "2025-20001"}, ["2025-20002"]),
+    ("docket_predecessor", {"document": "2025-20002"}, []),
+    ("waterway_sections", {"document": "2025-20001"}, ["33 CFR 117.821"]),
+    ("amends_between", {"part": "33 CFR 117", "start": "2025-12-01", "end": "2026-01-31"},
+     ["2025-20001"]),
+    ("amends_between", {"part": "33 CFR 117", "start": "2025-08-01", "end": "2025-08-31"},
+     []),                                          # 2025-20002 is a proposed rule
+    ("asof_cites", {"section": "33 CFR 117.1081", "as_of": "2025-06-27"},
+     ["33 CFR 117.31", "33 CFR 117.5"]),
+    ("agency_part", {"agency": "Coast Guard", "part": "33 CFR 117", "year": 2025},
+     ["2025-20001", "2025-20002"]),
+    ("agency_part", {"agency": "Federal Communications Commission", "part": "47 CFR 73",
+                     "year": 2025}, ["2025-20003"]),
+]
+
+RESEARCH_TRUTH = [
+    ("coauthored", {"authors": ["A. Smith", "B. Jones"]}, ["2501.00001"]),
+    ("coauthored", {"authors": ["A. Smith", "Bo Chen."]}, ["2501.00001"]),   # one id, two rows
+    ("author_venues", {"author": 'Dr "Bob" Smith'}, ["arxiv"]),
+    ("author_venues", {"author": "Ann Lee"}, ["arxiv"]),
+    ("topics_both", {"topics": ["01_surveys", "02_agents"]},
+     ["a. smith", "ann lee", "b. jones", "bo chen"]),
+    ("citing_in_topic", {"paper": "10.1000/x", "topic": "01_surveys"}, ["2501.00001"]),
+    ("citing_in_topic", {"paper": "10.1000/x", "topic": "03_data"}, []),
+    ("citing_in_topic", {"paper": "10.1000/y", "topic": "01_surveys"}, []),   # body, not refs
+    ("author_topic_papers", {"author": "A. Smith", "topic": "01_surveys"}, ["2501.00001"]),
+    ("author_topic_papers", {"author": "C. Doe", "topic": "03_data"}, ["10.1000/x"]),
+]
+
+
+def test_gold_from_raw_sources_matches_fixture_truth(gov_store, research_store):
+    for corpus, store, truth in (("gov", gov_store, GOV_TRUTH),
+                                 ("research", research_store, RESEARCH_TRUTH)):
+        for template, params, gold in truth:
+            ids, evidence = gold_of(corpus, store, template, params)
+            assert ids == gold, (template, params)
+            assert len(evidence) == len(ids)
+            assert all(store.text(e.doc_id)[e.char_start:e.char_end] == e.quote
+                       for e in evidence)
+    # the evidence says where each answer is stated: the citing reference, the FR number
+    _, ev = gold_of("gov", gov_store, "cites_out", {"section": "33 CFR 117.1081"})
+    assert all("117." in e.quote for e in ev)
+    _, ev = gold_of("gov", gov_store, "docket_predecessor", {"document": "2025-20001"})
+    assert [e.quote for e in ev] == ["2025-20002"]
+    _, ev = gold_of("research", research_store, "topics_both",
+                    {"topics": ["01_surveys", "02_agents"]})
+    assert sorted(e.quote for e in ev) == ["A. Smith", "Ann Lee", "B. Jones", "Bo Chen."]
+
+
+# -- phrasing --------------------------------------------------------------------------------------
+
+
+def test_phrasing_rejections_and_redraws_with_stub(gov_store, tmp_path, monkeypatch):
+    counts(monkeypatch, {"cites_in": 1, "agency_part": 1, "amends_between": 1})
+    drawn = draw_items("gov", gov_store)
+    cites_in, agency, between = drawn
+    answer = agency.gold_ids[0]
+
+    def leaky(system: str, user: str, repeat: int) -> str:
+        names = ENTITY_LINE.findall(user)
+        if "agency_part" in user:            # names its entities and states an answer
+            return json.dumps({"question": f"Is {answer} among {' and '.join(names)}?"})
+        if "amends_between" in user:         # leaves out an entity
+            return json.dumps({"question": f"Which ones concern {names[0]}?"})
+        return echo_reply(system, user, repeat)
+
+    kept, rejected = phrase(drawn, stub(tmp_path / "a", leaky))
+    assert [i.item_id for i in kept] == [cites_in.item_id]
+    assert kept[0].question and kept[0].prompt_version == PROMPT_VERSION
+    assert kept[0].gold_ids == cites_in.gold_ids and kept[0].params == cites_in.params
+    reasons = {r["item_id"]: r["reason"] for r in rejected}
+    assert reasons[agency.item_id] == "states an answer"
+    assert reasons[between.item_id].startswith("missing entity")
+    assert all(r["question"] for r in rejected)
+    # malformed replies and input rejections are rejections too, never items
+    kept, rejected = phrase([cites_in], stub(tmp_path / "b", lambda s, u, r: "not json"))
+    assert kept == [] and rejected[0]["reason"] == "malformed phrasing"
+
+    # generation redraws a rejected item within its template's share: the first phrasing of
+    # each template is rejected (it names nothing), the next draw is kept under the same id
+    seen: set[str] = set()
+
+    def first_fails(system: str, user: str, repeat: int) -> str:
+        template = re.search(r"^Template: (\w+)$", user, re.MULTILINE).group(1)
+        if template not in seen:
+            seen.add(template)
+            return json.dumps({"question": "Which ones?"})
+        return echo_reply(system, user, repeat)
+
+    counts(monkeypatch, {"cites_in": 1, "agency_part": 1})
+    report: dict = {}
+    items, rejected = graph_golden.generate("gov", gov_store, stub(tmp_path / "c", first_fails),
+                                            report=report)
+    assert [i.template for i in items] == ["cites_in", "agency_part"]
+    assert [i.item_id for i in items] == ["gov-graph-001", "gov-graph-002"]
+    assert [r["template"] for r in rejected] == ["cites_in", "agency_part"]
+    assert [r["item_id"] for r in rejected] == ["gov-graph-001", "gov-graph-002"]
+    assert all(r["params"] != i.params for r, i in zip(rejected, items, strict=True))
+    assert report["cites_in"]["phrasing_rejected"] == 1
+    assert report["calls"] == {"made": 4, "cached": 0, "failed": 0}
+
+
+def test_phrasing_message_names_entities_never_answers(gov_store, research_store, monkeypatch):
+    counts(monkeypatch, ONE_EACH_GOV, ONE_EACH_RESEARCH)
+    for corpus, store in (("gov", gov_store), ("research", research_store)):
+        for item in draw_items(corpus, store):
+            message = graph_golden.phrasing_message(item)
+            assert f"Template: {item.template}" in message
+            assert ENTITY_LINE.findall(message)
+            for gold in item.gold_ids:
+                assert gold.casefold() not in message.casefold(), (item.template, gold)
+
+
+# -- plans and K0 ----------------------------------------------------------------------------------
+
+
+def test_plans_are_fixed_typed_tool_calls(gov_store, research_store, monkeypatch):
+    counts(monkeypatch, ONE_EACH_GOV, ONE_EACH_RESEARCH)
+    tools = {"graph_find", "graph_neighbors", "graph_paths", "related", "read"}
+    for corpus, store in (("gov", gov_store), ("research", research_store)):
+        for item in draw_items(corpus, store):
+            calls = plan_calls(item)
+            assert calls and all(name in tools for name, _ in calls)
+            assert calls == plan_calls(item)                      # fixed
+            assert calls[0][0] == "graph_find"
+            if item.as_of is not None:
+                assert all(kw.get("as_of") == item.as_of.isoformat() for _, kw in calls)
+
+
+def test_k0_on_fixture_is_exact(gov_store, research_store, monkeypatch):     # K0 machinery
+    counts(monkeypatch, ONE_EACH_GOV, ONE_EACH_RESEARCH)
+    for corpus, store in (("gov", gov_store), ("research", research_store)):
+        items = draw_items(corpus, store)
+        tools = Tools(store.path)
+        for item in items:
+            assert execute_plan(tools, item) == item.gold_ids, item.template
+        result = k0(tools, items)
+        assert result["n"] == len(items) and result["exact"] == len(items)
+        assert result["share"] == 1.0 and result["misses"] == {}
+        assert all(v == {"n": 1, "exact": 1} for v in result["by_template"].values())
+    # a miss is listed by item id with its reason and the differing ids
+    items = draw_items("gov", gov_store)
+    wrong = items[0].model_copy(update={"gold_ids": [*items[0].gold_ids, "2099-99999"]})
+    result = k0(Tools(gov_store.path), [wrong, *items[1:]])
+    assert result["exact"] == len(items) - 1 and result["share"] == pytest.approx(
+        (len(items) - 1) / len(items))
+    miss = result["misses"][wrong.item_id]
+    assert miss["missing"] == ["2099-99999"] and miss["extra"] == []
+    assert miss["reason"] == "plan misses gold ids"
+
+
+def test_answer_key_normalises_rule_ids_fr_numbers_and_names():
+    assert answer_key("provision", "§ 117.5(a)") == "33 CFR 117.5(a)"
+    assert answer_key("provision", "33 C.F.R. § 117.1081 (a)(2)") == "33 CFR 117.1081(a)(2)"
+    assert answer_key("provision", "§ 117.821 Smith River.") == "33 CFR 117.821"
+    assert answer_key("provision", "47 CFR 73.3555") == "47 CFR 73.3555"
+    assert answer_key("fr_document", "FR Doc. 2025-20001") == "2025-20001"
+    assert answer_key("fr_document", " 2025-20001 ") == "2025-20001"
+    assert answer_key("paper", "arXiv:2501.00001v2") == "2501.00001"
+    assert answer_key("paper", "https://arxiv.org/abs/2501.00001") == "2501.00001"
+    assert answer_key("paper", "https://doi.org/10.1000/X") == "10.1000/x"
+    assert answer_key("paper", "doi:10.1000/x") == "10.1000/x"
+    assert answer_key("author", "Bo Chen.") == answer_key("author", "bo  chen") == "bo chen"
+    assert answer_key("venue", "arXiv preprint (2026)") == answer_key("venue", "arXiv") == "arxiv"
+    with pytest.raises(ValueError):
+        answer_key("topic", "x")
+
+
+# -- the command -----------------------------------------------------------------------------------
+
+
+def _stub_profiles(monkeypatch, tmp_path, fn=echo_reply):
+    made = []
+
+    def make_client(name, profiles, cache, max_retries=5):
+        made.append(name)
+        return CachedStubClient(f"stub-{name}", Cache(tmp_path / "llm"), fn)
+
+    monkeypatch.setattr(runner, "make_client", make_client)
+    return made
+
+
+def golden(capsys, *args) -> tuple[int, str, str]:
+    code = main(["golden", *map(str, args)])
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_gen_is_byte_stable_from_cache_with_zero_calls(gov_store, tmp_path, monkeypatch,
+                                                       capsys):
+    counts(monkeypatch, ONE_EACH_GOV)
+    _stub_profiles(monkeypatch, tmp_path)
+    out_dir = graph_golden.GOV_GRAPH_DIR
+    args = ("graph", "--gen", "--corpus", "gov", "--store", gov_store.path, "--generator",
+            "claude_code_sonnet")
+    code, out, err = golden(capsys, *args, "--max-calls", 0)
+    assert code == 1 and "stopped at --max-calls 0" in out and not out_dir.exists()
+    # a canary: --limit stops after the first items of the full run, written for inspection
+    code, out, err = golden(capsys, *args, "--max-calls", 3, "--limit", 3)
+    assert code == 0, err
+    assert "3 items (" in out and "3 model call(s) made, 0 cached" in out
+    assert "limited to 3 item(s)" in out
+    code, out, err = golden(capsys, *args, "--max-calls", 20, "--overwrite")
+    assert code == 0, err
+    assert "8 items (" in out and "5 model call(s) made, 3 cached" in out
+    data = {n: (out_dir / n).read_bytes() for n in ("items.jsonl", "rejected.jsonl")}
+    rows = [json.loads(x) for x in data["items.jsonl"].decode().splitlines()]
+    assert [r["item_id"] for r in rows] == sorted(r["item_id"] for r in rows)
+    assert all(r["question"] and r["prompt_version"] == PROMPT_VERSION for r in rows)
+    code, out, err = golden(capsys, *args, "--max-calls", 0)
+    assert code == 2 and "--overwrite" in err                      # frozen
+    code, out, err = golden(capsys, *args, "--max-calls", 0, "--overwrite")
+    assert code == 0, err
+    assert "0 model call(s) made, 8 cached" in out
+    assert {n: (out_dir / n).read_bytes() for n in data} == data
+    # phase5 loads what was written
+    assert {i.id for i in phase5.load_items("gov-graph")} == {r["item_id"] for r in rows}
+    # --verify recomputes the gold from the raw sources; --plans runs K0 (no model call)
+    code, out, err = golden(capsys, "graph", "--verify", "--corpus", "gov", "--store",
+                            gov_store.path)
+    assert code == 0, err
+    assert "8 ok, 0 failed" in out
+    code, out, err = golden(capsys, "graph", "--verify", "--corpus", "gov", "--store",
+                            gov_store.path, "--plans")
+    assert code == 0, err
+    assert "K0: 8 items, 8 exact (1.0000)" in out
+    k0_file = graph_plans.OUT_ROOT / "graph-k0" / "gov-graph.json"
+    assert not str(k0_file).startswith(str(REPO / "runs"))
+    saved = json.loads(k0_file.read_text())
+    assert saved["share"] == 1.0 and saved["misses"] == {}
+    # a tampered item fails --verify, by id
+    rows[0]["gold_ids"] = ["2099-99999"]
+    (out_dir / "items.jsonl").write_text("".join(json.dumps(r, sort_keys=True) + "\n"
+                                                 for r in rows))
+    code, out, err = golden(capsys, "graph", "--verify", "--corpus", "gov", "--store",
+                            gov_store.path)
+    assert code == 1 and f"{rows[0]['item_id']}: gold" in err
+
+
+@pytest.mark.parametrize("args,message", [
+    (("graph", "--gen", "--corpus", "gov", "--store", "s", "--generator", "p"),
+     "needs --max-calls"),
+    (("graph", "--gen", "--store", "s", "--generator", "p", "--max-calls", "1"),
+     "needs --corpus"),
+    (("graph", "--gen", "--corpus", "gov", "--generator", "p", "--max-calls", "1"),
+     "needs --store"),
+    (("graph", "--verify", "--corpus", "gov", "--store", "s", "--max-calls", "1"),
+     "makes no model calls"),
+    (("graph", "--gen", "--corpus", "gov", "--store", "s", "--generator", "p",
+      "--max-calls", "1", "--plans"), "--plans"),
+    (("graph", "--gen", "--corpus", "gov", "--store", "s", "--generator", "p",
+      "--max-calls", "-1"), "must not be negative"),
+    (("graph", "--gen", "--corpus", "gov", "--store", "s", "--generator", "p",
+      "--max-calls", "1", "--limit", "0"), "--limit must be at least 1"),
+    (("graph", "--verify", "--corpus", "gov", "--store", "s", "--limit", "2"), "--limit"),
+    (("rules", "--gen", "--store", "s", "--generator", "p", "--max-calls", "1", "--corpus",
+      "gov"), "--corpus"),
+])
+def test_graph_command_arguments(args, message, capsys):
+    with pytest.raises(SystemExit) as e:
+        main(["golden", *args])
+    assert e.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+def test_seed_changes_the_draw_not_the_rules(gov_store, monkeypatch):
+    counts(monkeypatch, {"agency_part": 2, "cites_in": 2})
+    a = draw_items("gov", gov_store)
+    b = draw_items("gov", gov_store, seed=SEED5 + 1)
+    for item in (*a, *b):
+        assert gold_of("gov", gov_store, item.template, item.params) == (item.gold_ids,
+                                                                          item.gold_evidence)
+    key = [hashlib.sha256(i.model_dump_json().encode()).hexdigest() for i in a]
+    assert key == [hashlib.sha256(i.model_dump_json().encode()).hexdigest()
+                   for i in draw_items("gov", gov_store)]

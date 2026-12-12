@@ -21,5 +21,8 @@ golden/bench-procedures/*/rejected.jsonl
 # Research golden items stay local: their evidence quotes are verbatim excerpts from research PDFs
 golden/research/*/items.jsonl
 golden/research/*/rejected.jsonl
+# research-graph items stay local: their params and evidence name research authors and papers
+golden/research-graph/*/items.jsonl
+golden/research-graph/*/rejected.jsonl
 # Root-level logs
 /*.log

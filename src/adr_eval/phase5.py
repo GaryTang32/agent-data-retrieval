@@ -5,9 +5,10 @@ The Phase 4 harness (`adr_eval.phase4`) is the model and is reused, not copied: 
 scores are its own.
 
 **Golden sets** (`GOLDENS`, `load_items`):
-- `gov-graph`, `research-graph` (`GRAPH_DIRS`, Task 10's `golden.graph.GraphItem` lines): each
-  phrased item (`question` set) as a `P5Item` whose gold is its `gold_evidence`. Until Task 10
-  generates them they are absent: `GoldenMissing` (a `RunError`) says so, `adr-eval
+- `gov-graph`, `research-graph` (`GRAPH_DIRS`: the directories `golden.graph` owns,
+  `GOV_GRAPH_DIR` and `RESEARCH_GRAPH_DIR`; `golden.graph.GraphItem` lines): each phrased item
+  (`question` set) as a `P5Item` whose gold is its `gold_evidence`. Until `adr-eval golden graph
+  --gen` generates them they are absent: `GoldenMissing` (a `RunError`) says so, `adr-eval
   p5-retrieval` reports the run skipped and `tune_ppr` leaves the set out.
 - `gov-rules`, `gov-procedures`, `bench-procedures`: `phase4.load_items` (`P4Item`s).
 - `gov-v0.2` (`V02_PATH`, the committed gov v0.2 items, rejected ones left out): `P5Item`s
@@ -122,6 +123,7 @@ from typing import Literal
 
 from adr_eval import phase4, runner
 from adr_eval.corpora import REPO_ROOT
+from adr_eval.golden.graph import GOV_GRAPH_DIR, RESEARCH_GRAPH_DIR
 from adr_eval.models import Evidence
 from adr_eval.phase4 import (
     DEPTH,
@@ -164,8 +166,8 @@ OBJECTIVE = ("macro mean over the golden sets given of each set's mean headline 
              "dev items (each set weighs equally; items without a gold left out)")
 OVERVIEW = ("overview",)            # the question types p5-communities prepends summaries to
 N_COMMUNITIES = 2                   # the seeded communities p5-communities prepends (P24)
-GRAPH_DIRS = {"gov-graph": REPO_ROOT / "golden" / "gov-graph" / "v0.1",
-              "research-graph": REPO_ROOT / "golden" / "research-graph" / "v0.1"}
+# the graph sets' directories are owned by `golden.graph` (Task 10), which writes them
+GRAPH_DIRS = {"gov-graph": GOV_GRAPH_DIR, "research-graph": RESEARCH_GRAPH_DIR}
 V02_PATH = REPO_ROOT / "golden" / "gov" / "v0.2" / "items.jsonl"
 FORMAT = "p5-retrieval@1"
 OUT_ROOT = Path("runs")   # where `adr-eval p5-retrieval` writes by default (tests redirect it)

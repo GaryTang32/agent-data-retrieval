@@ -1,0 +1,74 @@
+# gov-graph golden set v0.1
+
+Relational questions over the pinned `gov` corpus whose answer is a **set of identifiers**:
+sections of the Code of Federal Regulations or Federal Register (FR) document numbers (Phase 5
+spec §13). The set measures whether the typed graph tools answer held-out graph questions
+(comparison G, criterion K2) and whether the graph exposes its sources (criterion K0). The items
+will be committed: the sources are US government works in the public domain. The sister set
+`research-graph v0.1` (80 items over the research corpus) is made the same way and stays local.
+
+**Status.** This directory holds only this README. `items.jsonl` and `rejected.jsonl` are
+written by Task 15 (below), which needs the approved model-call share.
+
+## Templates (100 items)
+
+| Template | Items | Question asks for | Answer |
+|---|---|---|---|
+| `amends_between` | 13 | the final rules amending a CFR part that took effect within a window of 1 to 12 months | FR document numbers |
+| `cites_out` | 13 | the other sections a section cross-references | sections |
+| `cites_in` | 12 | the other sections that cross-reference a section | sections |
+| `exception_then_cites` | 12 | the sections a 33 CFR 117 subpart B section is an exception to, and what those cite | sections |
+| `docket_predecessor` | 12 | the FR documents of the same docket published before a given one | FR document numbers |
+| `waterway_sections` | 12 | the 33 CFR 117 sections governing the waterway an FR title names | sections |
+| `asof_cites` | 13 | what a section cross-referenced in the version in force on a past date | sections |
+| `agency_part` | 13 | the FR documents an agency issued on a CFR part in a year | FR document numbers |
+
+`docket_predecessor` takes earlier documents of any type: the corpus has too few final rules
+with an earlier proposed rule in their docket to fill 12 items.
+
+## How it is made (spec §13, ruling P18)
+
+- **Gold from the raw sources, by code.** Every gold set is computed from the eCFR XML
+  (provisions and their explicit cross-references; the closure's one structural rule for
+  exceptions; section headings) and the FR JSON (type, dates, CFR references, agencies,
+  dockets, title), never from the graph: the generator imports no part of the graph package.
+  The graph and the gold read the same sources through different code, so K0 shows the graph
+  exposes them faithfully, not that the relations are true in the world.
+- **Draw.** Per template, every candidate parameter set is ranked by a SHA-256 of seed
+  `20261211`, the template and the parameters. A candidate whose gold set is empty or holds
+  more than 25 ids is redrawn. A template takes at most 50 attempts per wanted item and fails,
+  naming itself and its attempts, if it cannot fill its count; the set is never shrunk.
+- **Answers.** Each item stores `template`, `params` (the plan's inputs), `answer_type`,
+  `gold_ids` (sorted keys: section refs such as `33 CFR 117.31`, FR document numbers),
+  `gold_evidence` (one span per answer: the cross-reference, the heading or the FR document
+  number), `as_of` (for `asof_cites`) and the split.
+- **Phrasing.** One cached call per item, prompt `graph_question@1`, with the template and the
+  entities to name, never an answer. Code rejects a phrasing that misses a required entity,
+  states an answer, or copies six words of the gold evidence; a rejected item is redrawn from
+  its template's pool under the same item id.
+- **Split.** `assign_split(item_id)`, which puts 20% in dev (about 20 dev and 80 test items).
+- **Plans and K0.** Each template has a fixed sequence of typed tool calls
+  (`adr_eval.golden.graph_plans`); K0 runs every item's plan on the promoted graph and must find
+  the exact gold set for at least 98% of the items. The K0 output, which lists misses by item,
+  stays local; committed results hold totals only.
+
+## Generating it (Task 15)
+
+Its share of the approved budget is 120 calls. With the gov store's graph promoted, a canary
+of 3 calls first (`--limit 3 --max-calls 3` writes the first 3 items of the full run for
+inspection), then the full run with `--overwrite` under the rest of the share (117 calls),
+which reads the canary's replies from the cache:
+
+```
+adr-eval golden graph --gen --corpus gov --store .cache/store-p2/gov \
+    --generator claude_code_sonnet --max-calls 3 --limit 3
+adr-eval golden graph --gen --corpus gov --store .cache/store-p2/gov \
+    --generator claude_code_sonnet --max-calls 117 --overwrite
+adr-eval golden graph --verify --corpus gov --store .cache/store-p2/gov --plans
+```
+
+`--max-calls` is required. A stop at the cap writes nothing, and the completed calls stay
+cached, so a rerun continues. Every reply is cached in `.cache/llm`, so rerunning with
+`--overwrite --max-calls 0` reproduces both files byte for byte. `--verify` recomputes every
+gold set from the raw sources and checks the phrasings; `--plans` adds K0. Neither makes a model
+call.

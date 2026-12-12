@@ -99,6 +99,11 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     (`sim.tasks.TASKS_DIR`, which `adr-eval sim tasks --gen` writes and `load_tasks` reads),
     and the default output root of `adr-eval sim drawbridge` (`sim.agent.OUT_ROOT`) goes to the
     session directory's `runs` (N9).
+    The gov-graph and research-graph golden directories (`golden.graph.GOV_GRAPH_DIR`,
+    `RESEARCH_GRAPH_DIR`, which `adr-eval golden graph --gen` writes, and `phase5.GRAPH_DIRS`,
+    which reads them) are one fresh empty directory each per test, and the K0 output root of
+    `adr-eval golden graph --verify --plans` (`golden.graph_plans.OUT_ROOT`) goes to the session
+    directory's `runs`.
     The default output roots of `adr-eval p4-retrieval` and `adr-eval p5-retrieval`
     (`phase4.OUT_ROOT`, `phase5.OUT_ROOT`) go there too, the PPR tuning file
     (`phase5.TUNING_PATH`, which `adr-eval p5-tune` writes) is a fresh path per test (absent
@@ -167,7 +172,16 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
 
     monkeypatch.setattr(phase4, "OUT_ROOT", writable_state / "runs")
     from adr_eval import phase5
+    from adr_eval.golden import graph as golden_graph
+    from adr_eval.golden import graph_plans
 
+    graph_dirs = {"gov-graph": tmp_path_factory.mktemp("golden-gov-graph") / "gov-graph" / "v0.1",
+                  "research-graph": tmp_path_factory.mktemp("golden-research-graph")
+                  / "research-graph" / "v0.1"}
+    monkeypatch.setattr(golden_graph, "GOV_GRAPH_DIR", graph_dirs["gov-graph"])
+    monkeypatch.setattr(golden_graph, "RESEARCH_GRAPH_DIR", graph_dirs["research-graph"])
+    monkeypatch.setattr(phase5, "GRAPH_DIRS", graph_dirs)
+    monkeypatch.setattr(graph_plans, "OUT_ROOT", writable_state / "runs")
     monkeypatch.setattr(phase5, "OUT_ROOT", writable_state / "runs")
     monkeypatch.setattr(phase5, "TUNING_PATH",
                         tmp_path_factory.mktemp("graph-tuning") / "tuning.json")
