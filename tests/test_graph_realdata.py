@@ -43,14 +43,14 @@ HEADS = {
     "bench": (None, "a567debd4af7ba90bf6cea23de24925b446be4e6fe58b31a11661d4871671985"),
 }
 
-# edges per predicate and nodes per kind of the graph-0.3 builds. Against spec §4.1: equal where
-# the survey counts the same relation; gov `supersedes` is 6 document links plus the 1,283 of
-# the 8,038 unit links whose two versions are different nodes (an unchanged provision is one
-# node); gov `near_duplicate_of` is the 2,951 distinct section pairs of the 5,352 chunk edges;
-# gov `names_waterway` is one edge per section (1,210 + 110 entity rows); research
-# `cites_paper` counts one edge per matched identifier (596 + 2,563 in the survey); bench
-# `mentions` are document-to-entity edges, and their documents give the survey's 1,461 ticket
-# and 6,509 email pairs when counted per key as the survey does.
+# edges per predicate and nodes per kind of the graph-0.4 builds (as of the graph-0.3 ones).
+# Against spec §4.1: equal where the survey counts the same relation; gov `supersedes` is 6
+# document links plus the 1,283 of the 8,038 unit links whose two versions are different nodes
+# (an unchanged provision is one node); gov `near_duplicate_of` is the 2,951 distinct section
+# pairs of the 5,352 chunk edges; gov `names_waterway` is one edge per section (1,210 + 110
+# entity rows); research `cites_paper` counts one edge per matched identifier (596 + 2,563 in
+# the survey); bench `mentions` are document-to-entity edges, and their documents give the
+# survey's 1,461 ticket and 6,509 email pairs when counted per key as the survey does.
 EDGES = {
     "gov": {"amends_part": 221, "calls_procedure": 4, "calls_system": 306, "cites": 3334,
             "contains": 4271, "context_of": 19595, "defines": 865, "exception_of": 22692,
@@ -90,7 +90,8 @@ def store_path(corpus: str) -> Path:
 
 
 def adr(*args: str) -> subprocess.CompletedProcess:
-    """`adr` in a fresh process (PYTHONHASHSEED varies by default; pinned here per call)."""
+    """`adr` in a fresh process with `PYTHONHASHSEED=random`: every call gets a new hash seed,
+    so an output that matched depends on none."""
     return subprocess.run([sys.executable, "-m", "adr_store.cli", *args], capture_output=True,
                           text=True, check=True, cwd=REPO,
                           env={**os.environ, "PYTHONHASHSEED": "random", "HF_HUB_OFFLINE": "1"})
@@ -156,16 +157,25 @@ def test_every_document_of_a_view_has_a_document_node(corpus):
 
 @pytest.mark.parametrize("corpus", CORPORA)
 def test_a_fresh_process_rebuilds_the_same_graph_lint_and_communities(corpus, tmp_path):
-    """T1: in a scratch copy without the store's graph, `adr graph build` in a fresh process
-    gives graph/HEAD's id and files byte for byte; `adr graph lint` there (which computes the
-    community caches) gives the store's lint report and community caches byte for byte; N1
-    holds in every view."""
+    """T1: in a scratch copy without the store's graph (only the earlier builds of graph/HEAD's
+    chain, its parent as graph/HEAD: a build's id names its parent and sequence number),
+    `adr graph build` in a fresh process gives graph/HEAD's id and files byte for byte; `adr
+    graph lint` there (which computes the community caches) gives the store's lint report and
+    community caches byte for byte; N1 holds in every view."""
+    import shutil
+
     path = store_path(corpus)
     head = read_graph_head(path)
+    chain = pg.graph_chain(path, head)
     copy = tmp_path / "copy"
     pg._copy_store(path, copy)
+    for gid in chain[:-1]:
+        shutil.copytree(path / "graph" / "builds" / gid, copy / "graph" / "builds" / gid)
+    parent = chain[-2] if len(chain) > 1 else None
+    if parent is not None:
+        (copy / "graph" / "HEAD").write_text(parent + "\n", encoding="ascii")
     built = json.loads(adr("graph", "build", "--store", str(copy), "--json").stdout)
-    assert built["graph_id"] == head and built["head"] is None
+    assert built["graph_id"] == head and built["head"] == parent
     rel = Path("graph") / "builds" / head
     assert files(copy / rel) == files(path / rel)
     (copy / "graph" / "HEAD").write_text(head + "\n", encoding="ascii")
@@ -184,13 +194,36 @@ def test_a_fresh_process_rebuilds_the_same_graph_lint_and_communities(corpus, tm
 
 @pytest.mark.parametrize("corpus", CORPORA)
 def test_the_committed_facet_report_is_the_stores(corpus):
-    """F1: `adr graph facets` on the store gives the committed report's entry; the tree's root
-    groups by a passing facet only."""
+    """F1: `adr graph facets` on the store gives the committed report's entry; the facets the
+    live tree's root groups by (read from the auditor's root page) are the committed `used`,
+    and pass."""
+    from adr_store.tools import Tools
+
     path = store_path(corpus)
     committed = json.loads((REPO / "results" / "phase5" / "facets.json")
                            .read_text(encoding="utf-8"))["corpora"][corpus]
+    assert committed["graph"] == read_graph_head(path)
     got = json.loads(adr("graph", "facets", "--store", str(path), "--as", "user:auditor",
                          "--json").stdout)
     assert got == committed["report"]
     passing = {f["facet"] for f in got["facets"] if f["ok"]}
-    assert passing and set(committed["used"]) <= passing
+    root = Tools(path, acl=True, caller="user:auditor").browse("/")
+    used = {c["name"].split("/", 1)[0] for c in root.children if c["kind"] == "group"}
+    assert used and used == set(committed["used"]) and used <= passing
+
+
+@pytest.mark.parametrize("corpus", ("gov", "research"))
+def test_k0_on_the_draws(corpus):
+    """K0 (§16.1, at least 98%) on the unphrased draws (`draw_items`, the `--draws` path the
+    promotion gate reads): every item's fixed plan run on graph/HEAD, no model call. The
+    committed total is the store's."""
+    from adr_eval.golden import graph as gg
+    from adr_eval.golden import graph_plans as gp
+    from adr_store.tools import Tools
+
+    path = store_path(corpus)
+    got = gp.k0(Tools(path), gg.draw_items(corpus, Store.open(path)))
+    committed = json.loads((REPO / "results" / "phase5" / "realdata.json")
+                           .read_text(encoding="utf-8"))["corpora"][corpus]["K0_draws"]
+    assert got["share"] >= 0.98
+    assert {k: got[k] for k in ("n", "exact")} == {k: committed[k] for k in ("n", "exact")}

@@ -2216,10 +2216,11 @@ def _probes_graph(a: argparse.Namespace) -> int:
         head = (f"{s['identical']} of {s['n']} identical over {s['views']} views (compared "
                 f"without {', '.join(s['excluded_fields'])}); answered {t['ok']} "
                 f"({t['ok_nonempty']} non-empty, {t['ok_empty']} empty), refused "
-                f"{t['refused']}. The reference is the store's full graph build restricted to "
-                f"the view: build-time leaks inside a visible document's shard are not caught "
-                f"by it. Build check: {bc['violations']} violations over "
-                f"{bc['contributions']} node contributions and {bc['edges']} edges")
+                f"{t['refused']}. The reference is the view's own build (build_graph with the "
+                f"view's documents): a leak a builder makes inside a visible document's shard "
+                f"from the store's other inputs is in both and not caught by it. Build check: "
+                f"{bc['violations']} violations over {bc['contributions']} node contributions "
+                f"and {bc['edges']} edges")
         table = ("| tool | calls | identical | answered, non-empty | answered, empty | "
                  "refused |\n|---|---|---|---|---|---|\n"
                  + "".join(f"| {name} | {b['n']} | {b['identical']} | {b['ok_nonempty']} | "

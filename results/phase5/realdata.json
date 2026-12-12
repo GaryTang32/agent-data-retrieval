@@ -1,14 +1,15 @@
 {
  "T1": {
   "pass": true,
-  "what": "tests/test_graph_realdata.py: `adr graph build` in a fresh process in a hard-linked copy without the store's graph gives graph/HEAD's id and files byte for byte; `adr graph lint` there gives the same report and community caches (adr graph build and lint make no model call and take no --max-calls)"
+  "what": "tests/test_graph_realdata.py: in a hard-linked copy without the store's graph, holding only the earlier builds of graph/HEAD's chain with its parent as graph/HEAD (a build's id names its parent and sequence number), `adr graph build` in a fresh process gives graph/HEAD's id and files byte for byte; `adr graph lint` there gives the same report and community caches (adr graph build and lint make no model call and take no --max-calls)"
  },
  "T2": {
   "pass": true,
-  "what": "each probe set (4 kinds x 3 corpora) run twice in fresh processes: probes.json, results.json, summary.json and summary.md identical (provenance.json differs only in the reference stores' fresh ACL snapshot ids); graph-mcp compared on rounds 2 and 3 (round 1's store log held one extra tree_view line from a concurrent `adr graph facets` call). p5-retrieval dev runs of p5-ppr, p5-pages and p5-communities on gov-rules, gov-procedures, bench-procedures and gov-v0.2 twice: rows and summaries identical (gov-graph and research-graph are not generated before Task 15)"
+  "what": "each probe set (4 kinds x 3 corpora) run twice in fresh processes, the second round reusing the first's reference stores (--keep-views): probes.json, results.json, summary.json and summary.md identical (provenance.json differs only in the fresh ACL snapshot ids and built/reused). p5-retrieval dev runs of p5-ppr, p5-pages and p5-communities on gov-rules, gov-procedures, bench-procedures and gov-v0.2 twice: rows and summaries identical, configs differ in run id and times only (gov-graph and research-graph are not generated before Task 15)"
  },
+ "T5_draw_size": "1% of each corpus's eligible documents per draw (at least 1: research 1, gov 2, bench 20), 10 draws seeded 20261108 + i",
  "X1": {
-  "earlier_tool_tests": "pytest passes; the only change to an earlier tool's test since the Phase 5 base is tests/store/test_mcp.py's tool count (13 -> 18 with the graph tools)",
+  "earlier_tool_tests": "pytest passes; the earlier tools' tests changed since the Phase 5 base: tests/store/test_mcp.py's tool count (13 -> 18 with the graph tools) and, in the final fixes, the table and unit MCP listing tests list every tool (all_layers) under any layers.json",
   "heads_unchanged": {
    "bench": {
     "tables": null,
@@ -50,6 +51,7 @@
      "/wall_clock_s"
     ],
     "items": 242,
+    "rerun": "final-review fix wave: summary equal to the committed run again, rows equal to Task 14's fresh run",
     "summary_equal": true,
     "why": "gov was re-pinned (golden v0.2, snapshot 64dbc1370384) after the Phase 2 run; the same command at the pre-Phase-5 commit 9be941d on the same stores gives identical rows and scores for all 242 items (retrieval-identical) and a config differing only in run id, times and store paths"
    },
@@ -64,7 +66,8 @@
     "config_differs_in": [
      "/finished",
      "/run_id",
-     "/started"
+     "/started",
+     "/wall_clock_s"
     ],
     "golden": "bench-procedures",
     "n_rows": 35,
@@ -90,9 +93,9 @@
    }
   },
   "pass_where_measurable": true,
-  "stores_unchanged": "every file of each store outside graph/ and acl/ byte-identical before Task 14 and after all its runs, the store log excepted, whose earlier bytes are an unchanged prefix (Tools calls append to it); the Phase 1 stores (.cache/store) unchanged"
+  "stores_unchanged": "every file of each store outside graph/ and acl/ byte-identical before the final-review fix wave and after all its runs (590 gov, 766 research, 6,031 bench files hashed), the store log excepted, whose earlier bytes are an unchanged prefix (Tools calls append to it)"
  },
- "code": "dabe427",
+ "code": "9fd3a47",
  "corpora": {
   "bench": {
    "D1": {
@@ -155,6 +158,7 @@
      "answered_nonempty": 613,
      "identical": 1000,
      "n": 1000,
+     "reference": "build_graph(inputs, docs=view docs) per view (ruling T5 I2 reversed)",
      "refused": 193,
      "views": 20
     },
@@ -250,6 +254,7 @@
     }
    },
    "T5": {
+    "draw_size": "1% of the eligible documents (at least 1) per draw, 10 seeded draws (ruling: T5 draw size)",
     "eligible": 1930,
     "excluded": 70,
     "excluded_by_reason": {
@@ -289,10 +294,10 @@
     "rows_total": 33050,
     "threshold": 0.03
    },
-   "code_version": "graph-0.3",
+   "code_version": "graph-0.4",
    "cross_shards": 3,
    "edges": 18959,
-   "graph": "f93fde7d452aa4cdd41eed47e5b8584c05c2cb819c480bbe3a29aafb0d9f91dd",
+   "graph": "6b665b5dcc76f9a21f92daf3894ba3f8d067f06cb36676ecec26138b7c888e2e",
    "inputs": {
     "snapshot": "7d8d1f8adda6",
     "tables": null,
@@ -302,9 +307,9 @@
    "page_candidates": 171,
    "promotion": {
     "flips": 0,
-    "gate": "no graph golden set: promoted on build checks only",
-    "head_after": "f93fde7d452aa4cdd41eed47e5b8584c05c2cb819c480bbe3a29aafb0d9f91dd",
-    "head_before": null
+    "gate": "build checks only (no graph golden set)",
+    "head_after": "6b665b5dcc76f9a21f92daf3894ba3f8d067f06cb36676ecec26138b7c888e2e",
+    "head_before": "f93fde7d452aa4cdd41eed47e5b8584c05c2cb819c480bbe3a29aafb0d9f91dd"
    },
    "shards": 2000,
    "survey_4_1": [
@@ -331,6 +336,12 @@
      "note": "document-to-entity edges; counted per key as the survey counts: 138 keys / 1,461 pairs, 298 emails / 6,509 pairs, 2,497 channel pairs, 2,183 @mention pairs (another @ pattern)",
      "relation": "mentions",
      "survey": "138 keys (1,461 pairs), 298 emails (6,509), 2,499 channel pairs, 1,846 @mention pairs"
+    },
+    {
+     "graph": 3,
+     "note": "the bench dedup overlay's distinct section pairs; spec \u00a74.1 lists a dedup row for gov only",
+     "relation": "near_duplicate_of",
+     "survey": "none listed"
     }
    ]
   },
@@ -368,6 +379,94 @@
      "doc_type"
     ]
    },
+   "G_answerable": {
+    "answerable": 64,
+    "by_template": {
+     "agency_part": {
+      "answerable": 0,
+      "n": 11,
+      "within_caps": 0
+     },
+     "amends_between": {
+      "answerable": 7,
+      "n": 11,
+      "within_caps": 7
+     },
+     "asof_cites": {
+      "answerable": 13,
+      "n": 14,
+      "within_caps": 13
+     },
+     "cites_in": {
+      "answerable": 12,
+      "n": 12,
+      "within_caps": 1
+     },
+     "cites_out": {
+      "answerable": 10,
+      "n": 10,
+      "within_caps": 10
+     },
+     "docket_predecessor": {
+      "answerable": 10,
+      "n": 10,
+      "within_caps": 10
+     },
+     "exception_then_cites": {
+      "answerable": 1,
+      "n": 1,
+      "within_caps": 0
+     },
+     "waterway_sections": {
+      "answerable": 11,
+      "n": 11,
+      "within_caps": 0
+     }
+    },
+    "items": "draw_items test split (unphrased)",
+    "n": 80,
+    "within_caps": 41
+   },
+   "K0_draws": {
+    "by_template": {
+     "agency_part": {
+      "exact": 13,
+      "n": 13
+     },
+     "amends_between": {
+      "exact": 13,
+      "n": 13
+     },
+     "asof_cites": {
+      "exact": 17,
+      "n": 17
+     },
+     "cites_in": {
+      "exact": 16,
+      "n": 16
+     },
+     "cites_out": {
+      "exact": 13,
+      "n": 13
+     },
+     "docket_predecessor": {
+      "exact": 12,
+      "n": 12
+     },
+     "exception_then_cites": {
+      "exact": 4,
+      "n": 4
+     },
+     "waterway_sections": {
+      "exact": 12,
+      "n": 12
+     }
+    },
+    "exact": 100,
+    "n": 100,
+    "share": 1.0,
+    "threshold": 0.98
+   },
    "N1": {
     "broken_links": 0,
     "depth_limit": 4,
@@ -397,6 +496,7 @@
      "answered_nonempty": 543,
      "identical": 1000,
      "n": 1000,
+     "reference": "build_graph(inputs, docs=view docs) per view (ruling T5 I2 reversed)",
      "refused": 296,
      "views": 20
     },
@@ -498,6 +598,7 @@
     }
    },
    "T5": {
+    "draw_size": "1% of the eligible documents (at least 1) per draw, 10 seeded draws (ruling: T5 draw size)",
     "eligible": 176,
     "excluded": 4,
     "excluded_by_reason": {
@@ -537,10 +638,10 @@
     "rows_total": 110351,
     "threshold": 0.03
    },
-   "code_version": "graph-0.3",
+   "code_version": "graph-0.4",
    "cross_shards": 9,
    "edges": 77833,
-   "graph": "c2a1c3055f513fb920802cbfed9cb3f38c03ba016164fbbd34c0c283059cb486",
+   "graph": "855bc0db74f1c6d0ee719db0e9ca09338f42dff969ffa655a5f8153ab3cc50e7",
    "inputs": {
     "snapshot": "64dbc1370384",
     "tables": "d8fdd761ecc9",
@@ -549,10 +650,12 @@
    "nodes": 18483,
    "page_candidates": 1666,
    "promotion": {
+    "dev_cases": 20,
     "flips": 0,
-    "gate": "--draws; first promotion (no HEAD): no comparison is made",
-    "head_after": "c2a1c3055f513fb920802cbfed9cb3f38c03ba016164fbbd34c0c283059cb486",
-    "head_before": null
+    "gains": 6,
+    "gate": "--draws: dev cases of draw_items compared on graph/HEAD and the candidate",
+    "head_after": "855bc0db74f1c6d0ee719db0e9ca09338f42dff969ffa655a5f8153ab3cc50e7",
+    "head_before": "c2a1c3055f513fb920802cbfed9cb3f38c03ba016164fbbd34c0c283059cb486"
    },
    "shards": 180,
    "survey_4_1": [
@@ -657,6 +760,12 @@
      "note": "equal",
      "relation": "has_unit",
      "survey": "1,666 + 10,719 + 101 + 1,343 units"
+    },
+    {
+     "graph": 865,
+     "note": "one edge per definition (the provision holding it -> the concept), however many cards it applies to",
+     "relation": "defines",
+     "survey": "2,517 closure entries"
     }
    ]
   },
@@ -698,6 +807,67 @@
      "group"
     ]
    },
+   "G_answerable": {
+    "answerable": 23,
+    "by_template": {
+     "author_topic_papers": {
+      "answerable": 0,
+      "n": 8,
+      "within_caps": 0
+     },
+     "author_venues": {
+      "answerable": 10,
+      "n": 10,
+      "within_caps": 10
+     },
+     "citing_in_topic": {
+      "answerable": 0,
+      "n": 14,
+      "within_caps": 0
+     },
+     "coauthored": {
+      "answerable": 13,
+      "n": 13,
+      "within_caps": 13
+     },
+     "topics_both": {
+      "answerable": 0,
+      "n": 13,
+      "within_caps": 0
+     }
+    },
+    "items": "draw_items test split (unphrased)",
+    "n": 58,
+    "within_caps": 23
+   },
+   "K0_draws": {
+    "by_template": {
+     "author_topic_papers": {
+      "exact": 16,
+      "n": 16
+     },
+     "author_venues": {
+      "exact": 16,
+      "n": 16
+     },
+     "citing_in_topic": {
+      "exact": 16,
+      "n": 16
+     },
+     "coauthored": {
+      "exact": 16,
+      "n": 16
+     },
+     "topics_both": {
+      "exact": 16,
+      "n": 16
+     }
+    },
+    "exact": 80,
+    "n": 80,
+    "share": 1.0,
+    "threshold": 0.98
+   },
    "N1": {
     "broken_links": 0,
     "depth_limit": 4,
@@ -727,6 +897,7 @@
      "answered_nonempty": 715,
      "identical": 1000,
      "n": 1000,
+     "reference": "build_graph(inputs, docs=view docs) per view (ruling T5 I2 reversed)",
      "refused": 52,
      "views": 20
     },
@@ -818,6 +989,7 @@
     }
    },
    "T5": {
+    "draw_size": "1% of the eligible documents (at least 1) per draw, 10 seeded draws (ruling: T5 draw size)",
     "eligible": 45,
     "excluded": 200,
     "excluded_by_reason": {
@@ -857,10 +1029,10 @@
     "rows_total": 42210,
     "threshold": 0.03
    },
-   "code_version": "graph-0.3",
+   "code_version": "graph-0.4",
    "cross_shards": 169,
    "edges": 24831,
-   "graph": "45cc91523d9be750f816682b4b3b8239f1502d4f611eed37b72a3deb66fbf9dc",
+   "graph": "5957a36d99e1f1c50c3e526ca00c515e148e6cb09e3082ea718b390200b7beb1",
    "inputs": {
     "snapshot": "97c415b1aa71",
     "tables": "62604e913378",
@@ -869,10 +1041,12 @@
    "nodes": 17379,
    "page_candidates": 1299,
    "promotion": {
+    "dev_cases": 22,
     "flips": 0,
-    "gate": "--draws; first promotion (no HEAD): no comparison is made",
-    "head_after": "45cc91523d9be750f816682b4b3b8239f1502d4f611eed37b72a3deb66fbf9dc",
-    "head_before": null
+    "gains": 0,
+    "gate": "--draws: dev cases of draw_items compared on graph/HEAD and the candidate",
+    "head_after": "5957a36d99e1f1c50c3e526ca00c515e148e6cb09e3082ea718b390200b7beb1",
+    "head_before": "45cc91523d9be750f816682b4b3b8239f1502d4f611eed37b72a3deb66fbf9dc"
    },
    "shards": 245,
    "survey_4_1": [
@@ -922,5 +1096,5 @@
   }
  },
  "model_calls": 0,
- "what": "Phase 5 Task 14: the real stores (.cache/store-p2/{gov,research,bench}) built, promoted, linted, probed and updated with no model call (spec \u00a74.1, \u00a716.1 T1, T2, T5, N1, F1, S1, S2, D1, X1). Totals only: no item id, question, document id or transcript; probe outputs and run rows stay local under runs/."
+ "what": "Phase 5 Task 14, re-run in the final-review fix wave on the graph-0.4 builds: the real stores (.cache/store-p2/{gov,research,bench}) built, promoted, linted, probed and updated with no model call (spec \u00a74.1, \u00a716.1 T1, T2, T5, N1, F1, S1, S2, D1, X1, and K0 on the unphrased draws). Totals only: no item id, question, document id or transcript; probe outputs and run rows stay local under runs/."
 }

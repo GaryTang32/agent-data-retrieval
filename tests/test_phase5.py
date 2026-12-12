@@ -13,6 +13,7 @@ gov v0.2 items are small synthetic files under `tmp_path`. Nothing calls a model
 from __future__ import annotations
 
 import json
+import statistics
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1109,3 +1110,46 @@ def test_bootstrap_bounds_on_the_boundary(tmp_path):                           #
     assert m["ci"][0] > 0.02 and m["diff"] > 0.02         # float error above the boundary
     ok, why = phase5.beats(c, [], None)
     assert not ok and "not above +0.02" in why
+
+
+def test_the_committed_real_data_totals_meet_section_16():
+    """results/phase5/realdata.json (Task 14, re-run in the final fixes): its pass flags are
+    not taken on trust; the totals behind them are checked against §16.1 here. T5: median at
+    most 3% and locality in every draw; S1: 0 leaks, every equivalence case identical (1,000
+    of 1,000), at least 500 distinct leak probes; S2: every fail-closed case without content,
+    complete logs; D1: 0 leaks, every MCP result the Python API's, every replay identical; T2:
+    every repeated set identical; K0 on the draws at least 98%."""
+    data = json.loads((Path(__file__).parents[1] / "results" / "phase5" / "realdata.json")
+                      .read_text(encoding="utf-8"))
+    assert data["model_calls"] == 0
+    for corpus, c in data["corpora"].items():
+        t5 = c["T5"]
+        assert t5["threshold"] == 0.03 and t5["median"] <= 0.03, corpus
+        assert t5["median"] == pytest.approx(statistics.median(t5["ratios"]), abs=1e-6)
+        assert t5["max"] == max(t5["ratios"])
+        assert t5["locality_every_draw"] is True and t5["identical_to_full_every_draw"] is True
+        assert len(t5["ratios"]) == 10 and t5["per_draw"] >= 1
+        s1 = c["S1"]
+        assert s1["leak"]["leaks"] == s1["leak"]["exported_tree"]["leaks"] == 0, corpus
+        assert s1["leak"]["n"] == 500 and s1["leak"]["distinct"] >= 500
+        assert s1["leak"]["invalid"] == s1["leak"]["unlogged"] == 0
+        eq = s1["equivalence"]
+        assert eq["identical"] == eq["n"] == 1000, corpus
+        assert s1["build_check"]["violations"] == 0
+        s2 = c["S2"]
+        assert s2["failclosed"]["content"] == 0
+        assert s2["failclosed"]["passed"] == s2["failclosed"]["n"] > 0
+        assert all(log["complete"] and log["graph_missing"] == log["graph_unnamed"] == 0
+                   for log in s2["logs"].values())
+        d1 = c["D1"]
+        assert d1["leaks"] == d1["invalid"] == d1["unlogged"] == 0, corpus
+        assert d1["python_equal"][0] == d1["python_equal"][1] > 0
+        assert d1["handle_replays_identical"][0] == d1["handle_replays_identical"][1] \
+            == d1["handles_naming_graph"] > 0
+        assert all(c["T2"]["probe_sets"].values()) and all(c["T2"]["p5_dev_runs"].values())
+        assert c["N1"]["oversized"] == c["N1"]["broken_links"] == c["N1"]["hidden_titles"] == 0
+        assert c["N1"]["max_index_bytes"] <= c["N1"]["limit_bytes"] == 10240
+        assert c["N1"]["max_level"] <= c["N1"]["depth_limit"] == 4
+        if corpus in ("gov", "research"):
+            k0 = c["K0_draws"]
+            assert k0["exact"] / k0["n"] >= 0.98 and k0["threshold"] == 0.98
