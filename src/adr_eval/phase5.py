@@ -497,6 +497,15 @@ def predicate_weights(structural: float) -> dict[str, float]:
 
 
 @functools.cache
+def _default_weight() -> float:
+    """`ppr.json`'s weight of a predicate the walk weights do not list (none: they list every
+    predicate, `predicate_weights`)."""
+    from adr_store.graph.ppr import load_ppr_config
+
+    return load_ppr_config().default_weight
+
+
+@functools.cache
 def _predicate_names() -> tuple[str, ...]:
     from adr_store.graph.model import load_predicates
 
@@ -650,7 +659,7 @@ class PprSystem:
 
         view = self.view(item)
         return [(i, s) for i, s in ppr(view, self.seeds(item), damping=self.params["damping"],
-                                       weights=self.weights)
+                                       weights=self.weights, default_weight=_default_weight())
                 if view.nodes[i].kind in tg.RELATED_KINDS]
 
     def _doc_chunks(self, doc_id: str) -> tuple[list[int], list[str]]:

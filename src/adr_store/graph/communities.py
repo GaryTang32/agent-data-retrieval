@@ -173,10 +173,11 @@ def _unit_kinds() -> frozenset[str]:
     return frozenset(load_predicates()["has_unit"].range)
 
 
-def summarize(view: GraphView, nodes: tuple[str, ...], store
+def summarize(view: GraphView, nodes: tuple[str, ...], store, walk: tuple | None = None
               ) -> tuple[str, tuple[EvidenceRef, ...]]:
     """(the summary of the community `nodes` of `view`, the spans it quotes), module docstring;
-    `store.text(doc_id)` gives a document's stored text."""
+    `store.text(doc_id)` gives a document's stored text. `walk` is `_walk()` read once for many
+    communities (None: read here)."""
     from adr_eval.phase4 import _longest_prefix, n_tokens
     from adr_store.graph.pages import QUOTE
     from adr_store.graph.ppr import ppr
@@ -204,11 +205,10 @@ def summarize(view: GraphView, nodes: tuple[str, ...], store
             preds.items(), key=lambda x: (-x[1], x[0])))
         if fits(["", line]):
             lines += ["", line]
-    cfg = _ppr_config()
+    damping, weights, default_weight, kinds = _walk() if walk is None else walk
     sub = view_of(view.graph_id, (view.nodes[n] for n in sorted(nodes)), inner)
-    kinds = _unit_kinds()
-    units = [n for n, _ in ppr(sub, dict.fromkeys(top, 1.0), damping=cfg.damping,
-                               weights=cfg.all_weights()) if view.nodes[n].kind in kinds]
+    units = [n for n, _ in ppr(sub, dict.fromkeys(top, 1.0), damping=damping, weights=weights,
+                               default_weight=default_weight) if view.nodes[n].kind in kinds]
     quoted: list[EvidenceRef] = []
     for n in units:
         node = view.nodes[n]
@@ -260,6 +260,13 @@ class _Texts:
 def _json(obj) -> bytes:
     return (json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             + "\n").encode("utf-8")
+
+
+def _walk() -> tuple:
+    """(damping, predicate weights, default weight, unit kinds) of the summaries' walk: read
+    once per computation (`_compute`), not once per community."""
+    cfg = _ppr_config()
+    return cfg.damping, cfg.all_weights(), cfg.default_weight, _unit_kinds()
 
 
 def _ppr_config():
@@ -317,6 +324,15 @@ def _header(graph_id: str, key: str, scope: str) -> dict:
             "settings_key": settings_key(values), **values}
 
 
+def _shown(path: Path) -> str:
+    """A cache file as an error names it: relative to the store (`graph/communities/<graph
+    id>/<view key>/<settings key>/<scope>.json`), never an absolute path a tool caller could
+    read."""
+    from adr_store.graph.overlay import GRAPH_DIR
+
+    return "/".join((GRAPH_DIR, COMMUNITIES_DIR, *path.parts[-4:]))
+
+
 def _read(path: Path, header: dict) -> list[Community]:
     try:
         data = json.loads(path.read_bytes())
@@ -325,11 +341,12 @@ def _read(path: Path, header: dict) -> list[Community]:
                            tuple(EvidenceRef.model_validate(r) for r in c["quoted"]))
                  for c in data["communities"]]
     except (OSError, ValueError, KeyError, TypeError) as e:
-        raise GraphError(f"{path}: not a community file ({e}); it is not replaced") from e
+        raise GraphError(f"{_shown(path)}: not a community file ({e}); it is not replaced"
+                         ) from e
     if got != header:
         bad = sorted(k for k in header if got[k] != header[k])
-        raise GraphError(f"{path}: its recorded {', '.join(bad)} do not match its place; it is "
-                         f"damaged and not replaced (remove it to compute it again)")
+        raise GraphError(f"{_shown(path)}: its recorded {', '.join(bad)} do not match its "
+                         f"place; it is damaged and not replaced (remove it to compute it again)")
     return comms
 
 
@@ -340,8 +357,9 @@ def _compute(store_path: Path, view: GraphView) -> list[Community]:
     snapshot = load_graph_manifest(store_path, view.graph_id).snapshot
     texts = _Texts(Store.open(store_path, snapshot))
     out = []
+    walk = _walk()
     for i, nodes in enumerate(groups(view), 1):
-        summary, quoted = summarize(view, nodes, texts)
+        summary, quoted = summarize(view, nodes, texts, walk)
         out.append(Community(f"c{i:04d}", nodes, summary, quoted))
     return out
 

@@ -2655,7 +2655,8 @@ def _agent_run(a: argparse.Namespace) -> int:
 def _agent_replay(a: argparse.Namespace) -> int:
     """`adr-eval agent replay RUN`: T2 of an agent run. The run's items, in its order, are run
     again in its arm by its model profile at `--max-calls 0` (`replay=True`: every call must be
-    a reply-cache hit) into `RUN-replay/` beside it, then compared with the run
+    a reply-cache hit), every tool call pinned to the handles the run recorded, into
+    `RUN-replay/` beside it, then compared with the run
     (`agent5.replay_compare`: transcripts byte for byte, rows less `made`, `cached` and
     `seconds`). Exit 0 when every item is identical and no budget unit was used, 1 otherwise,
     2 when RUN cannot be replayed."""
@@ -2678,6 +2679,8 @@ def _agent_replay(a: argparse.Namespace) -> int:
             raise agent5.AgentError(f"{len(missing)} item(s) of {run} are no longer in the "
                                     f"golden sets")
         items = [by[i] for i in ids]
+        # every call pinned to the handles the run recorded, not the stores' current ones
+        handles = {str(Path(v["path"])): v["handle"] for v in config["stores"].values()}
         meter = metered_client(0, profile=meta["profile"])
     except (OSError, ValueError, KeyError, agent5.AgentError, runner.RunError) as e:
         print(f"error: {e}", file=sys.stderr)
@@ -2686,7 +2689,7 @@ def _agent_replay(a: argparse.Namespace) -> int:
     try:
         agent5.run_comparison(kind, config["arm"], items, meter, replay, replay=True,
                               directory=a.directory, policy=a.policy,
-                              meta={**meta, "replay_of": run.name})
+                              meta={**meta, "replay_of": run.name}, handles=handles)
         res = agent5.replay_compare(run, replay)
     except ValueError as e:              # the replay missed the cache: fewer items
         print(f"error: not identical: {e}; {meter.budget.calls} budget unit(s) used",

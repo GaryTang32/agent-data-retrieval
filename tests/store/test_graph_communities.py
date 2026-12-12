@@ -379,3 +379,64 @@ def test_summary_piece_touches_only_quoted_evidence(p5):  # noqa: F811
     assert sc["n"] == 2 and sc["seed"] == cm.SEED and sc["applies_to"] == ["overview"]
     assert system.ranked(over) == phase5.build_system5("p5-communities", "gov", cfg).ranked(over)
     cm._CACHE.clear()
+
+
+def test_a_damaged_cache_file_is_refused_by_browse_without_an_absolute_path(gov_store,
+                                                                            tmp_path):
+    """A damaged community file reaches the caller of `browse` as a ToolError that names the
+    file relative to the store (graph/communities/…), never the store's absolute path."""
+    copy = tmp_path / "copy"
+    shutil.copytree(gov_store.path, copy)
+    cm._CACHE.clear()
+    t = tools.Tools(copy, acl=True, caller=AUDITOR, clock=lambda: NOW)
+    t.browse("/communities/corpus/")
+    (f,) = cache_files(copy)
+    f.write_bytes(b"{}\n")
+    cm._CACHE.clear()
+    tree._TREES.clear()
+    with pytest.raises(tools.ToolError) as e:
+        tools.Tools(copy, acl=True, caller=AUDITOR, clock=lambda: NOW).browse(
+            "/communities/corpus/")
+    msg = str(e.value)
+    assert str(copy) not in msg and str(tmp_path) not in msg
+    assert "graph/communities/" in msg and "corpus.json" in msg
+    cm._CACHE.clear()
+    tree._TREES.clear()
+
+
+def test_atomic_writes_use_a_random_temp_name(tmp_path, monkeypatch):
+    """Two writers in one process (threads share a pid) never share a temp file."""
+    from adr_store import store as st
+
+    seen = []
+    real = Path.write_bytes
+
+    def spy(self, data):
+        seen.append(self.name)
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", spy)
+    st.write_atomic(tmp_path / "a.json", b"1")
+    st.write_atomic(tmp_path / "a.json", b"2")
+    assert len(seen) == 2 and seen[0] != seen[1]
+    assert all(n.startswith(".a.json.") and n.endswith(".tmp") for n in seen)
+    assert (tmp_path / "a.json").read_bytes() == b"2"
+
+
+def test_one_computation_reads_the_ppr_settings_once(fresh, monkeypatch):
+    """The summaries' walk parameters are read once per computation, not per community."""
+    from adr_store.graph.overlay import load_graph
+    from adr_store.graph.view import visible
+
+    reads = []
+    real = cm._ppr_config
+
+    def counted():
+        reads.append(1)
+        return real()
+
+    monkeypatch.setattr(cm, "_ppr_config", counted)
+    g = load_graph(fresh.path, read_graph_head(fresh.path), history=True)
+    view = visible(g, None, as_of=None, include_superseded=False, known_at=None)
+    comms = cm._compute(fresh.path, view)
+    assert len(comms) > 1 and len(reads) == 1

@@ -39,9 +39,18 @@ Two templates depart from the spec's examples:
 - **Gold from the raw sources, by code.** Every gold set is computed from the eCFR XML
   (provisions and their explicit cross-references; the closure's one structural rule for
   exceptions; section headings) and the FR JSON (type, dates, CFR references, agencies,
-  dockets, title), never from the graph: the generator imports no part of the graph package.
-  The graph and the gold read the same sources through different code, so K0 shows the graph
-  exposes them faithfully, not that the relations are true in the world.
+  dockets, title), never from the graph: the generator imports no module of the graph package
+  and reads no graph.
+- **What the gold and the graph share.** The gold is not independent of the parsers the
+  graph is built on. It calls the same eCFR provision and cross-reference parser and rule-id
+  normaliser (`units.ecfr`: `provisions`, `cross_refs`, `normalise_rule_id`), the same
+  closure rule file (`units.closure`), the same eCFR heading parser (`tables.ecfr`), the same
+  Phase 3 entity keys, overrides and docket scanner (`tables.entities.entity_key`,
+  `tables.parse`) and the same applicability overlay. What differs is the path from those
+  parses to an answer: the gold walks the XML and JSON itself, while the graph goes through
+  the rule cards, the closure entries and the Phase 3 tables. So K0 shows that the graph
+  exposes what those parsers find. A parser error would be in both the gold and the graph, and
+  K0 would not see it; nor does K0 show that the relations are true in the world.
 - **Draw.** Per template, every candidate parameter set is ranked by a SHA-256 of seed
   `20261211`, the template and the parameters. A candidate whose gold set is empty or holds
   more than 25 ids is redrawn. A template takes at most 50 attempts per wanted item and fails,

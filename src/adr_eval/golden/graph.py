@@ -7,9 +7,13 @@ imported here (nor by `graph_plans`): the gold reads the eCFR XML structure and 
 references (`units.ecfr.provisions`, `cross_refs`, the closure's structural rule file,
 `tables.ecfr.ecfr_sections`), the Federal Register JSON (the stored text of each FR document),
 the papers manifest (`papers/manifest.csv`, parsed as the Phase 3 loader parses it) and the
-reference lists of the stored PDF text. The graph and the gold read the same sources through
-different code; K0 (`graph_plans.k0`) shows the graph exposes them, not that they are true in the
-world (§13.2).
+reference lists of the stored PDF text. The gold shares the parsers the graph is built on (the
+eCFR provision and cross-reference parser and `normalise_rule_id`, the closure rule file, the
+eCFR heading parser, the Phase 3 entity keys, overrides and docket scanner, the applicability
+overlay); only the path from those parses to an answer differs (the graph goes through the rule
+cards, the closure entries and the Phase 3 tables). So K0 (`graph_plans.k0`) shows the graph
+exposes what those parsers find; a parser error would be in both, and K0 does not show the
+relations are true in the world (§13.2).
 
 **Templates** (`GOV_TEMPLATES`, `RESEARCH_TEMPLATES`: name → count; `ANSWER_TYPES`). Every gov
 answer that is a provision is a section ("33 CFR 117.31"); "in force" is the eCFR version the

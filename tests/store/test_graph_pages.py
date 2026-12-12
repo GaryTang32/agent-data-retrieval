@@ -435,6 +435,7 @@ def test_concepts_in_the_tree(gov_store, monkeypatch, tmp_path):
     """`/concepts/` lists the caller's pages by title then id, each a leaf whose text is
     `render_page` of the caller's page; a concept visible only through a hidden document has no
     page; lint passes with pages present; the `pages` layer off removes `/concepts/`."""
+    pytest.importorskip("networkx")       # /communities/ is in the tree with the [graph] extra
     t = tools_as(gov_store)
     root = t.browse("/")
     assert [c["name"] for c in root.children][-2:] == ["concepts/", "communities/"]

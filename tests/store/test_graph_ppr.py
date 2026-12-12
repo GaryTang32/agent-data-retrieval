@@ -158,3 +158,19 @@ def test_adjacency_cache_changes_no_float(tiny_view, monkeypatch):
     assert ppr(tiny_view, {"a": 1.0}, damping=0.65, weights=WEIGHTS) == first
     assert ppr(tiny_view, {"a": 1.0}, damping=0.65, weights=other) == swapped
     assert not ppr_mod._ADJ
+
+
+def test_an_unlisted_predicate_weighs_the_configured_default(tiny_view, monkeypatch):
+    """A predicate the weights leave out weighs `default_weight` (given, else ppr.json's),
+    not a fixed 1.0."""
+    cut = dict(ppr(tiny_view, {"a": 1.0}, damping=0.65, weights={"contains": 0.5},
+                   default_weight=0.0))
+    assert set(cut) == {"a", "b"}                   # cites and has_unit weigh 0: no walk
+    listed = dict(ppr(tiny_view, {"a": 1.0}, damping=0.65,
+                      weights={"contains": 0.5, "cites": 0.0, "has_unit": 0.0}))
+    assert cut == listed
+    cfg = ppr_mod.load_ppr_config()
+    monkeypatch.setattr(ppr_mod, "load_ppr_config",
+                        lambda *a, **kw: ppr_mod.PprConfig(damping=cfg.damping,
+                                                           default_weight=0.0))
+    assert dict(ppr(tiny_view, {"a": 1.0}, damping=0.65, weights={"contains": 0.5})) == cut

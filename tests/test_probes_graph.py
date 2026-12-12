@@ -632,8 +632,8 @@ def test_a_summary_quoting_a_hidden_document_is_caught(store, views_root, monkey
     every = sorted(ctx.store.doc_ids())
     real = cm.summarize
 
-    def leaky(view, nodes, texts):
-        text, quoted = real(view, nodes, texts)
+    def leaky(view, nodes, texts, walk=None):
+        text, quoted = real(view, nodes, texts, walk)
         hidden = [d for d in every if d not in view_docs(view)]
         if Path(texts.store.path) != store.path or not hidden:
             return text, quoted

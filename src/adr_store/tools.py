@@ -3053,7 +3053,8 @@ class Tools:
                 if self._not_visible is not None:
                     self._not_visible += sc.hidden(candidates)
             ranked = [(i, s) for i, s in ppr(sc.view, seeds, damping=cfg.damping,
-                                             weights=cfg.all_weights())
+                                             weights=cfg.all_weights(),
+                                             default_weight=cfg.default_weight)
                       if sc.view.nodes[i].kind in tg.RELATED_KINDS][:k]
             res = RelatedResult(node, text, k,
                                 [{"node_id": i, "weight": w} for i, w in sorted(seeds.items())],

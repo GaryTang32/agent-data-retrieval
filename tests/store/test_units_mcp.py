@@ -7,6 +7,7 @@ replay through MCP is identical; a Phase 3 handle is refused by the unit tools o
 index is lexical-only (C8) and the servers run with `HF_HUB_OFFLINE=1`: no model is loaded."""
 
 import dataclasses
+import json
 
 import pytest
 
@@ -36,9 +37,9 @@ def store(tmp_path):
 def servers(tmp_path):
     made = []
 
-    def start(store, caller=CALLER):
+    def start(store, caller=CALLER, **kw):
         made.append(McpTools(store.path, caller, cwd=REPO, env=ENV,
-                             emb_cache=tmp_path / "emb"))
+                             emb_cache=tmp_path / "emb", **kw))
         return made[-1]
 
     yield start
@@ -62,8 +63,15 @@ def text(res) -> str:
     return "".join(c.text for c in res.content if c.type == "text")
 
 
-def test_tools_list_has_twelve_tools_with_output_schemas(store, servers):
-    listed = {t.name: t for t in servers(store).list_tools().tools}
+@pytest.mark.parametrize("layer_off", [None, "graph_tools", "tree"])
+def test_tools_list_has_twelve_tools_with_output_schemas(store, servers, tmp_path, layer_off):
+    # every tool the server can serve (`all_layers`), whatever a layers.json turns off (FR5:
+    # a layer the Phase 5 verdicts drop must not turn this suite red)
+    layers = tmp_path / "layers.json"
+    layers.write_text(json.dumps({n: "off" if n == layer_off else "on"
+                                  for n in mcp_server.LAYER_NAMES}), encoding="utf-8")
+    listed = {t.name: t for t in servers(store, layers=layers,
+                                         all_layers=True).list_tools().tools}
     # C10: every tool of TOOL_NAMES (Task 18 adds check_rules), the four unit tools among them
     assert set(listed) == set(mcp_server.TOOL_NAMES) and len(listed) == len(mcp_server.TOOL_NAMES)
     assert set(UNIT_TOOLS) <= set(listed)

@@ -401,6 +401,31 @@ def test_budget_stop_leaves_whole_rounds(gov, g_items, tmp_path):
         run("G", "graph", g_items, metered_client(10, client=can), tmp_path / "rc", gov)
 
 
+def test_a_fresh_input_rejection_counts_as_made(gov, g_items, tmp_path):
+    """A call the provider rejects for its input is a call made (the budget counts it); its
+    stored rejection, met again on a replay, is a cached call. made + cached = calls."""
+    from adr_eval.llm import InputRejected
+
+    class Rejects(ServedStub):
+        def _attempt(self, system, user, max_tokens, repeat):
+            self.calls += 1
+            raise InputRejected("HTTP 400: prompt too long")
+
+    item = g_items[:1]
+    client = metered_client(5, client=Rejects("stub-agent", Cache(tmp_path / "llm"),
+                                              lambda *a: ""))
+    out = run("G", "graph", item, client, tmp_path / "run", gov)
+    s, r = summary(out), rows(out)[0]
+    assert r["ended"] == "input_rejected" and (r["calls"], r["made"], r["cached"]) == (1, 1, 0)
+    assert s["calls"]["made"] == s["calls"]["budget_units"] == 1
+    again = metered_client(0, client=Rejects("stub-agent", Cache(tmp_path / "llm"),
+                                             lambda *a: ""))
+    out = run("G", "graph", item, again, tmp_path / "replay", gov, replay=True)
+    r = rows(out)[0]
+    assert (r["calls"], r["made"], r["cached"]) == (1, 0, 1)
+    assert summary(out)["calls"]["budget_units"] == 0
+
+
 def test_replay_is_identical_with_zero_calls(gov, g_items, tmp_path):
     for kind, arm in (("G", "graph"), ("G", "flat")):
         stub = stub_agent(tmp_path / f"llm-{arm}", answer_g, g_items)
@@ -464,10 +489,19 @@ def test_cli_agent_graph_and_replay(tmp_path, monkeypatch, capsys):
     assert s["totals"]["by_corpus"]["research"]["items"] == 1
     assert s["totals"]["all"]["exact"] == 3
     assert s["served_models"] == ["stub-agent"] and s["model"] == "stub-agent"
+    # the replay pins every call to the handles the run recorded, not to the store's current
+    # ones (which a later promotion may have moved)
+    def moved(store_path):
+        raise agent5.AgentError("graph/HEAD has moved since the run")
+
+    monkeypatch.setattr(agent5, "pinned_handle", moved)
     assert cli.main(["agent", "replay", str(run_dir)]) == 0
     out = capsys.readouterr().out
     assert "3 of 3 item(s) identical" in out and "0 budget unit(s)" in out
     assert made[-1].budget.calls == 0 and stub.calls == 6
+    (replay_dir,) = [d for d in (tmp_path / "runs").iterdir() if d != run_dir]
+    stores = [json.loads((d / "config.json").read_text())["stores"] for d in (run_dir, replay_dir)]
+    assert stores[0] == stores[1]
 
 
 # -- the N items -----------------------------------------------------------------------------------

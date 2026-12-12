@@ -23,7 +23,8 @@ error; it does not end the item. Up to `MAX_TOOL_CALLS` (3) tool calls of a repl
 (the rest are dropped and the agent is told); a final `answer` or `done: true` ends the item
 (that reply's tool calls run first, so a read in it is opened); running out of calls ends it
 unanswered (`ended` "cap"). A call the provider rejected for its input (stored, Phase 3 P21)
-ends the item (`ended` "input_rejected"); every other model failure and a budget stop
+ends the item (`ended` "input_rejected"; a call made, as the budget counts it, or cached when
+read back); every other model failure and a budget stop
 propagate to `run_comparison`. **A tool call** names a tool of the arm and a JSON object of
 arguments checked against the tool's input schema (as the MCP SDK checks them); it runs as the
 `Tools` method of the same name with the run's pinned `handle`, and its result is the server's
@@ -563,6 +564,9 @@ def run_item(kind: Literal["G", "N"], arm: str, item, tools, client, *,
         try:
             c = client.complete(system, user, max_tokens=MAX_TOKENS, cache_failures=True)
         except CachedFailure as e:          # an input rejection, stored (Phase 3 P21)
+            # a fresh rejection (raised from the provider's InputRejected) is a call made,
+            # as the budget counts it; one read back from the cache is a cached call
+            made += e.__cause__ is not None
             turns.append({"reply": "", "readable": False, "failed": str(e)})
             ended = "input_rejected"
             break
@@ -590,7 +594,7 @@ def run_item(kind: Literal["G", "N"], arm: str, item, tools, client, *,
     all_calls = [c for t in turns for c in t.get("calls", [])]
     row = {"item_id": item.id, "corpus": item.corpus, "group": item.group, "kind": kind,
            "arm": arm, "calls": calls, "made": made,
-           "cached": calls - made - (ended == "input_rejected"),
+           "cached": calls - made,
            "parse_errors": sum(not t["readable"] and not t.get("failed") for t in turns),
            "json_recovered": sum(bool(t.get("json_recovered")) for t in turns),
            "tool_calls": len(all_calls), "tool_errors": sum(not c["ok"] for c in all_calls),
@@ -667,11 +671,14 @@ def _items_sha256(items: list[AgentItem]) -> str:
 def run_comparison(kind: Literal["G", "N"], arm: str, items: list, client, out_dir: Path, *,
                    canary: bool = False, replay: bool = False,
                    directory: Path = acl.DIRECTORY_PATH, policy: Path = acl.POLICY_PATH,
-                   clock=acl.utc_now, meta: dict | None = None) -> Path:
+                   clock=acl.utc_now, meta: dict | None = None,
+                   handles: dict[str, dict] | None = None) -> Path:
     """Run `items` (`AgentItem`s) in `arm` of comparison `kind` into the run directory
     `out_dir` (module text) and return it. The ACL of each item's store is kept fresh from
     `directory` and `policy` at `clock` before every item; every tool call runs as `CALLER` at
-    `clock`. `meta` is recorded in `config.json` (the command's profile and split)."""
+    `clock`. `meta` is recorded in `config.json` (the command's profile and split). `handles`
+    (a replay: the handles its run recorded, by store path) pins each store's calls to those
+    instead of the store's current handle (`pinned_handle`)."""
     from adr_eval.probes import tables as tp
     from adr_store.tools import Tools
 
@@ -691,7 +698,11 @@ def run_comparison(kind: Literal["G", "N"], arm: str, items: list, client, out_d
     stores: dict[Path, dict] = {}
     for i in items:                             # before any call or file
         if i.store not in stores:
-            stores[i.store] = {"handle": pinned_handle(i.store),
+            handle = (pinned_handle(i.store) if handles is None
+                      else handles.get(str(i.store)))
+            if handle is None:
+                raise AgentError(f"no recorded handle for the store {i.store}")
+            stores[i.store] = {"handle": handle,
                                "specs": tool_specs(i.store, names),
                                "tools": Tools(i.store, acl=True, caller=CALLER, clock=clock)}
     corpora = {}

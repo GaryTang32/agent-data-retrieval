@@ -215,6 +215,7 @@ def test_tree_layout_on_gov(gov_store):
     """The first coherent facet (document type) splits the root; each line is a child's title,
     kind and count, by facet value then title then id; a document holds its section tree, whose
     leaves are read handles."""
+    pytest.importorskip("networkx")       # /communities/ is in the tree with the [graph] extra
     t = tools_as(gov_store, AUDITOR)
     root = t.browse("/")
     assert root.kind == "root" and root.pages == 1
@@ -357,6 +358,7 @@ def test_coherence_report_lists_every_candidate_with_failures(gov_store):   # F1
 def test_facets_hidden_from_a_view_do_not_count(gov_store):
     """Coherence per view, on the view's documents only (P16): globex-0 sees the IRM chapter
     alone, so no facet has two values for it and the root lists the document itself."""
+    pytest.importorskip("networkx")       # /communities/ is in the tree with the [graph] extra
     t = tools_as(gov_store, "user:globex-0")
     view = t.tree_view()
     assert all(not c.ok for c in view.facets)
@@ -370,6 +372,7 @@ def test_facets_hidden_from_a_view_do_not_count(gov_store):
 
 
 def test_export_matches_browse_byte_for_byte(gov_store, tmp_path):
+    pytest.importorskip("networkx")       # /communities/ is in the tree with the [graph] extra
     for caller in (AUDITOR, "user:acme-0"):
         t = tools_as(gov_store, caller)
         tv = t.tree_view()
@@ -392,6 +395,7 @@ def test_export_matches_browse_byte_for_byte(gov_store, tmp_path):
 
 def test_browse_over_mcp_with_handle(live_gov_store, tmp_path):             # D1
     pytest.importorskip("mcp")
+    pytest.importorskip("networkx")       # it browses /communities/ ([graph] extra)
     from adr_store import mcp_server
     from adr_store.mcp_client import McpTools
 
@@ -519,3 +523,18 @@ def test_a_leaf_browse_shows_its_section_text_beyond_the_index_limit(tmp_path): 
     for p in (tmp_path / "export",):
         tree.export_tree(view, facets_for(store, view), p)
         assert (p / leaf.path.lstrip("/")).read_text(encoding="utf-8") == leaf.index_text
+
+
+def test_visible_values_keep_only_values_every_evidence_document_of_which_is_seen():   # P8
+    """A facet value shows for a visible document only when every document its evidence comes
+    from is visible: a value read from a hidden document is no value, and a document whose
+    values are all hidden has none (not an empty tuple)."""
+    rows = {"agency": {"d1": (("Coast Guard", frozenset({"d1"})),
+                              ("Navy", frozenset({"d1", "hidden"}))),
+                       "d2": (("FCC", frozenset({"hidden"})),),
+                       "hidden": (("Secret", frozenset({"hidden"})),)}}
+    seen = frozenset({"d1", "d2"})
+    assert fc.visible_values(rows, "agency", seen) == {"d1": ("Coast Guard",)}
+    assert fc.visible_values(rows, "agency", seen | {"hidden"}) == {
+        "d1": ("Coast Guard", "Navy"), "d2": ("FCC",), "hidden": ("Secret",)}
+    assert fc.visible_values(rows, "topic", seen) == {}

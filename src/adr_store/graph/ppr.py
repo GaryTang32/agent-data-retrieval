@@ -1,7 +1,8 @@
 """Personalized PageRank over a visible subgraph (Phase 5 spec §7, constraint 3, ruling P11).
 
 `ppr(view, seeds, damping=d, weights=w)`: the walk treats every edge of the view as undirected,
-weighted by its predicate (`w`, default 1.0; parallel edges add up; self-loops and edges of
+weighted by its predicate (`w`; a predicate it does not list weighs `default_weight`, by default
+`ppr.json`'s; parallel edges add up; self-loops and edges of
 weight 0 are left out). Each step a walker follows an edge with probability `d`, in proportion
 to the edge weights at its node, and jumps back to the seeds (the seed weights normalised to sum
 1) otherwise; the mass of a node without edges goes back to the seeds, so the mass always sums
@@ -92,14 +93,18 @@ def load_ppr_config(path: Path = PPR_PATH) -> PprConfig:
 
 
 def ppr(view: GraphView, seeds: Mapping[str, float], *, damping: float,
-        weights: Mapping[str, float]) -> list[tuple[str, float]]:
-    """Personalized PageRank from `seeds` over `view` (module docstring). Seeds outside the
+        weights: Mapping[str, float], default_weight: float | None = None
+        ) -> list[tuple[str, float]]:
+    """Personalized PageRank from `seeds` over `view` (module docstring); a predicate
+    `weights` does not list weighs `default_weight` (None: `ppr.json`'s). Seeds outside the
     view are ignored; no seed with weight in the view gives []. ValueError for a seed weight
     that is negative or not finite, or a damping outside [0, 1]."""
     d = _number(damping, "damping", hi=1.0)
     for nid, w in seeds.items():
         _number(w, f"seed weight of {nid}")
-    ids, index, frm, to, norm, dangling = _adjacency(view, weights)
+    dw = (load_ppr_config().default_weight if default_weight is None
+          else _number(default_weight, "default_weight"))
+    ids, index, frm, to, norm, dangling = _adjacency(view, weights, dw)
     s = np.zeros(len(ids), dtype=np.float64)
     for nid in sorted(seeds):
         if nid in index:
@@ -116,13 +121,14 @@ def ppr(view: GraphView, seeds: Mapping[str, float], *, damping: float,
     return sorted(out, key=lambda x: (-x[1], x[0]))
 
 
-def _adjacency(view: GraphView, weights: Mapping[str, float]) -> tuple:
+def _adjacency(view: GraphView, weights: Mapping[str, float], default_weight: float) -> tuple:
     """(node ids in id order, their index, the arrays of the weighted undirected adjacency:
     from, to, normalised weight, which nodes have no edge) of `view` under `weights`. Kept for
     the last `ADJ_CACHE` (view, weights) pairs, by the view object itself, so the walks of
     many seeds over one view (the harness, its tuning) build it once; the arrays are the same
     either way."""
-    key = (id(view), tuple(sorted((k, float(v)) for k, v in weights.items())))
+    key = (id(view), tuple(sorted((k, float(v)) for k, v in weights.items())),
+           float(default_weight))
     with _ADJ_LOCK:
         hit = _ADJ.get(key)
         if hit is not None and hit[0] is view:
@@ -133,7 +139,7 @@ def _adjacency(view: GraphView, weights: Mapping[str, float]) -> tuple:
     pairs: list[tuple[int, int, float]] = []
     for src in sorted(view.out):
         for e in view.out[src]:
-            w = float(weights.get(e.predicate, 1.0))
+            w = float(weights.get(e.predicate, default_weight))
             if e.src == e.dst or w <= 0.0:
                 continue
             i, j = index[e.src], index[e.dst]

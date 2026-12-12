@@ -29,9 +29,10 @@ The hops over FR document edges admit ended edges (`include_superseded`): an FR 
 documents of any date, and a temporary rule's edges end with its envelope. An item with `as_of`
 passes it to every call. K0 (`k0`) executes every item's plan and counts the items whose answer
 equals `gold_ids` exactly; each miss is listed by item id with its reason and the ids missing and
-extra. K0 shows the graph exposes the raw sources the gold was drawn from; both read the same
-sources through different code (§13.2). Its output (`write_k0`) is local: committed results
-hold totals only. `answerable` (FR1) runs the plans on what the G graph arm's agent is shown.
+extra. K0 shows the graph exposes the raw sources the gold was drawn from; both read them
+through partly shared parsers (`golden.graph`'s docstring says which, §13.2). Its output
+(`write_k0`) is local: committed results hold totals only. `answerable` (FR1) runs the plans on
+what the G graph arm's agent is shown.
 """
 
 from __future__ import annotations
