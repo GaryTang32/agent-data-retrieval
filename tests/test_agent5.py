@@ -204,6 +204,18 @@ def test_g_scoring_exact_and_f1(gov, g_items):
     assert agent5.score_g(fr, ["FR Doc. 2025-20001"])["exact"] is True
 
 
+def test_g_paper_answers_name_the_catalogue_id_the_tools_show(gov, g_items):      # FR2
+    """A paper with neither arXiv id nor DOI is keyed `url:<hash>`: the answer hint names that
+    form, and an answer given as the graph node id scores."""
+    item = g_items[0].item.model_copy(update={
+        "answer_type": "paper", "gold_ids": ["2505.18458", "url:0123456789abcdef"],
+        "corpus": "research"})
+    hint = agent5._first_message("G", agent5.AgentItem(item, "research", gov[0]))
+    assert "url:" in hint and "arXiv id" in hint and "DOI" in hint
+    got = agent5.score_g(item, ["paper:2505.18458", "paper:url:0123456789abcdef"])
+    assert got["exact"] is True
+
+
 def test_n_scoring_by_opened_evidence(gov, tmp_path):
     path = gov[0]
     gold = Evidence(doc_id="d" * 64, char_start=100, char_end=200, quote="x" * 100)

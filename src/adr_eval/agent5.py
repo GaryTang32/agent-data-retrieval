@@ -132,7 +132,8 @@ _TEMPLATES = {"G": "prompts/graph_agent.txt", "N": "prompts/nav_agent.txt"}
 _ANSWER_KINDS = {
     "provision": 'sections of the Code of Federal Regulations, each as "33 CFR 117.31"',
     "fr_document": 'Federal Register document numbers, each as "2019-27958"',
-    "paper": 'papers, each by its arXiv id (as "2501.00001") or its DOI (as "10.1000/xyz")',
+    "paper": 'papers, each by its arXiv id (as "2501.00001"), its DOI (as "10.1000/xyz") or the '
+             'catalogue id the tools show (as "url:0123456789abcdef")',
     "author": "author names, each as the papers write it",
     "venue": "venues (journals or conferences), each named as the papers name it"}
 _REPLAY_ONLY = ("made", "cached", "seconds")   # a replay reads from the cache what a run made

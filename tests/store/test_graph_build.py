@@ -117,6 +117,24 @@ def test_gov_fixture_counts(gov_store):
                         for e in dups)
 
 
+def test_fr_document_nodes_carry_type_and_dates_with_their_evidence(gov_store):
+    """FR1: an FR document node holds its document's `type`, `publication_date` and
+    `effective_date` (from `effective_on`) as attrs, and each value's cell span is in the
+    node's evidence (P8: a node shows only what its visible evidence supports)."""
+    nodes = nodes_of(built(gov_store))
+    final = nodes[node_id("fr_document", "2025-20001")]
+    assert {k: final.attrs.get(k) for k in ("type", "publication_date", "effective_date")} == {
+        "type": "Rule", "publication_date": "2025-12-01", "effective_date": "2026-01-15"}
+    proposed = nodes[node_id("fr_document", "2025-20002")]
+    assert (proposed.attrs["type"], proposed.attrs["publication_date"]) == (
+        "Proposed Rule", "2025-08-01")
+    assert proposed.attrs.get("effective_date") is None      # no effective_on: no value
+    text = gov_store.text(final.attrs["doc_id"])
+    shown = {text[r.start:r.end].strip('"') for r in final.evidence}
+    assert {"2025-20001", "Rule", "2025-12-01", "2026-01-15"} <= shown
+    assert {r.doc_id for r in final.evidence} == {final.attrs["doc_id"]}
+
+
 def _units(store: Store) -> int:
     from adr_store.units import overlay as uo
 

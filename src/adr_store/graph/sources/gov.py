@@ -12,7 +12,8 @@
   non-modal provision) is a `provision` node at the text version of its span. Closure never
   leaves the card's document (Phase 4 P5), so neither do these edges.
 - `fr_links`: from the Phase 3 Federal Register tables, an `fr_document` node per document
-  number and `amends_part`, `issued_by`, `in_docket` per row with an entity id, and
+  number (attrs `type`, `publication_date` and `effective_date`, `FR_ATTRS`, each value's cell
+  span in its evidence) and `amends_part`, `issued_by`, `in_docket` per row with an entity id, and
   `part_of_agency` per agency row whose parent agency is listed in the same document; each
   edge's evidence is the row's cell span.
 - `waterways`: `names_waterway` per `waterways` entity row: an FR drawbridge title (evidence the
@@ -52,6 +53,11 @@ from adr_store.units.envelope import text_sha12
 
 if TYPE_CHECKING:
     from adr_store.graph.build import Emitted, SourceCtx
+
+
+# the FR document node's attrs (FR1) and the `fr_documents` columns they are read from
+FR_ATTRS = (("type", "type"), ("publication_date", "publication_date"),
+            ("effective_date", "effective_on"))
 
 
 def _under(ref: str, target: str) -> bool:
@@ -156,8 +162,14 @@ def fr_links(ctx: SourceCtx) -> Emitted:
         span = prov_span(r.prov.get("id"))
         if r.row.get("id") is None or span is None:
             continue
+        # its type and dates, each with its cell span as evidence (P8: what the node shows is
+        # what its evidence supports); effective_date is the document's `effective_on`
+        shown = {attr: (r.row.get(col), prov_span(r.prov.get(col))) for attr, col in FR_ATTRS}
+        spans = [span] + [s for v, s in shown.values() if v is not None and s is not None]
         nodes.append(node("fr_document", str(r.row["id"]), [str(r.row["id"]), r.row.get("title")],
-                          [span], doc_id=r.doc_id, type=r.row.get("type")))
+                          sorted(set(spans), key=lambda e: (e.doc_id, e.start, e.end)),
+                          doc_id=r.doc_id,
+                          **{a: v if s is not None else None for a, (v, s) in shown.items()}))
 
     def link(table: str, id_col: str, kind: str, predicate: str, label_col: str,
              span_col: str) -> None:

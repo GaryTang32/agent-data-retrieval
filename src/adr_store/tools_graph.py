@@ -32,7 +32,9 @@ graph, the caller's view, the filters and the handle, logs the call and calls th
 A node id the caller cannot see is `UNKNOWN_NODE`, exactly as one that does not exist; the
 caller's view (not the filters) decides what is hidden, and the hidden ids a request named are
 returned for the log (`hidden`), never in a result. Every result carries the graph id, the
-recorded time it was read at (`known_at`, the build number) and the snapshot handle.
+recorded time it was read at (`known_at`, the build number) and the snapshot handle. A node is
+shown with its visible labels, its visible evidence and its `SHOWN_ATTRS` (where a document or
+section is; an FR document's type, publication and effective dates), `node_out`.
 
 `browse(path, page)` (Task 7) shows one page of the caller's navigation tree (`graph.tree`): a
 directory's index page, a leaf's `read` handle or a concept page (`/concepts/`, Task 8: the
@@ -72,6 +74,9 @@ MATCH_TYPES = ("exact", "key", "alias")
 RELATED_KINDS = ("section", "provision", "concept", "procedure", "faq", "table_record")
 ENTITY_KINDS = (("agencies", "agency"), ("cfr_parts", "cfr_part"), ("dockets", "docket"),
                 ("venues", "venue"), ("authors", "author"), ("waterways", "waterway"))
+# the node attrs a result shows (FR1): where a document or section is, and an FR document's
+# type and dates (`graph.sources.gov.FR_ATTRS`)
+SHOWN_ATTRS = ("doc_id", "start", "end", "type", "publication_date", "effective_date")
 LAYERS_PATH = REPO_ROOT / "config" / "graph" / "layers.json"
 LAYER_NAMES = ("graph_tools", "ppr", "communities", "tree", "pages")
 LAYER_VALUES = ("on", "off", "not_measured")
@@ -96,6 +101,7 @@ class NodeOut(_Result):
     kind: str
     labels: list[str]       # the labels of the documents the caller can see
     evidence: list[dict]    # {doc_id, start, end}, of those documents only
+    attrs: dict = field(default_factory=dict)   # its `SHOWN_ATTRS` that have a value
 
 
 @dataclass(frozen=True)
@@ -196,7 +202,12 @@ class BrowseResult(_Result):
 
 
 def node_out(n: Node) -> NodeOut:
-    return NodeOut(n.node_id, n.kind, list(n.labels), [r.model_dump() for r in n.evidence])
+    """A node of the caller's view as a result: its visible labels and evidence, and its
+    `SHOWN_ATTRS` with a value. A view node is the merge of its visible documents'
+    contributions only (`graph.view.visible`), so every attr shown comes from a visible
+    document (P8)."""
+    return NodeOut(n.node_id, n.kind, list(n.labels), [r.model_dump() for r in n.evidence],
+                   {k: n.attrs[k] for k in SHOWN_ATTRS if n.attrs.get(k) is not None})
 
 
 def edge_out(e: Edge) -> EdgeOut:

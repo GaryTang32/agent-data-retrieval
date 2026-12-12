@@ -112,7 +112,7 @@ from adr_store.units.closure import load_structural_rules
 from adr_store.units.ecfr import CrossRef, Provision, cross_refs, normalise_rule_id, provisions
 
 __all__ = ["ANSWER_TYPES", "DEV_SHARE", "DRAWS_PER_ITEM", "GOV_GRAPH_DIR", "GOV_TEMPLATES",
-           "MAX_GOLD", "MAX_TOKENS", "PROMPT_VERSION", "RESEARCH_GRAPH_DIR",
+           "MAX_GOLD", "MAX_TOKENS", "NODE_PREFIXES", "PROMPT_VERSION", "RESEARCH_GRAPH_DIR",
            "RESEARCH_TEMPLATES", "SEED5", "AnswerType", "GraphGoldenError", "GraphItem",
            "answer_key", "draw_items", "generate", "gold_of", "graph_dir", "load_items",
            "phrase", "phrasing_message", "question_reason", "section_key", "templates",
@@ -188,6 +188,23 @@ _SECTION_LABEL = re.compile(r"^\s*§+\s*(\d+\.[0-9A-Za-z]+(?:-[0-9A-Za-z]+)?)")
 _PAPER_PREFIX = re.compile(r"^(?:https?://(?:www\.)?(?:arxiv\.org/(?:abs|pdf)/|(?:dx\.)?doi\.org/)"
                            r"|arxiv:\s*|doi:\s*)", re.IGNORECASE)
 _ARXIV_VERSION = re.compile(r"^(\d{4}\.\d{4,5})v\d+$")
+# the graph node kind whose ids an answer of each type may be copied as (FR2): "paper:2505.18458",
+# "provision:33 CFR 117.5(a)@<version>"; a copy of the graph's kinds (P18: no graph import)
+NODE_PREFIXES: dict[str, str] = {"provision": "provision", "fr_document": "fr_document",
+                                 "paper": "paper", "author": "author", "venue": "venue"}
+_PROVISION_VERSION = re.compile(r"@[0-9a-f]{12}$")
+
+
+def _node_id_key(answer_type: str, text: str) -> str:
+    """`text` less a leading `<kind>:` of its answer type's node kind (and, for a provision,
+    a trailing `@<text version>`), so a node id copied from a graph tool keys as its name."""
+    s = text.strip()
+    prefix = f"{NODE_PREFIXES.get(answer_type, '')}:"
+    if prefix != ":" and s.startswith(prefix):
+        s = s[len(prefix):].strip()
+        if answer_type == "provision":
+            s = _PROVISION_VERSION.sub("", s)
+    return s
 
 
 @cache
@@ -201,7 +218,9 @@ def answer_key(answer_type: AnswerType, text: str) -> str:
     ("§ 117.5(a)" and "33 CFR 117.5" → "33 CFR 117.5"; a section heading "§ 117.821 Smith
     River." → "33 CFR 117.821"); an FR document by its number; a paper by its
     catalogue id (arXiv id without "arXiv:", URL or version, DOI without "doi:" or URL,
-    lower-cased); an author or venue by its Phase 3 entity key."""
+    lower-cased); an author or venue by its Phase 3 entity key. A graph node id of the answer's
+    kind ("paper:2505.18458", "provision:33 CFR 117.5(a)") keys as the name it carries."""
+    text = _node_id_key(answer_type, text)
     if answer_type == "provision":
         s = text.strip()
         rid = normalise_rule_id(s)

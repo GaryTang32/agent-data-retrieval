@@ -463,6 +463,7 @@ class GraphNodeOut(_Strict):
     kind: Literal[NODE_KINDS]
     labels: list[str]
     evidence: list[EvidenceOut]
+    attrs: dict[str, str | int]      # its shown attrs (`tools_graph.SHOWN_ATTRS`) with a value
 
 
 class GraphEdgeOut(_Strict):
@@ -794,8 +795,39 @@ def render(name: str, res) -> str:
     return "\n".join(lines + _tail(res))
 
 
+_ATTR_NAMES = (("type", "type"), ("publication_date", "published"),
+               ("effective_date", "effective"))
+
+
+def _at(x: dict) -> str:
+    return f"{x['doc_id']} [{x['start']}:{x['end']}]"
+
+
 def _node_line(n) -> str:
-    return f"{n.node_id} [{n.kind}] {_cut(' | '.join(n.labels))}"
+    """A node: id, kind, labels, its shown attrs (an FR document's type and dates) and where it
+    is: its first evidence, else (a document or section) the place its attrs give (FR1)."""
+    a = n.attrs
+    line = f"{n.node_id} [{n.kind}] {_cut(' | '.join(n.labels))}"
+    shown = [f"{name} {a[k]}" for k, name in _ATTR_NAMES if a.get(k) is not None]
+    if shown:
+        line += f" ({', '.join(shown)})"
+    if n.evidence:
+        return f"{line} evidence {_at(n.evidence[0])}"
+    if a.get("doc_id") is not None:
+        span = f" [{a['start']}:{a['end']}]" if a.get("start") is not None else ""
+        return f"{line} at {a['doc_id']}{span}"
+    return line
+
+
+def _edge_line(e) -> str:
+    """An edge: predicate, ends, times and its first evidence (FR1)."""
+    get = e.get if isinstance(e, dict) else lambda k: getattr(e, k)
+    rec_to = get("recorded_to")
+    ev = get("evidence")
+    return (f"{get('predicate')} {get('src')} -> {get('dst')} valid {get('valid_from') or '-'}.."
+            f"{get('valid_to') or '-'} recorded {get('recorded_from')}.."
+            f"{'' if rec_to is None else rec_to}"
+            + (f" evidence {_at(ev[0])}" if ev else ""))
 
 
 def _render_graph(name: str, res) -> list[str]:
@@ -805,13 +837,18 @@ def _render_graph(name: str, res) -> list[str]:
         lines += [f"{m} {_node_line(n)}" for n, m in zip(res.nodes, res.match, strict=True)]
     elif name == "graph_neighbors":
         lines = [f"{len(res.edges)} edge(s) {res.direction} of {_node_line(res.node)}, {head}"]
-        lines += [f"{e.predicate} {e.src} -> {e.dst} valid {e.valid_from or '-'}.."
-                  f"{e.valid_to or '-'} recorded {e.recorded_from}.."
-                  f"{'' if e.recorded_to is None else e.recorded_to}" for e in res.edges]
+        lines += [_edge_line(e) for e in res.edges]
+        if res.nodes:
+            lines.append(f"{len(res.nodes)} node(s) at the other end:")
+            lines += [_node_line(n) for n in res.nodes]
     elif name == "graph_paths":
         lines = [f"{len(res.paths)} path(s) from {res.start}, {head}"]
-        lines += [" -> ".join(p["nodes"]) + " (" + ", ".join(e["predicate"] for e in p["edges"])
-                  + ")" for p in res.paths]
+        for p in res.paths:
+            lines.append(" -> ".join(p["nodes"]))
+            lines += [f"  {_edge_line(e)}" for e in p["edges"]]
+        if res.nodes:
+            lines.append(f"{len(res.nodes)} node(s) on these paths:")
+            lines += [_node_line(n) for n in res.nodes]
     else:
         lines = [f"{len(res.nodes)} related node(s) from {len(res.seeds)} seed(s), {head}"]
         lines += [f"{s:.6f} {_node_line(n)}" for n, s in zip(res.nodes, res.scores, strict=True)]

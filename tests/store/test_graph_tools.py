@@ -292,6 +292,65 @@ def test_neighbors_are_typed_and_carry_evidence_and_time(gov_store):
             t.graph_neighbors(FR1, **bad)
 
 
+def test_nodes_show_their_type_and_dates_from_visible_documents_only(gov_store):     # FR1, P8
+    cfr = node_by_label(gov_store, "33 CFR 117", "cfr_part")
+    res = tools_as(gov_store).graph_neighbors(cfr, ["amends_part"], direction="in")
+    shown = {n.node_id: n.attrs for n in res.nodes}
+    assert shown[FR1] == {"doc_id": DOC_FR1, "type": "Rule", "publication_date": "2025-12-01",
+                          "effective_date": "2026-01-15"}
+    assert shown[FR2] == {"doc_id": DOC_FR2, "type": "Proposed Rule",
+                          "publication_date": "2025-08-01"}       # no effective_on: no key
+    # a section shows where it is; a provision shows no attrs (only its evidence)
+    river = node_by_label(gov_store, "Smith River", "waterway")
+    sec = [n for n in tools_as(gov_store).graph_neighbors(river, direction="in").nodes
+           if n.kind == "section"]
+    assert sec and set(sec[0].attrs) == {"doc_id", "start", "end"}
+    prov = tools_as(gov_store).graph_neighbors(provisions(gov_store, "33 CFR 117.5(p1)")[0])
+    assert prov.node.attrs == {} and prov.node.evidence
+    # a caller without FR 2025-20001 sees neither its node nor its attrs
+    part = tools_as(gov_store, WITHOUT_FR1).graph_neighbors(cfr, ["amends_part"], direction="in")
+    assert FR1 not in {n.node_id for n in part.nodes}
+    assert all(DOC_FR1 not in json.dumps(n.attrs) for n in part.nodes)
+
+
+def test_renderings_show_each_nodes_and_edges_first_evidence_and_attrs(gov_store):  # FR1
+    """The text an MCP client (and the G graph arm) reads names, for every node and edge it
+    lists, the first evidence {doc_id, start, end} and a node's shown attrs; graph_neighbors
+    and graph_paths list the nodes they reach."""
+    from adr_store import mcp_server
+
+    def ev(x) -> str:
+        return f"{x['doc_id']} [{x['start']}:{x['end']}]"
+
+    t = tools_as(gov_store)
+    cfr = node_by_label(gov_store, "33 CFR 117", "cfr_part")
+    res = t.graph_neighbors(cfr, ["amends_part"], direction="in")
+    text = mcp_server.render("graph_neighbors", res)
+    for e in res.edges:
+        line = next(x for x in text.splitlines() if x.startswith(f"amends_part {e.src} -> "))
+        assert f"evidence {ev(e.evidence[0])}" in line
+    fr1 = next(x for x in text.splitlines() if x.startswith(f"{FR1} [fr_document]"))
+    assert ("type Rule" in fr1 and "published 2025-12-01" in fr1 and "effective 2026-01-15" in fr1
+            and f"evidence {ev(next(n for n in res.nodes if n.node_id == FR1).evidence[0])}"
+            in fr1)
+    found = t.graph_find("2025-20001")
+    line = mcp_server.render("graph_find", found).splitlines()[1]
+    assert FR1 in line and "type Rule" in line and DOC_FR1 in line
+    paths = t.graph_paths(FR1, ["in_docket", "^in_docket"])
+    text = mcp_server.render("graph_paths", paths)
+    for p in paths.paths:
+        assert f"evidence {ev(p['edges'][-1]['evidence'][0])}" in text
+    for n in paths.nodes:
+        assert any(x.startswith(f"{n.node_id} [{n.kind}]") for x in text.splitlines())
+    # a section (no evidence of its own) shows where it is from its attrs
+    river = node_by_label(gov_store, "Smith River", "waterway")
+    near = t.graph_neighbors(river, direction="in")
+    sec = next(n for n in near.nodes if n.kind == "section")
+    assert (f"{sec.node_id} [section]" in mcp_server.render("graph_neighbors", near)
+            and f"at {sec.attrs['doc_id']} [{sec.attrs['start']}:{sec.attrs['end']}]"
+            in mcp_server.render("graph_neighbors", near))
+
+
 def test_unknown_and_hidden_nodes_get_one_message_and_are_logged(gov_store):
     t = tools_as(gov_store, WITHOUT_FR2)
     for call in (lambda: t.graph_neighbors(FR2), lambda: t.related(FR2),

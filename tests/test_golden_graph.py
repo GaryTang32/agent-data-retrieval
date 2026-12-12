@@ -328,15 +328,31 @@ def test_phrasing_message_names_entities_never_answers(gov_store, research_store
 
 def test_plans_are_fixed_typed_tool_calls(gov_store, research_store, monkeypatch):
     counts(monkeypatch, ONE_EACH_GOV, ONE_EACH_RESEARCH)
-    tools = {"graph_find", "graph_neighbors", "graph_paths", "related", "read"}
+    # FR1: the graph tools alone (an FR document's type and dates are its node's attrs), no read
+    tools = {"graph_find", "graph_neighbors", "graph_paths"}
     for corpus, store in (("gov", gov_store), ("research", research_store)):
         for item in draw_items(corpus, store):
             calls = plan_calls(item)
-            assert calls and all(name in tools for name, _ in calls)
+            assert calls and all(name in tools for name, _ in calls), item.template
             assert calls == plan_calls(item)                      # fixed
             assert calls[0][0] == "graph_find"
             if item.as_of is not None:
                 assert all(kw.get("as_of") == item.as_of.isoformat() for _, kw in calls)
+
+
+def test_fr_plans_admit_ended_edges(gov_store, monkeypatch):
+    """A temporary rule's edges end with its envelope (real gov: K0 84 of 100 before), so the
+    hops over FR document edges pass include_superseded; the eCFR hops keep the default."""
+    counts(monkeypatch, ONE_EACH_GOV)
+    fr_edges = {"amends_part", "in_docket", "issued_by"}
+    for item in draw_items("gov", gov_store):
+        for name, kw in plan_calls(item)[1:]:
+            preds = {p.lstrip("^") for p in kw.get("predicates", [])}
+            if preds & fr_edges or (item.template == "waterway_sections"
+                                    and kw.get("direction") == "out"):
+                assert kw.get("include_superseded") is True, (item.template, kw)
+            elif name != "graph_find":
+                assert "include_superseded" not in kw, (item.template, kw)
 
 
 def test_k0_on_fixture_is_exact(gov_store, research_store, monkeypatch):     # K0 machinery
@@ -361,6 +377,60 @@ def test_k0_on_fixture_is_exact(gov_store, research_store, monkeypatch):     # K
     assert miss["reason"] == "plan misses gold ids"
 
 
+def test_k0_counts_a_graph_error_as_a_miss_with_its_kind(gov_store, monkeypatch):
+    """K0 never crashes on the graph's own error: the item is a miss naming the error kind."""
+    from adr_store.graph.model import GraphError
+
+    counts(monkeypatch, ONE_EACH_GOV, ONE_EACH_RESEARCH)
+    items = draw_items("gov", gov_store)
+    tools = Tools(gov_store.path)
+
+    def broken(*a, **kw):
+        raise GraphError("graph/builds/x: shard altered")
+
+    monkeypatch.setattr(tools, "graph_find", broken)
+    result = k0(tools, items)
+    assert result["exact"] == 0 and len(result["misses"]) == len(items)
+    miss = next(iter(result["misses"].values()))
+    assert miss["error"] == "GraphError" and miss["reason"].startswith("graph error: ")
+
+
+def test_answerable_reads_only_what_the_graph_arm_is_shown(gov_store, research_store,
+                                                          monkeypatch):
+    """FR1 (c): on the fixture every item's plan works from the rendered results alone; the
+    plans of two dependent steps fit the agent's caps (a plan of three dependent steps, or one
+    that fans out over many provisions, needs more replies than the agent has); a window too
+    small to show the answers makes them unanswerable."""
+    from adr_eval import agent5
+
+    counts(monkeypatch, ONE_EACH_GOV, ONE_EACH_RESEARCH)
+    for corpus, store in (("gov", gov_store), ("research", research_store)):
+        items = draw_items(corpus, store)
+        got = graph_plans.answerable(Tools(store.path), items)
+        assert got["n"] == got["answerable"] == len(items), corpus
+        by = got["by_template"]
+        assert all(v["answerable"] == 1 for v in by.values())
+        assert got["within_caps"] == sum(v["within_caps"] for v in by.values())
+        for t in ("amends_between", "docket_predecessor", "agency_part", "cites_out",
+                  "coauthored", "author_venues", "author_topic_papers"):
+            assert t not in by or by[t]["within_caps"] == 1, t
+        if "exception_then_cites" in by:              # find, walk, hop, then the answer: 4
+            assert by["exception_then_cites"]["within_caps"] == 0
+    items = draw_items("gov", gov_store)
+    monkeypatch.setattr(agent5, "RESULT_CHARS", 60)       # only the header line is shown
+    got = graph_plans.answerable(Tools(gov_store.path), items)
+    assert got["answerable"] == 0
+
+
+def test_rounds_schedule_dependent_calls_in_later_replies():
+    # find (1 call) -> hop over 4 nodes: 1 + ceil(4/3) replies
+    assert graph_plans._rounds([([], [1]), ([0], [1, 1, 1, 1])], 3) == 3
+    # two independent finds, then two hops: 2 replies
+    assert graph_plans._rounds([([], [1]), ([], [1]), ([0], [1]), ([1], [1])], 3) == 2
+    # a call with three pages takes three replies
+    assert graph_plans._rounds([([], [3])], 3) == 3
+
+
 def test_answer_key_normalises_rule_ids_fr_numbers_and_names():
     # the gold is section-level: a paragraph keys to its section
     assert answer_key("provision", "§ 117.5(a)") == "33 CFR 117.5"
@@ -381,6 +451,27 @@ def test_answer_key_normalises_rule_ids_fr_numbers_and_names():
     assert answer_key("venue", "arXiv preprint (2026)") == answer_key("venue", "arXiv") == "arxiv"
     with pytest.raises(ValueError):
         answer_key("topic", "x")
+
+
+def test_answer_key_strips_a_node_id_prefix():
+    """FR2: an answer copied as a graph node id keys as its catalogue id or section; the
+    trailing ")" of a paragraph is kept until the section is cut."""
+    from adr_store.graph.model import NODE_KINDS
+
+    # the node kinds whose ids an answer of each type may be copied as (P18: no graph import)
+    assert set(graph_golden.NODE_PREFIXES) == set(graph_golden.ANSWER_TYPES.values())
+    assert set(graph_golden.NODE_PREFIXES.values()) <= set(NODE_KINDS)
+    assert answer_key("paper", "paper:2505.18458") == "2505.18458"
+    assert answer_key("paper", "paper:url:0123456789abcdef") == "url:0123456789abcdef"
+    assert answer_key("paper", "url:0123456789ABCDEF") == "url:0123456789abcdef"
+    assert answer_key("paper", "paper:10.1000/X") == "10.1000/x"
+    assert answer_key("provision", "provision:33 CFR 117.5(a)") == "33 CFR 117.5"
+    assert answer_key("provision", "provision:33 CFR 117.5(a)@0123456789ab") == "33 CFR 117.5"
+    assert answer_key("fr_document", "fr_document:2025-20001") == "2025-20001"
+    assert answer_key("author", "author:bo chen") == "bo chen"
+    assert answer_key("venue", "venue:arxiv") == "arxiv"
+    # another kind's prefix is no node id of this answer type: kept
+    assert answer_key("venue", "topic: Learning") == "topic: learning"
 
 
 # -- the command -----------------------------------------------------------------------------------
