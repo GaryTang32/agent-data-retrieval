@@ -907,6 +907,80 @@ def _p5_tune(a: argparse.Namespace) -> int:
     return 0
 
 
+def _p5_run_dir(name: str) -> Path:
+    d = Path(name)
+    return d if d.exists() else phase5.OUT_ROOT / name
+
+
+def _write_out(path: Path | None, data: dict) -> None:
+    if path is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _p5_compare(a: argparse.Namespace) -> int:
+    """`adr-eval p5-compare RUN_A RUN_B`: `run_b - run_a` paired by item id
+    (`phase5.compare`: two p5-retrieval runs or two agent comparison arms); written to
+    `<run_a>/p5-compare-<run_b>.json` and, with --summary, to OUT (totals only)."""
+    run_a, run_b = _p5_run_dir(a.run_a), _p5_run_dir(a.run_b)
+    c = phase5.compare(run_a, run_b)
+    if run_a.is_dir():
+        _write_out(run_a / f"p5-compare-{run_b.name}.json", c)
+    _write_out(a.summary, c)
+    print(f"{c['set']} ({c['split']}): {c['b']['system']} minus {c['a']['system']}, "
+          f"{c['n_items']} items paired by id")
+    for k, m in c["metrics"].items():
+        if m["n"]:
+            print(f"  {k}{' (headline)' if k == c['headline'] else ''}: n {m['n']}, "
+                  f"{m['mean_a']:.3f} -> {m['mean_b']:.3f}, diff {m['diff']:+.3f} "
+                  f"[{m['ci'][0]:+.3f}, {m['ci'][1]:+.3f}]")
+    t = c["tokens"]
+    print(f"  median tokens {t['median_a']} -> {t['median_b']}")
+    for q, b in (c.get("by_qtype") or {}).items():
+        m = b["metrics"][c["headline"]]
+        shown = ("-" if not m["n"] else
+                 f"diff {m['diff']:+.3f} [{m['ci'][0]:+.3f}, {m['ci'][1]:+.3f}]")
+        print(f"  {q}: n {b['n_items']}, {shown}")
+    return 0
+
+
+def _p5_latency(a: argparse.Namespace) -> int:
+    """`adr-eval p5-latency --system S --golden G --split SPLIT [--runs N]`: per-item retrieval
+    wall clock of S and its references in this process (`phase5.latency`; never in T2),
+    written to --out when given (totals only)."""
+    rec = phase5.latency(a.system, a.golden, a.split, a.runs, config=runner.load_config())
+    _write_out(a.out, rec)
+    s = rec["seconds"]
+    print(f"{a.system} on {a.golden} ({a.split}): {rec['n_items']} items x {rec['runs']} runs; "
+          f"median {s['median']:.4f} s, p95 {s['p95']:.4f} s")
+    for r, x in rec["references"].items():
+        print(f"  vs {r}: median {x['seconds']['median']:.4f} s "
+              f"({phase5._ratio(x['median_ratio'])}), p95 {x['seconds']['p95']:.4f} s "
+              f"({phase5._ratio(x['p95_ratio'])}): "
+              f"{'acceptable' if x['acceptable'] else 'not acceptable'} (bounds "
+              f"{phase5.LAT_MEDIAN}x, {phase5.LAT_P95}x)")
+    return 0
+
+
+def _p5_verdicts(a: argparse.Namespace) -> int:
+    """`adr-eval p5-verdicts --evidence FILE [--write]`: each layer's §16.2 verdict
+    (`phase5.verdicts` of `phase5.resolve_evidence` of FILE); with --write the switches are
+    written to --layers (default config/graph/layers.json); --out writes the verdicts."""
+    try:
+        manifest = json.loads(a.evidence.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise runner.RunError(f"{a.evidence}: not readable JSON") from e
+    v = phase5.verdicts(phase5.resolve_evidence(manifest))
+    _write_out(a.out, v)
+    for layer, x in v.items():
+        print(f"{x['criterion']} {layer}: {x['verdict']} ({x['why']})")
+    if a.write:
+        path = phase5.LAYERS_PATH if a.layers is None else a.layers
+        phase5.write_layers(v, path)
+        print(f"layer switches written to {path}")
+    return 0
+
+
 def _graph_update(a: argparse.Namespace) -> int:
     """`adr-eval graph-update --store S --scratch DIR`: T5 (`graph.incremental.t5_run`), its
     totals written to --out (default DIR/t5.json) and summarised."""
@@ -2857,6 +2931,39 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, default=None,
                    help="the tuning file (default config/graph/tuning.json)")
     p.set_defaults(fn=_p5_tune)
+
+    p = sub.add_parser("p5-compare",
+                       help="paired comparison (run_b minus run_a, by item id) of two "
+                            "p5-retrieval runs or two agent comparison arms: means, difference "
+                            "and paired bootstrap interval per metric, median tokens")
+    p.add_argument("run_a")
+    p.add_argument("run_b")
+    p.add_argument("--summary", type=Path, default=None, metavar="OUT",
+                   help="also write the comparison (totals only) to OUT")
+    p.set_defaults(fn=_p5_compare)
+
+    p = sub.add_parser("p5-latency",
+                       help="per-item retrieval wall clock of a Phase 5 system and its "
+                            "references, same process: median and p95 (no model calls)")
+    p.add_argument("--system", required=True, choices=phase5.SYSTEMS)
+    p.add_argument("--golden", required=True, choices=phase5.GOLDENS)
+    p.add_argument("--split", choices=("dev", "test"), default="test")
+    p.add_argument("--runs", type=int, default=3, help="repeats pooled (default 3)")
+    p.add_argument("--out", type=Path, default=None, help="write the record (totals only)")
+    p.set_defaults(fn=_p5_latency)
+
+    p = sub.add_parser("p5-verdicts",
+                       help="each Phase 5 layer's verdict (kept, dropped, not measured) from "
+                            "an evidence file of comparisons, latency records and reports")
+    p.add_argument("--evidence", type=Path, required=True,
+                   help="JSON: G, N, L3 as [run_a, run_b]; L2 {set: {reference: [a, b]}}; L5 "
+                        "{set: [a, b]}; latency {set: file}; N1, F1 report files; K2 optional")
+    p.add_argument("--write", action="store_true",
+                   help="write the layer switches (kept on, dropped off, not_measured)")
+    p.add_argument("--layers", type=Path, default=None,
+                   help="the switches file --write writes (default config/graph/layers.json)")
+    p.add_argument("--out", type=Path, default=None, help="write the verdicts (totals only)")
+    p.set_defaults(fn=_p5_verdicts)
 
     p = sub.add_parser("graph-update",
                        help="T5 (Phase 5 §5.5): ten seeded 1%% edits of a store, each in a "

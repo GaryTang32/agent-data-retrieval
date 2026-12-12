@@ -105,6 +105,40 @@ each set weighing equally; the best wins, ties to the earlier point. The corpus'
 smallest or largest value of their grid: the 4A lesson), the score, the per-set means, the
 objective and the dev counts. Recall at 2,000 tokens reads spans only, so tuning reads gov v0.2
 per span.
+
+**Comparisons** (`compare`, `adr-eval p5-compare`; §16.2): `run_b − run_a` of two p5-retrieval
+runs (same golden set, split, budget, groups and L5 restriction) or of two arms of one agent
+comparison (`agent5`: same kind, split, model, prompt version and caps), the rows paired by
+item id; runs scoring other items are refused with their counts, never intersected. Per metric
+(`metrics_of`; G `exact`, `f1`, N `found`, and `tokens`) the paired difference and its 95%
+interval (`phase4._ci`: paired bootstrap, 10,000 resamples, seed 20261108) over the items
+scoring it in both, the median per-item tokens of each (prompt plus completion for an agent
+row), and the same per question type (`by_qtype`) when the rows record one (gov v0.2). Totals
+only: no item id. **Beats** (`beats`): the accuracy route (the headline's lower bound above
++`MARGIN`, no point loss, a difference below −`MARGIN`, on any other set the layer is run on)
+or the token route (lower bound above −`MARGIN` at median tokens at most `TOKEN_RATIO` × the
+reference's). **Latency** (`latency`, `adr-eval p5-latency`): per-item wall clock of a
+system's ranking and of its references' (`REFERENCES`), built once in one process, over `runs`
+repeats (per-item caches dropped each repeat), pooled; median and p95 (nearest rank);
+acceptable at median ≤ `LAT_MEDIAN` × and p95 ≤ `LAT_P95` × the reference's. Wall clock is
+read here only (`LATENCY_CLOCK`), never in T2.
+
+**Verdicts** (`verdicts`, `adr-eval p5-verdicts`; §16.2's table, P23–P25), each layer of
+`LAYERS` kept, dropped or not measured; any input absent gives "not measured", never "kept":
+- L1 `graph_tools`: comparison G (flat arm a, graph arm b) beats, and K2, the graph arm's
+  exact-set accuracy on the test items, ≥ `K2_MIN` (0.90).
+- L2 `ppr`: `p5-ppr` against the stronger of `p2-default` and `p4-unit-search` on each set
+  (the higher reference mean of its headline; recorded per set) beats on both graph sets with
+  no point loss on gov-rules, gov-procedures, bench-procedures and gov v0.2, at acceptable
+  latency on both graph sets.
+- L3 `communities`: `p5-communities` against `p2-default` on gov v0.2 test, its overview items
+  (`by_qtype`) only.
+- L4 `tree`: comparison N (flat arm a, tree arm b) beats, and N1 (`adr graph lint --json`) and
+  F1 (`adr graph facets --json`: every failing facet's failures listed) pass.
+- L5 `pages`: `p5-pages` against `p4-unit-search` beats on L5's gov v0.2 test items
+  (`select_l5_items`) and on gov-rules test.
+`write_layers` writes the switches (`LAYERS_PATH`): kept `on`, dropped `off`, not measured
+`not_measured`; only `on` is served by `adr mcp` and the tree.
 """
 
 from __future__ import annotations
@@ -114,6 +148,7 @@ import hashlib
 import itertools
 import json
 import math
+import statistics
 import time
 from bisect import bisect_left
 from dataclasses import dataclass, field, replace
@@ -142,6 +177,7 @@ from adr_eval.phase4 import (
 )
 from adr_eval.runner import RunError
 from adr_eval.scoring.retrieval_metrics import ndcg_at_k, recall_at_k
+from adr_store.tools_graph import LAYERS_PATH
 
 SYSTEMS = ("p2-default", "p4-units", "p4-unit-search", "p5-ppr", "p5-pages", "p5-communities")
 GOLDENS = ("gov-graph", "research-graph", "gov-rules", "gov-procedures", "bench-procedures",
@@ -172,6 +208,25 @@ V02_PATH = REPO_ROOT / "golden" / "gov" / "v0.2" / "items.jsonl"
 FORMAT = "p5-retrieval@1"
 OUT_ROOT = Path("runs")   # where `adr-eval p5-retrieval` writes by default (tests redirect it)
 TUNING_PATH = REPO_ROOT / "config" / "graph" / "tuning.json"
+
+# §16.2 result criteria and layer gates (P25; Task 13)
+MARGIN = 0.02; TOKEN_RATIO = 0.8; LAT_MEDIAN = 2.0; LAT_P95 = 3.0  # noqa: E702
+LAYERS = ("graph_tools", "ppr", "communities", "tree", "pages")   # = tools_graph.LAYER_NAMES
+CRITERIA = {"graph_tools": "L1", "ppr": "L2", "communities": "L3", "tree": "L4", "pages": "L5"}
+SWITCH = {"kept": "on", "dropped": "off", "not_measured": "not_measured"}
+K2_MIN = 0.90
+L2_TARGETS = ("gov-graph", "research-graph")
+L2_OTHERS = ("gov-rules", "gov-procedures", "bench-procedures", "gov-v0.2")
+L2_REFERENCES = ("p2-default", "p4-unit-search")
+L5_SETS = ("gov-v0.2", "gov-rules")
+REFERENCES = {"p5-ppr": L2_REFERENCES, "p5-communities": ("p2-default",),
+              "p5-pages": ("p4-unit-search",)}     # what `latency` times beside each system
+AGENT_METRICS = {"G": ("exact", "f1", "tokens"), "N": ("found", "tokens")}
+AGENT_HEADLINE = {"G": "exact", "N": "found"}
+EVIDENCE_KEYS = ("G", "K2", "N", "N1", "F1", "L2", "latency", "L3", "L5")
+COMPARE_FORMAT = "p5-compare@1"
+LATENCY_FORMAT = "p5-latency@1"
+LATENCY_CLOCK = time.perf_counter   # latency timing only (never in T2); tests replace it
 
 
 class GoldenMissing(RunError):
@@ -381,7 +436,8 @@ def score_item(golden: str, item, ranked: list[list[Piece]], *, sections: dict |
 
 def summarize5(rows: list[dict], golden: str) -> dict:
     """Means of every metric of `golden` (each over the items where it is defined, with its
-    count), pooled, by part (rule items) or by template (the graph sets)."""
+    count), pooled, by part (rule items), by template (the graph sets) and by question type
+    (gov v0.2, whose rows record their `qtype`)."""
     if KIND[golden] == "rule":
         return summarize(rows, "rule")
     keys = metrics_of(golden)
@@ -396,6 +452,9 @@ def summarize5(rows: list[dict], golden: str) -> dict:
     if templates:
         out["by_template"] = {t: block([r for r in rows if r.get("template") == t])
                               for t in templates}
+    qtypes = sorted({r["qtype"] for r in rows if r.get("qtype")})
+    if qtypes:
+        out["by_qtype"] = {q: block([r for r in rows if r.get("qtype") == q]) for q in qtypes}
     return out
 
 
@@ -927,6 +986,8 @@ def _row(golden: str, item, ranked: list[list[Piece]], built, sections: dict) ->
            "ranked": [it[0].source for it in ranked if it][:RECALL_K * 2], "metrics": metrics}
     if getattr(item, "template", None):
         row["template"] = item.template
+    if getattr(item, "qtype", None):
+        row["qtype"] = item.qtype
     if KIND[golden] == "procedure":
         row["keys"] = phase4.item_keys(ranked, sections)[:RECALL_K * 2]
     return row
@@ -1060,3 +1121,469 @@ def tune_ppr(corpus: str, goldens: tuple[str, ...], *, config: dict | None = Non
         report.update(corpus=corpus, skipped=skipped, path=str(written),
                       points=len(grid_points()), graph=system.graph.graph_id)
     return entry
+
+
+# -- comparisons, latency and layer verdicts (§16.2, P25; Task 13) -------------------------------
+
+def _p5_side(run: Path) -> dict:
+    data = load_run(run)
+    cfg = data["config"]
+    golden = cfg["golden"]
+    keys = metrics_of(golden)
+    rows, qtypes = {}, {}
+    for r in data["rows"]:
+        m = r["metrics"]
+        missing = [k for k in keys if k not in m]
+        if missing:
+            raise RunError(f"{run}: a row lacks {', '.join(missing)} of {golden}")
+        rows[r["item_id"]] = {k: None if m[k] is None else float(m[k]) for k in keys}
+        if r.get("qtype"):
+            qtypes[r["item_id"]] = r["qtype"]
+    return {"source": FORMAT, "set": golden, "split": cfg["split"], "system": cfg["system"],
+            "run": Path(run).name if Path(run).is_dir() else Path(run).parent.name,
+            "headline": HEADLINE[KIND[golden]], "metrics": keys, "rows": rows,
+            "qtypes": qtypes, "l5_items": bool(cfg.get("l5_items")),
+            "match": {"golden": golden, "split": cfg["split"], "budget": cfg.get("budget"),
+                      "groups": cfg.get("groups"), "l5_items": bool(cfg.get("l5_items"))}}
+
+
+def _agent_side(run: Path) -> dict:
+    from adr_eval import agent5
+
+    cfg = json.loads((run / "config.json").read_text(encoding="utf-8"))
+    if cfg.get("format") != agent5.CONFIG_FORMAT:
+        raise RunError(f"{run}: not an agent comparison run of format {agent5.CONFIG_FORMAT}")
+    if cfg.get("canary"):
+        raise RunError(f"{run}: a canary run is for inspection, not for a comparison")
+    kind = cfg["kind"]
+    keys = AGENT_METRICS[kind]
+    rows = {}
+    for line in (run / "rows.jsonl").read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            r = json.loads(line)
+            rows[r["item_id"]] = {
+                **{k: float(r[k]) for k in keys if k != "tokens"},
+                "tokens": float(r["prompt_tokens"] + r["completion_tokens"])}
+    split = (cfg.get("meta") or {}).get("split")
+    return {"source": "agent", "set": kind, "split": split, "system": cfg["arm"],
+            "run": run.name, "headline": AGENT_HEADLINE[kind], "metrics": keys, "rows": rows,
+            "qtypes": {}, "l5_items": False,
+            "match": {"kind": kind, "split": split, "model": cfg.get("model"),
+                      "prompt_version": cfg.get("prompt_version"),
+                      "max_calls_per_item": cfg.get("max_calls_per_item"),
+                      "result_chars": cfg.get("result_chars")}}
+
+
+def _side(run: Path) -> dict:
+    run = Path(run)
+    if (run / "config.json").is_file() and (run / "rows.jsonl").is_file():
+        return _agent_side(run)
+    return _p5_side(run)
+
+
+def _median(values: list[float]) -> float | None:
+    return statistics.median(values) if values else None
+
+
+def _paired(a: dict, b: dict, ids: list[str]) -> dict:
+    """Per metric the paired difference b − a over the items of `ids` scoring it in both
+    (`phase4._ci`), and the median per-item tokens of each."""
+    metrics = {}
+    for k in a["metrics"]:
+        both = [i for i in ids if a["rows"][i][k] is not None and b["rows"][i][k] is not None]
+        metrics[k] = (phase4._ci([a["rows"][i][k] for i in both], [b["rows"][i][k] for i in both])
+                      if both else {"n": 0, "mean_a": None, "mean_b": None, "diff": None,
+                                    "ci": None})
+    ma = _median([a["rows"][i]["tokens"] for i in ids])
+    mb = _median([b["rows"][i]["tokens"] for i in ids])
+    return {"n_items": len(ids), "metrics": metrics,
+            "tokens": {"median_a": ma, "median_b": mb,
+                       "ratio": mb / ma if ma and mb is not None else None}}
+
+
+def compare(run_a: Path, run_b: Path) -> dict:
+    """`run_b − run_a`, paired by item id (module docstring): two p5-retrieval runs of one
+    golden set, split, budget and groups, or two arms of one agent comparison (same kind,
+    split, model, prompt version and caps). RunError when the two runs score other items
+    (their counts named; never intersected). Totals only: no item id."""
+    a, b = _side(run_a), _side(run_b)
+    if a["source"] != b["source"]:
+        raise RunError(f"cannot compare a {a['source']} run ({a['run']}) with a "
+                       f"{b['source']} run ({b['run']})")
+    for k in a["match"]:
+        if a["match"][k] != b["match"][k]:
+            raise RunError(f"cannot compare runs of different {k}: {a['match'][k]} "
+                           f"({a['run']}) and {b['match'][k]} ({b['run']})")
+    ia, ib = set(a["rows"]), set(b["rows"])
+    if ia != ib:
+        raise RunError(f"{a['run']} and {b['run']} score different items: {len(ia)} and "
+                       f"{len(ib)} items, {len(ia & ib)} in common; a comparison pairs rows by "
+                       f"item id and needs the same items in both")
+    ids = sorted(ia)
+    if not ids:
+        raise RunError(f"{a['run']} and {b['run']} score no item")
+    if any(a["qtypes"].get(i) != b["qtypes"].get(i) for i in ids):
+        raise RunError(f"{a['run']} and {b['run']} give items other question types")
+    head = a["headline"]
+    out = {"format": COMPARE_FORMAT, "source": a["source"], "set": a["set"], "split": a["split"],
+           "difference": "b - a", "a": {"run": a["run"], "system": a["system"]},
+           "b": {"run": b["run"], "system": b["system"]}, "l5_items": a["l5_items"],
+           "headline": head, "margin": MARGIN, "seed": phase4.SEED,
+           "resamples": phase4.N_RESAMPLES, **_paired(a, b, ids)}
+    if out["metrics"][head]["n"] == 0:
+        raise RunError(f"{a['run']} and {b['run']}: no item scores {head!r} in both")
+    qtypes = sorted({a["qtypes"][i] for i in ids if i in a["qtypes"]})
+    if qtypes:
+        out["by_qtype"] = {q: {"set": f"{a['set']} {q}", "headline": head,
+                               **_paired(a, b, [i for i in ids if a["qtypes"].get(i) == q])}
+                           for q in qtypes}
+    return out
+
+
+def _head(c: dict) -> tuple[str, dict]:
+    """(name, headline metric block) of a comparison (or of a bare metric block)."""
+    if "metrics" in c:
+        return c.get("set", "target"), c["metrics"][c["headline"]]
+    return c.get("set", "target"), c
+
+
+def _beats(target: dict, others: list[dict], tokens: dict | None) -> tuple[bool, str, str]:
+    name, t = _head(target)
+    if t.get("ci") is None:
+        return False, "none", f"not measured: no item of {name} scores its metric in both"
+    lo = t["ci"][0]
+    seen = [_head(o) for o in others]
+    loss = [(n, b["diff"]) for n, b in seen if b.get("diff") is not None and b["diff"] < -MARGIN]
+    if lo > MARGIN and not loss:
+        tail = (f", no point loss below -{MARGIN} on {', '.join(n for n, _ in seen)}"
+                if seen else "")
+        return True, "accuracy", (f"accuracy route: lower bound {lo:+.4f} above +{MARGIN} "
+                                  f"on {name}{tail}")
+    acc = (f"lower bound {lo:+.4f} not above +{MARGIN} on {name}" if lo <= MARGIN else
+           "point loss " + ", ".join(f"{d:+.4f} on {n}" for n, d in loss))
+    if not tokens or tokens.get("median_a") is None or tokens.get("median_b") is None:
+        tok = "no token medians"
+    else:
+        ma, mb = tokens["median_a"], tokens["median_b"]
+        if lo <= -MARGIN:
+            tok = f"lower bound {lo:+.4f} not above -{MARGIN}"
+        elif mb > TOKEN_RATIO * ma:
+            tok = f"median tokens {mb:g} above {TOKEN_RATIO} x {ma:g}"
+        else:
+            return True, "tokens", (f"token route: lower bound {lo:+.4f} above -{MARGIN} at "
+                                    f"median tokens {mb:g} <= {TOKEN_RATIO} x {ma:g} on {name}")
+    return False, "none", f"neither route: accuracy ({acc}); tokens ({tok})"
+
+
+def beats(target: dict, others: list[dict], tokens: dict | None) -> tuple[bool, str]:
+    """§16.2 "beats" of `target` (a `compare` result, b the layer's system, a its reference;
+    or its headline metric block) with `others` (the comparisons of the other sets the layer
+    is run on) and `tokens` ({"median_a", "median_b"}: the reference's and the system's median
+    per-item tokens; None: no token route). Accuracy route: the interval's lower bound above
+    +`MARGIN` and no point loss (a difference below −`MARGIN`) on any of `others`; token
+    route: the lower bound above −`MARGIN` at median tokens at most `TOKEN_RATIO` × the
+    reference's. (passed, why): why names the route that passed, or why both failed."""
+    ok, _, why = _beats(target, others, tokens)
+    return ok, why
+
+
+# latency
+
+def _p95(values: list[float]) -> float:
+    s = sorted(values)
+    return s[max(0, math.ceil(0.95 * len(s)) - 1)]
+
+
+def latency_acceptable(system: dict, reference: dict) -> bool:
+    """§16.2 "acceptable latency": median ≤ `LAT_MEDIAN` × and p95 ≤ `LAT_P95` × the
+    reference's ({"median", "p95"} seconds each)."""
+    return (system["median"] <= LAT_MEDIAN * reference["median"]
+            and system["p95"] <= LAT_P95 * reference["p95"])
+
+
+def latency_summary(system: str, golden: str, split: str, runs: int, n_items: int,
+                    samples: dict[str, list[float]]) -> dict:
+    """The latency record of `system` and its references from the pooled per-item seconds
+    of each (`samples`, keyed by system)."""
+    def sec(v: list[float]) -> dict:
+        return {"median": statistics.median(v), "p95": _p95(v)}
+
+    own = sec(samples[system])
+    refs = {}
+    for r in sorted(k for k in samples if k != system):
+        s = sec(samples[r])
+        refs[r] = {"seconds": s,
+                   "median_ratio": own["median"] / s["median"] if s["median"] else None,
+                   "p95_ratio": own["p95"] / s["p95"] if s["p95"] else None,
+                   "acceptable": latency_acceptable(own, s)}
+    return {"format": LATENCY_FORMAT, "system": system, "golden": golden, "split": split,
+            "runs": runs, "n_items": n_items, "samples": len(samples[system]),
+            "clock": "wall clock of each item's ranking (time.perf_counter), the system and its "
+                     "references in one process; latency only, never in T2",
+            "seconds": own, "references": refs,
+            "bounds": {"median": LAT_MEDIAN, "p95": LAT_P95}}
+
+
+def _forget_items(built) -> None:
+    """Drop a system's per-item cached hits, so every repeat ranks each item afresh."""
+    for s in (built, getattr(built, "ppr", None)):
+        cache = getattr(s, "cache", None)
+        if isinstance(cache, dict):
+            for k in [k for k in cache if isinstance(k, tuple) and k[:1] == ("hits",)]:
+                del cache[k]
+
+
+def latency(system: str, golden: str, split: str, runs: int = 3, *,
+            config: dict | None = None, references: tuple[str, ...] | None = None,
+            clock=None) -> dict:
+    """Per-item retrieval wall clock of `system` and its references (`references`, default
+    `REFERENCES[system]`) on the `split` items of `golden`: each built once, then `runs`
+    repeats, each repeat ranking every item with each system in turn (per-item caches
+    dropped), in this process; the per-item seconds pooled over the repeats; median and p95
+    (nearest rank) of each, and whether `system`'s are acceptable against each reference
+    (`latency_acceptable`). `clock` (default `LATENCY_CLOCK`) is read around each ranking.
+    No model is called; the record holds totals only."""
+    if system not in SYSTEMS:
+        raise RunError(f"unknown system {system!r}; one of {', '.join(SYSTEMS)}")
+    if golden not in GOLDENS:
+        raise RunError(f"unknown golden set {golden!r}; one of {', '.join(GOLDENS)}")
+    if runs < 1:
+        raise RunError("runs must be at least 1")
+    refs = REFERENCES.get(system, ()) if references is None else tuple(references)
+    if system in refs or any(r not in SYSTEMS for r in refs):
+        raise RunError(f"references must be other systems of {', '.join(SYSTEMS)}")
+    clock = LATENCY_CLOCK if clock is None else clock
+    config = runner.load_config() if config is None else config
+    items = [i for i in _items_for(golden, "per-span") if i.split == split]
+    if not items:
+        raise RunError(f"{golden}: no items in split {split!r}")
+    names = (system, *refs)
+    built = {n: build_system5(n, CORPUS[golden], config) for n in names}
+    samples: dict[str, list[float]] = {n: [] for n in names}
+    for _ in range(runs):
+        for n in names:
+            _forget_items(built[n])
+            for item in items:
+                t0 = clock()
+                built[n].ranked(item)
+                samples[n].append(clock() - t0)
+    return latency_summary(system, golden, split, runs, len(items), samples)
+
+
+# verdicts
+
+def _expect(c: dict, what: str, *, set_: str, a: str, b: str, l5: bool | None = None) -> None:
+    if not isinstance(c, dict) or c.get("format") != COMPARE_FORMAT:
+        raise RunError(f"{what}: not a p5-compare result (`adr-eval p5-compare`)")
+    if (c["set"], c["a"]["system"], c["b"]["system"]) != (set_, a, b):
+        raise RunError(f"{what} must compare {b} with {a} on {set_}, not "
+                       f"{c['b']['system']} with {c['a']['system']} on {c['set']}")
+    if c.get("split") not in (None, "test"):
+        raise RunError(f"{what}: measured on {c['split']} items; the gates read test items")
+    if l5 is not None and bool(c.get("l5_items")) != l5:
+        raise RunError(f"{what}: {'not ' if l5 else ''}restricted to L5's items (P23)")
+
+
+def _measured(c: dict | None) -> bool:
+    """Present, its headline scored on at least one item (a malformed one counts as present,
+    so that `_expect` refuses it rather than calling it unmeasured)."""
+    if c is None:
+        return False
+    try:
+        return _head(c)[1].get("n", 0) > 0
+    except (KeyError, TypeError, AttributeError):
+        return True
+
+
+def _verdict(layer: str, ok: bool, why: str, **extra) -> dict:
+    return {"criterion": CRITERIA[layer], "verdict": "kept" if ok else "dropped", "why": why,
+            **extra}
+
+
+def _not_measured(layer: str, missing: list[str], **extra) -> dict:
+    return {"criterion": CRITERIA[layer], "verdict": "not_measured",
+            "why": "not measured: missing " + "; ".join(missing), **extra}
+
+
+def _passed(report, what: str) -> bool:
+    """N1 (`adr graph lint --json`: "ok") or F1 (`adr graph facets --json`, or a list of
+    them: every facet's failures listed, `ok` exactly when none) as pass or fail; a bool or
+    {"ok": bool} is taken as it is."""
+    if isinstance(report, bool):
+        return report
+    if isinstance(report, list):
+        return bool(report) and all(_passed(r, what) for r in report)
+    if isinstance(report, dict):
+        if isinstance(report.get("ok"), bool):
+            return report["ok"]
+        if isinstance(report.get("facets"), list):
+            fs = report["facets"]
+            return bool(fs) and all(isinstance(f.get("ok"), bool) and isinstance(
+                f.get("failed"), list) and f["ok"] == (not f["failed"]) for f in fs)
+    raise RunError(f"{what}: not a report this reads (a bool, {{'ok': bool}} or the "
+                   f"`--json` report)")
+
+
+def _l1(ev: dict) -> dict:
+    g = ev.get("G")
+    if not _measured(g):
+        return _not_measured("graph_tools", ["comparison G (flat arm vs graph arm, test)"])
+    _expect(g, "comparison G", set_="G", a="flat", b="graph")
+    k2 = g["metrics"]["exact"]["mean_b"]       # the graph arm's exact-set accuracy
+    if ev.get("K2") is not None and abs(float(ev["K2"]) - k2) > 1e-9:
+        raise RunError(f"K2 {ev['K2']} is not comparison G's graph-arm accuracy {k2}")
+    ok, route, why = _beats(g, [], g["tokens"])
+    k2_ok = k2 >= K2_MIN
+    return _verdict("graph_tools", ok and k2_ok,
+                    f"{why}; K2 {k2:.4f} {'>=' if k2_ok else 'below'} {K2_MIN}",
+                    route=route, k2=k2, k2_passed=k2_ok)
+
+
+def _ratio(x: float | None) -> str:
+    return "-" if x is None else f"{x:.2f}x"
+
+
+def _l2(ev: dict) -> dict:
+    pairs, lat = ev.get("L2") or {}, ev.get("latency") or {}
+    missing, chosen, refs = [], {}, {}
+    for s in (*L2_TARGETS, *L2_OTHERS):
+        got = pairs.get(s) or {}
+        absent = [r for r in L2_REFERENCES if not _measured(got.get(r))]
+        if absent:
+            missing += [f"p5-ppr vs {r} on {s}" for r in absent]
+            continue
+        for r in L2_REFERENCES:
+            _expect(got[r], f"L2 on {s}", set_=s, a=r, b="p5-ppr")
+        # the stronger reference on the set (higher mean of its headline; ties: the first)
+        best = max(L2_REFERENCES, key=lambda r: (_head(got[r])[1]["mean_a"],
+                                                 -L2_REFERENCES.index(r)))
+        chosen[s], refs[s] = got[best], best
+    for s in L2_TARGETS:
+        rec = lat.get(s)
+        if rec is None:
+            missing.append(f"latency of p5-ppr on {s}")
+            continue
+        if (rec.get("format"), rec.get("system"), rec.get("golden"), rec.get("split")) != (
+                LATENCY_FORMAT, "p5-ppr", s, "test"):
+            raise RunError(f"latency on {s}: not a p5-latency record of p5-ppr on {s} test")
+        if s in refs and refs[s] not in rec["references"]:
+            missing.append(f"latency of {refs[s]} on {s}")
+    if missing:
+        return _not_measured("ppr", missing, references=refs)
+    whys, ok_all, latency_ok = [], True, {}
+    for s in L2_TARGETS:
+        ok, _, why = _beats(chosen[s], [chosen[o] for o in L2_OTHERS], chosen[s]["tokens"])
+        r = lat[s]["references"][refs[s]]
+        latency_ok[s] = r["acceptable"]
+        whys.append(f"{s} vs {refs[s]}: {why}; latency median {_ratio(r['median_ratio'])}, "
+                    f"p95 {_ratio(r['p95_ratio'])} "
+                    f"({'acceptable' if r['acceptable'] else 'not acceptable'})")
+        ok_all = ok_all and ok and r["acceptable"]
+    return _verdict("ppr", ok_all, " | ".join(whys), references=refs, latency=latency_ok)
+
+
+def _l3(ev: dict) -> dict:
+    c = ev.get("L3")
+    if c is None:
+        return _not_measured("communities", ["comparison p5-communities vs p2-default on "
+                                             "gov-v0.2 test"])
+    _expect(c, "L3", set_="gov-v0.2", a="p2-default", b="p5-communities")
+    o = (c.get("by_qtype") or {}).get("overview")
+    if not _measured(o):
+        return _not_measured("communities", ["overview items in the L3 comparison"])
+    ok, route, why = _beats(o, [], o["tokens"])
+    return _verdict("communities", ok, why, route=route, n_items=o["n_items"])
+
+
+def _l4(ev: dict) -> dict:
+    n = ev.get("N")
+    missing = ([] if _measured(n) else ["comparison N (flat arm vs tree arm, test)"]) + \
+        [f"{k} report" for k in ("N1", "F1") if ev.get(k) is None]
+    if missing:
+        return _not_measured("tree", missing)
+    _expect(n, "comparison N", set_="N", a="flat", b="tree")
+    n1, f1 = _passed(ev["N1"], "N1"), _passed(ev["F1"], "F1")
+    ok, route, why = _beats(n, [], n["tokens"])
+    return _verdict("tree", ok and n1 and f1,
+                    f"{why}; N1 {'passes' if n1 else 'fails'}; F1 {'passes' if f1 else 'fails'}",
+                    route=route, n1=n1, f1=f1)
+
+
+def _l5(ev: dict) -> dict:
+    got = ev.get("L5") or {}
+    missing = [f"p5-pages vs p4-unit-search on {s}" for s in L5_SETS if not _measured(got.get(s))]
+    if missing:
+        return _not_measured("pages", missing)
+    for s in L5_SETS:
+        _expect(got[s], f"L5 on {s}", set_=s, a="p4-unit-search", b="p5-pages",
+                l5=s == "gov-v0.2")
+    whys, ok_all = [], True
+    for s in L5_SETS:
+        ok, _, why = _beats(got[s], [got[o] for o in L5_SETS if o != s], got[s]["tokens"])
+        whys.append(f"{s}: {why}")
+        ok_all = ok_all and ok
+    return _verdict("pages", ok_all, " | ".join(whys))
+
+
+def verdicts(evidence: dict) -> dict[str, dict]:
+    """Each layer's §16.2 verdict (module docstring) from `evidence` (`EVIDENCE_KEYS`; see
+    `resolve_evidence`): layer → {"criterion", "verdict": "kept" | "dropped" | "not_measured",
+    "why", ...}. A layer any of whose inputs is absent is "not_measured", never "kept"."""
+    unknown = sorted(set(evidence) - set(EVIDENCE_KEYS))
+    if unknown:
+        raise RunError(f"unknown evidence {', '.join(unknown)}; one of "
+                       f"{', '.join(EVIDENCE_KEYS)}")
+    return {"graph_tools": _l1(evidence), "ppr": _l2(evidence), "communities": _l3(evidence),
+            "tree": _l4(evidence), "pages": _l5(evidence)}
+
+
+def write_layers(verdicts: dict, path: Path = LAYERS_PATH) -> None:
+    """The layer switches of `verdicts` written to `path` (`tools_graph.check_layers`): kept
+    `on`, dropped `off`, not measured (or absent) `not_measured`, which `adr mcp` and the tree
+    serve no more than `off` (only `on` is served)."""
+    from adr_store.tools_graph import check_layers
+
+    unknown = sorted(set(verdicts) - set(LAYERS))
+    if unknown:
+        raise RunError(f"unknown layers {', '.join(unknown)}; one of {', '.join(LAYERS)}")
+    layers = {}
+    for name in LAYERS:
+        v = (verdicts.get(name) or {}).get("verdict", "not_measured")
+        if v not in SWITCH:
+            raise RunError(f"{name}: verdict must be one of {', '.join(SWITCH)}, got {v!r}")
+        layers[name] = SWITCH[v]
+    path = Path(path)
+    path.write_text(json.dumps(check_layers(layers), indent=2) + "\n", encoding="utf-8")
+
+
+def resolve_evidence(manifest: dict) -> dict:
+    """The evidence `verdicts` reads from an evidence file: a comparison given as two run
+    paths [run_a, run_b] is `compare`d (G, N, L3; L2 per set and reference; L5 per set); a
+    report or latency record given as a path is read as JSON; anything else is taken as it
+    is."""
+    def cmp(v):
+        return compare(Path(v[0]), Path(v[1])) if isinstance(v, list) else v
+
+    def read(v):
+        if isinstance(v, str):
+            try:
+                return json.loads(Path(v).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                raise RunError(f"{v}: not readable JSON") from e
+        return v
+
+    out = {}
+    for k, v in manifest.items():
+        if k in ("G", "N", "L3"):
+            out[k] = cmp(v)
+        elif k == "L2":
+            out[k] = {s: {r: cmp(x) for r, x in refs.items()} for s, refs in v.items()}
+        elif k == "L5":
+            out[k] = {s: cmp(x) for s, x in v.items()}
+        elif k == "latency":
+            out[k] = {s: read(x) for s, x in v.items()}
+        elif k in ("N1", "F1"):
+            out[k] = read(v)
+        else:
+            out[k] = v
+    return out

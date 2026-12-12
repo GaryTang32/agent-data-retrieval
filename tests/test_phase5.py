@@ -593,3 +593,386 @@ def test_cli_p5_retrieval_and_tune(p5, monkeypatch, capsys):
     assert "edge" in printed and str(phase5.TUNING_PATH) in printed
     assert json.loads(phase5.TUNING_PATH.read_text(encoding="utf-8"))["gov"]["dev"] == {
         "gov-graph": 2}
+
+
+# -- comparisons, latency and layer verdicts (Task 13) ---------------------------------------------
+
+def fake_p5_run(root: Path, golden: str, system: str, values: list, tokens: list, *,
+                qtypes: list | None = None, l5: bool = False, split: str = "test",
+                name: str | None = None) -> Path:
+    """A p5-retrieval run directory (the fields `compare` reads): every metric of `golden` of
+    item i is values[i], its tokens tokens[i]."""
+    root.mkdir(parents=True, exist_ok=True)
+    d = root / (name or f"{golden}-{system}{'-l5' if l5 else ''}-{len(list(root.iterdir()))}")
+    d.mkdir()
+    rows = []
+    for i, (v, t) in enumerate(zip(values, tokens, strict=True)):
+        row = {"item_id": f"{golden}-{i:03d}", "kind": phase5.KIND[golden],
+               "metrics": {**dict.fromkeys(phase5.metrics_of(golden), v), "tokens": t}}
+        if qtypes:
+            row["qtype"] = qtypes[i]
+        rows.append(row)
+    cfg = {"run_id": d.name, "format": phase5.FORMAT, "golden": golden, "system": system,
+           "split": split, "kind": phase5.KIND[golden], "budget": 2000,
+           **({"l5_items": {"selected": len(rows)}} if l5 else {})}
+    (d / "p5.json").write_text(json.dumps({"config": cfg, "summary": {}, "rows": rows}),
+                               encoding="utf-8")
+    return d
+
+
+def fake_agent_run(root: Path, kind: str, arm: str, scores: list, tokens: list) -> Path:
+    """An agent comparison run directory (`agent5.run_comparison`'s config and rows)."""
+    d = root / f"{kind}-{arm}"
+    d.mkdir(parents=True)
+    (d / "config.json").write_text(json.dumps({
+        "format": "agent5-config@1", "kind": kind, "arm": arm, "canary": False,
+        "prompt_version": f"{kind}@1", "model": "stub", "max_calls_per_item": 3,
+        "result_chars": 8000, "meta": {"split": "test"}}), encoding="utf-8")
+    rows = []
+    for i, (s, t) in enumerate(zip(scores, tokens, strict=True)):
+        row = {"item_id": f"{kind}-{i:03d}", "corpus": "gov", "group": "g", "kind": kind,
+               "arm": arm, "calls": 1, "prompt_tokens": t - 10, "completion_tokens": 10,
+               "seconds": 1.0}
+        row |= ({"exact": bool(s), "f1": float(s), "answered": True} if kind == "G"
+                else {"found": bool(s), "n_opened": 1})
+        rows.append(row)
+    (d / "rows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows),
+                                  encoding="utf-8")
+    return d
+
+
+def ref_latency(golden: str, system_s: float, ref_s: dict[str, float]) -> dict:
+    """A latency record of `system` timed at `system_s` per item and each reference at its
+    seconds (every sample the same)."""
+    return phase5.latency_summary("p5-ppr", golden, "test", 3, 4, {
+        "p5-ppr": [system_s] * 12, **{r: [s] * 12 for r, s in ref_s.items()}})
+
+
+N10 = 10
+
+
+def l2_pair(root: Path, golden: str, ppr: float, refs: dict[str, float]) -> dict:
+    """{reference: compare(reference, p5-ppr)} on `golden`, constant per-item values."""
+    b = fake_p5_run(root, golden, "p5-ppr", [ppr] * N10, [1000] * N10)
+    return {r: phase5.compare(fake_p5_run(root, golden, r, [v] * N10, [1000] * N10), b)
+            for r, v in refs.items()}
+
+
+def kept_evidence(root: Path) -> dict:
+    """Evidence under which every layer is kept: p4-unit-search the stronger reference on
+    gov-graph, p2-default on research-graph."""
+    ev = {"G": phase5.compare(fake_agent_run(root, "G", "flat", [1, 0] * 5, [900] * N10),
+                              fake_agent_run(root, "G", "graph", [1] * N10, [900] * N10)),
+          "N": phase5.compare(fake_agent_run(root, "N", "flat", [1, 0] * 5, [900] * N10),
+                              fake_agent_run(root, "N", "tree", [1] * N10, [900] * N10)),
+          "N1": {"ok": True, "views": []},
+          "F1": {"graph": "g", "caller": None, "facets": [
+              {"facet": "agency", "ok": True, "failed": []},
+              {"facet": "venue", "ok": False, "failed": ["non_null"]}]}}
+    ev["L2"] = {"gov-graph": l2_pair(root, "gov-graph", 0.8, {"p2-default": 0.5,
+                                                               "p4-unit-search": 0.6}),
+                "research-graph": l2_pair(root, "research-graph", 0.7,
+                                          {"p2-default": 0.5, "p4-unit-search": 0.4})}
+    for g in phase5.L2_OTHERS:
+        ev["L2"][g] = l2_pair(root, g, 0.5, {"p2-default": 0.5, "p4-unit-search": 0.5})
+    ev["latency"] = {g: ref_latency(g, 1.5, {"p2-default": 1.0, "p4-unit-search": 1.0})
+                     for g in phase5.L2_TARGETS}
+    q = ["overview", "factoid"] * 5
+    ev["L3"] = phase5.compare(
+        fake_p5_run(root, "gov-v0.2", "p2-default", [0.5] * N10, [1000] * N10, qtypes=q),
+        fake_p5_run(root, "gov-v0.2", "p5-communities", [0.9, 0.5] * 5, [1000] * N10,
+                    qtypes=q))
+    ev["L5"] = {"gov-v0.2": phase5.compare(
+        fake_p5_run(root, "gov-v0.2", "p4-unit-search", [0.5] * N10, [1000] * N10, l5=True),
+        fake_p5_run(root, "gov-v0.2", "p5-pages", [0.6] * N10, [1000] * N10, l5=True)),
+        "gov-rules": phase5.compare(
+            fake_p5_run(root, "gov-rules", "p4-unit-search", [0.5] * N10, [1000] * N10),
+            fake_p5_run(root, "gov-rules", "p5-pages", [0.5] * N10, [700] * N10))}
+    return ev
+
+
+def block(lo: float, diff: float | None = None, name: str = "target") -> dict:
+    d = lo + 0.01 if diff is None else diff
+    return {"set": name, "headline": "recall", "metrics": {"recall": {
+        "n": 10, "mean_a": 0.5, "mean_b": 0.5 + d, "diff": d, "ci": [lo, lo + 0.02]}}}
+
+
+def test_beats_accuracy_route():
+    ok, why = phase5.beats(block(0.03), [], None)
+    assert ok and why.startswith("accuracy")
+    ok, why = phase5.beats(block(0.02), [], None)       # the bound must be above +0.02
+    assert not ok and "accuracy" in why and "no token" in why
+    ok, why = phase5.beats(block(0.05), [block(0.0, diff=-0.01, name="gov-rules")],
+                           {"median_a": 100, "median_b": 100})
+    assert ok and why.startswith("accuracy") and "gov-rules" in why
+    assert phase5.MARGIN == 0.02 and phase5.TOKEN_RATIO == 0.8
+    assert phase5.LAYERS == ("graph_tools", "ppr", "communities", "tree", "pages")
+
+
+def test_beats_token_route():
+    ok, why = phase5.beats(block(-0.01), [], {"median_a": 1000, "median_b": 800})
+    assert ok and why.startswith("token")
+    ok, why = phase5.beats(block(-0.01), [], {"median_a": 1000, "median_b": 801})
+    assert not ok and "neither" in why and "801" in why
+    ok, why = phase5.beats(block(-0.02), [], {"median_a": 1000, "median_b": 500})
+    assert not ok and "-0.02" in why
+
+
+def test_point_loss_elsewhere_blocks(tmp_path):
+    loss = block(-0.04, diff=-0.03, name="gov-rules")
+    ok, why = phase5.beats(block(0.05), [loss], None)
+    assert not ok and "point loss" in why and "gov-rules" in why
+    ok, _ = phase5.beats(block(0.05), [block(-0.03, diff=-0.02, name="gov-rules")], None)
+    assert ok                                            # a loss of exactly 0.02 is no loss
+    ev = kept_evidence(tmp_path)
+    assert phase5.verdicts(ev)["ppr"]["verdict"] == "kept"
+    ev["L2"]["gov-rules"] = l2_pair(tmp_path / "loss", "gov-rules", 0.47,
+                                    {"p2-default": 0.5, "p4-unit-search": 0.4})
+    v = phase5.verdicts(ev)["ppr"]
+    assert v["verdict"] == "dropped" and "gov-rules" in v["why"]
+
+
+def test_l2_reference_is_the_stronger_one_per_set(tmp_path):
+    ev = kept_evidence(tmp_path)
+    v = phase5.verdicts(ev)["ppr"]
+    assert v["references"]["gov-graph"] == "p4-unit-search"
+    assert v["references"]["research-graph"] == "p2-default"
+    # p5-ppr beats p2-default on gov-graph but not the stronger p4-unit-search: dropped
+    ev["L2"]["gov-graph"] = l2_pair(tmp_path / "hard", "gov-graph", 0.6,
+                                    {"p2-default": 0.4, "p4-unit-search": 0.6})
+    v = phase5.verdicts(ev)["ppr"]
+    assert v["verdict"] == "dropped" and v["references"]["gov-graph"] == "p4-unit-search"
+
+
+def test_l1_needs_k2(tmp_path):
+    ev = kept_evidence(tmp_path)
+    v = phase5.verdicts(ev)["graph_tools"]
+    assert v["verdict"] == "kept" and v["k2"] == 1.0
+    ev["G"] = phase5.compare(
+        fake_agent_run(tmp_path / "k2", "G", "flat", [0] * 10, [900] * N10),
+        fake_agent_run(tmp_path / "k2", "G", "graph", [1] * 8 + [0] * 2, [900] * N10))
+    v = phase5.verdicts(ev)["graph_tools"]      # beats the flat arm, K2 0.80 < 0.90
+    assert v["verdict"] == "dropped" and v["k2"] == 0.8 and "K2" in v["why"]
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def test_latency_bounds(p5, monkeypatch):
+    store, cfg, out = p5
+    clock = FakeClock()
+    per_item = {"p5-ppr": [1.0, 2.0, 2.0], "p2-default": [1.0, 1.0, 1.0],
+                "p4-unit-search": [0.5, 0.5, 0.5]}
+    calls = []
+
+    class Timed:
+        def __init__(self, name):
+            self.name = name
+
+        def ranked(self, item):
+            k = sum(1 for n, _ in calls if n == self.name) % 3
+            calls.append((self.name, item.id))
+            clock.t += per_item[self.name][k]
+            return []
+
+    monkeypatch.setattr(phase5, "build_system5", lambda name, corpus, config: Timed(name))
+    lat = phase5.latency("p5-ppr", "gov-graph", "test", runs=2, config=cfg, clock=clock)
+    assert lat["n_items"] == 3 and lat["samples"] == 6 and lat["runs"] == 2
+    assert lat["seconds"] == {"median": 2.0, "p95": 2.0}
+    p2 = lat["references"]["p2-default"]
+    assert p2["seconds"] == {"median": 1.0, "p95": 1.0} and p2["acceptable"]   # 2x, 2x
+    u = lat["references"]["p4-unit-search"]
+    assert not u["acceptable"] and u["median_ratio"] == 4.0
+    # every system timed on every test item in every repeat, in the same process
+    assert sorted(calls) == sorted((n, i) for n in per_item
+                                   for i in ("gov-graph-001", "gov-graph-002", "gov-graph-003")
+                                   for _ in range(2))
+    assert phase5.latency_acceptable({"median": 2.0, "p95": 3.0}, {"median": 1.0, "p95": 1.0})
+    assert not phase5.latency_acceptable({"median": 2.01, "p95": 1.0},
+                                         {"median": 1.0, "p95": 1.0})
+    assert not phase5.latency_acceptable({"median": 1.0, "p95": 3.01},
+                                         {"median": 1.0, "p95": 1.0})
+    assert phase5.LAT_MEDIAN == 2.0 and phase5.LAT_P95 == 3.0
+    # a slow p5-ppr drops L2 even when it beats on accuracy
+    ev = kept_evidence(out.parent / "ev")
+    ev["latency"]["research-graph"] = ref_latency("research-graph", 2.5,
+                                                  {"p2-default": 1.0, "p4-unit-search": 1.0})
+    v = phase5.verdicts(ev)["ppr"]
+    assert v["verdict"] == "dropped" and "latency" in v["why"]
+
+
+def test_missing_comparison_is_not_measured_not_kept(tmp_path):
+    every = phase5.verdicts({})
+    assert set(every) == set(phase5.LAYERS)
+    assert {v["verdict"] for v in every.values()} == {"not_measured"}
+    ev = kept_evidence(tmp_path)
+    assert {v["verdict"] for v in phase5.verdicts(ev).values()} == {"kept"}
+    for path, layer in ((("G",), "graph_tools"), (("N",), "tree"), (("N1",), "tree"),
+                        (("F1",), "tree"), (("L3",), "communities"),
+                        (("latency", "gov-graph"), "ppr"),
+                        (("L2", "gov-rules", "p4-unit-search"), "ppr"),
+                        (("L2", "research-graph"), "ppr"), (("L5", "gov-rules"), "pages")):
+        e = json.loads(json.dumps(ev))
+        parent = e
+        for k in path[:-1]:
+            parent = parent[k]
+        del parent[path[-1]]
+        got = phase5.verdicts(e)
+        assert got[layer]["verdict"] == "not_measured", path
+        assert "missing" in got[layer]["why"]
+        assert all(v["verdict"] == "kept" for k, v in got.items() if k != layer), path
+    # a comparison of the overview items with none of them: L3 not measured
+    q = ["factoid"] * N10
+    e = {"L3": phase5.compare(
+        fake_p5_run(tmp_path / "q", "gov-v0.2", "p2-default", [0.5] * N10, [1] * N10, qtypes=q),
+        fake_p5_run(tmp_path / "q", "gov-v0.2", "p5-communities", [0.9] * N10, [1] * N10,
+                    qtypes=q))}
+    assert phase5.verdicts(e)["communities"]["verdict"] == "not_measured"
+    # a failing N1 drops L4; it is measured
+    assert phase5.verdicts({**ev, "N1": {"ok": False}})["tree"]["verdict"] == "dropped"
+    # evidence of the wrong systems is refused, not judged
+    with pytest.raises(runner.RunError, match="p5-communities"):
+        phase5.verdicts({**ev, "L3": ev["L5"]["gov-v0.2"]})
+
+
+def test_write_layers_turns_dropped_layers_off(tmp_path):
+    from adr_store import mcp_server
+
+    committed = tg.LAYERS_PATH.read_bytes()
+    assert phase5.LAYERS_PATH == tg.LAYERS_PATH
+    assert phase5.LAYERS == tg.LAYER_NAMES
+    path = tmp_path / "layers.json"
+    v = {"graph_tools": {"verdict": "dropped"}, "ppr": {"verdict": "kept"},
+         "communities": {"verdict": "not_measured"}, "tree": {"verdict": "kept"},
+         "pages": {"verdict": "dropped"}}
+    phase5.write_layers(v, path)
+    layers = tg.load_layers(path)
+    assert layers == {"graph_tools": "off", "ppr": "on", "communities": "not_measured",
+                      "tree": "on", "pages": "off"}
+    assert list(json.loads(path.read_text(encoding="utf-8"))) == list(phase5.LAYERS)
+    served = set(mcp_server.served_tools(layers))
+    assert not served & set(mcp_server.GRAPH_TOOLS) and "browse" in served
+    phase5.write_layers({k: {"verdict": "kept"} for k in phase5.LAYERS}, path)
+    assert set(tg.load_layers(path).values()) == {"on"}
+    # not measured is not served either
+    phase5.write_layers(phase5.verdicts({}), path)
+    layers = tg.load_layers(path)
+    assert set(layers.values()) == {"not_measured"}
+    served = set(mcp_server.served_tools(layers))
+    assert not served & {*mcp_server.GRAPH_TOOLS, *mcp_server.TREE_TOOLS}
+    with pytest.raises(runner.RunError):
+        phase5.write_layers({"graph_tools": {"verdict": "maybe"}}, path)
+    assert tg.LAYERS_PATH.read_bytes() == committed
+
+
+def test_compare_pairs_rows_by_item_id(tmp_path):
+    a = fake_p5_run(tmp_path, "gov-graph", "p2-default", [0.5, 0.0, 1.0], [100, 200, 300])
+    b = fake_p5_run(tmp_path, "gov-graph", "p5-ppr", [1.0, 0.5, 1.0], [50, 100, 400])
+    c = phase5.compare(a, b)
+    m = c["metrics"]["recall"]
+    assert c["headline"] == "recall" and c["set"] == "gov-graph" and c["n_items"] == 3
+    assert m["n"] == 3 and m["mean_a"] == 0.5 and m["mean_b"] == pytest.approx(5 / 6)
+    assert m == {**phase4._ci([0.5, 0.0, 1.0], [1.0, 0.5, 1.0]), "n": 3}
+    assert c["tokens"] == {"median_a": 200, "median_b": 100, "ratio": 0.5}
+    assert c["a"]["system"] == "p2-default" and c["b"]["system"] == "p5-ppr"
+    assert "gov-graph-000" not in json.dumps(c)                  # totals only
+    # rows are paired by id, not by position
+    data = json.loads((b / "p5.json").read_text(encoding="utf-8"))
+    data["rows"].reverse()
+    (b / "p5.json").write_text(json.dumps(data), encoding="utf-8")
+    assert phase5.compare(a, b)["metrics"] == c["metrics"]
+    # other items: refused with the counts, never intersected
+    d = fake_p5_run(tmp_path, "gov-graph", "p5-ppr", [1.0, 0.5], [50, 100], name="short")
+    with pytest.raises(runner.RunError, match=r"3 and 2 items.*2 in common"):
+        phase5.compare(a, d)
+    e = fake_p5_run(tmp_path, "gov-rules", "p5-ppr", [1.0, 0.5, 1.0], [1, 1, 1])
+    with pytest.raises(runner.RunError, match="golden"):
+        phase5.compare(a, e)
+    # agent runs: exact-set accuracy, F1 and tokens
+    g = phase5.compare(fake_agent_run(tmp_path, "G", "flat", [0, 1], [100, 300]),
+                       fake_agent_run(tmp_path, "G", "graph", [1, 1], [100, 100]))
+    assert g["headline"] == "exact" and g["metrics"]["exact"]["mean_b"] == 1.0
+    assert g["a"]["system"] == "flat" and g["tokens"]["median_a"] == 200
+    with pytest.raises(runner.RunError, match="kind"):
+        phase5.compare(fake_agent_run(tmp_path, "N", "flat", [0, 1], [1, 1]),
+                       tmp_path / "G-graph")
+    # by question type, from the runs' rows
+    q = ["overview", "factoid", "overview"]
+    v = phase5.compare(
+        fake_p5_run(tmp_path, "gov-v0.2", "p2-default", [0.0, 0.0, 0.5], [1, 2, 3], qtypes=q),
+        fake_p5_run(tmp_path, "gov-v0.2", "p5-communities", [1.0, 0.0, 0.5], [3, 2, 5],
+                    qtypes=q))
+    o = v["by_qtype"]["overview"]
+    assert o["n_items"] == 2 and o["metrics"]["recall"]["diff"] == 0.5
+    assert o["tokens"]["median_b"] == 4 and v["by_qtype"]["factoid"]["n_items"] == 1
+
+
+def test_p5_rows_record_the_question_type(p5):
+    store, cfg, out = p5
+    per_span = {**cfg, "v02_groups": "per-span"}
+    data = run_data(phase5.run_p5("gov-v0.2", "p2-default", "test", per_span, out))
+    assert {r["item_id"]: r["qtype"] for r in data["rows"]} == {
+        "gov-factoid-001": "factoid", "gov-factoid-002": "factoid",
+        "gov-factoid-003": "insufficient"}
+    by = data["summary"]["by_qtype"]
+    assert by["factoid"]["n"] == 2 and by["insufficient"]["n_defined"]["recall"] == 0
+    data = run_data(phase5.run_p5("gov-graph", "p5-ppr", "test", cfg, out))
+    assert "qtype" not in data["rows"][0] and "by_qtype" not in data["summary"]
+
+
+def test_cli_p5_compare_latency_and_verdicts(p5, monkeypatch, capsys, tmp_path):
+    store, cfg, out = p5
+    monkeypatch.setattr(runner, "load_config", lambda *a, **kw: cfg)
+    runs = tmp_path / "cmp"
+    a = fake_p5_run(runs, "gov-graph", "p2-default", [0.5] * 4, [10] * 4)
+    b = fake_p5_run(runs, "gov-graph", "p5-ppr", [0.9] * 4, [10] * 4)
+    summary = tmp_path / "compare.json"
+    assert eval_main(["p5-compare", str(a), str(b), "--summary", str(summary)]) == 0
+    printed = capsys.readouterr().out
+    assert "p5-ppr minus p2-default" in printed and "recall" in printed
+    assert json.loads(summary.read_text(encoding="utf-8")) == phase5.compare(a, b)
+    clock = FakeClock()
+
+    class Timed:
+        def ranked(self, item):
+            clock.t += 1.0
+            return []
+
+    monkeypatch.setattr(phase5, "build_system5", lambda name, corpus, config: Timed())
+    monkeypatch.setattr(phase5, "LATENCY_CLOCK", clock)
+    lat = tmp_path / "latency.json"
+    assert eval_main(["p5-latency", "--system", "p5-ppr", "--golden", "gov-graph",
+                      "--split", "test", "--runs", "2", "--out", str(lat)]) == 0
+    printed = capsys.readouterr().out
+    assert "median" in printed and "acceptable" in printed
+    assert json.loads(lat.read_text(encoding="utf-8"))["samples"] == 6
+    # the evidence file names runs (compared here) and reports
+    n1 = tmp_path / "n1.json"
+    n1.write_text(json.dumps({"ok": True, "views": []}), encoding="utf-8")
+    manifest = {"L3": [str(fake_p5_run(runs, "gov-v0.2", "p2-default", [0.5] * 4, [10] * 4,
+                                       qtypes=["overview"] * 4)),
+                       str(fake_p5_run(runs, "gov-v0.2", "p5-communities", [0.9] * 4,
+                                       [10] * 4, qtypes=["overview"] * 4))],
+                "N1": str(n1), "latency": {"gov-graph": str(lat)}}
+    evidence = tmp_path / "evidence.json"
+    evidence.write_text(json.dumps(manifest), encoding="utf-8")
+    layers, result = tmp_path / "layers.json", tmp_path / "verdicts.json"
+    committed = tg.LAYERS_PATH.read_bytes()
+    assert eval_main(["p5-verdicts", "--evidence", str(evidence), "--write", "--layers",
+                      str(layers), "--out", str(result)]) == 0
+    printed = capsys.readouterr().out
+    assert "communities: kept" in printed and "graph_tools: not_measured" in printed
+    assert tg.load_layers(layers)["communities"] == "on"
+    assert tg.load_layers(layers)["ppr"] == "not_measured"
+    assert json.loads(result.read_text(encoding="utf-8"))["communities"]["verdict"] == "kept"
+    assert tg.LAYERS_PATH.read_bytes() == committed
+    # without --write nothing is written
+    layers.unlink()
+    assert eval_main(["p5-verdicts", "--evidence", str(evidence), "--layers",
+                      str(layers)]) == 0
+    assert not layers.exists()
