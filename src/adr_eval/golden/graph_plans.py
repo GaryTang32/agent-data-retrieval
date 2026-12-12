@@ -7,8 +7,8 @@ fans the call out over the nodes step k returned (for `read`, over the first evi
 of each), and `"@name"` over the values of the item's parameter `name`. Paginated calls are
 followed to their last page. Each template's answer code (`_ANSWERS`) then combines the steps'
 nodes and edges into answer keys (`graph.answer_key`): intersections, an edge's valid time, an FR
-document's `type` and `publication_date` from its own text (the graph keeps neither), a
-provision's section.
+document's `type` and `publication_date` from its own text (the graph keeps neither); a
+provision keys to its section (`answer_key`).
 
 | Template | Calls |
 |---|---|
@@ -38,7 +38,7 @@ import json
 from datetime import date
 from pathlib import Path
 
-from adr_eval.golden.graph import GraphItem, answer_key, section_key
+from adr_eval.golden.graph import GraphItem, answer_key
 from adr_store.tools import ToolError, Tools
 
 __all__ = ["OUT_ROOT", "execute_plan", "k0", "plan_calls", "write_k0"]
@@ -179,7 +179,7 @@ def _key_of(node_id: str) -> str:
 
 
 def _sections(hits: list[Hit], kind: str = "provision") -> set[str]:
-    return {section_key(answer_key("provision", n.labels[0])) for n in _kind(hits, kind).values()
+    return {answer_key("provision", n.labels[0]) for n in _kind(hits, kind).values()
             if n.labels}
 
 

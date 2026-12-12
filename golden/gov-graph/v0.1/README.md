@@ -16,15 +16,23 @@ written by Task 15 (below), which needs the approved model-call share.
 |---|---|---|---|
 | `amends_between` | 13 | the final rules amending a CFR part that took effect within a window of 1 to 12 months | FR document numbers |
 | `cites_out` | 13 | the other sections a section cross-references | sections |
-| `cites_in` | 12 | the other sections that cross-reference a section | sections |
-| `exception_then_cites` | 12 | the sections a 33 CFR 117 subpart B section is an exception to, and what those cite | sections |
+| `cites_in` | 16 | the other sections that cross-reference a section | sections |
+| `exception_then_cites` | 4 | the sections a 33 CFR 117 subpart B section is an exception to, and what those cite | sections |
 | `docket_predecessor` | 12 | the FR documents of the same docket published before a given one | FR document numbers |
 | `waterway_sections` | 12 | the 33 CFR 117 sections governing the waterway an FR title names | sections |
-| `asof_cites` | 13 | what a section cross-referenced in the version in force on a past date | sections |
+| `asof_cites` | 17 | what a section cross-referenced in the version in force on a past date | sections |
 | `agency_part` | 13 | the FR documents an agency issued on a CFR part in a year | FR document numbers |
 
-`docket_predecessor` takes earlier documents of any type: the corpus has too few final rules
-with an earlier proposed rule in their docket to fill 12 items.
+Two templates depart from the spec's examples:
+
+- **`exception_then_cites` has 4 items.** The closure has a single structural rule: every
+  33 CFR 117 subpart B section is an exception of § 117.5 and § 117.31(b). So every item has the
+  same three-section gold and differs only in the section it names. The rest of its share went
+  to `cites_in` (16) and `asof_cites` (17); the total stays 100.
+- **`docket_predecessor` covers earlier documents of any type in the same docket**, not only a
+  proposed rule that preceded a final rule. Only 9 final rules in the corpus have an earlier
+  proposed rule in their docket, too few for 12 items. 14 candidates qualify. If rejected
+  phrasings exhaust them, generation fails loudly; the set is never shrunk.
 
 ## How it is made (spec §13, ruling P18)
 

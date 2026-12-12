@@ -122,8 +122,10 @@ PROMPT_VERSION = "graph_question@1"
 MAX_TOKENS = 400
 GOV_GRAPH_DIR = REPO_ROOT / "golden" / "gov-graph" / "v0.1"
 RESEARCH_GRAPH_DIR = REPO_ROOT / "golden" / "research-graph" / "v0.1"
-GOV_TEMPLATES = {"amends_between": 13, "cites_out": 13, "cites_in": 12, "exception_then_cites": 12,
-                 "docket_predecessor": 12, "waterway_sections": 12, "asof_cites": 13,
+# exception_then_cites takes only 4: the closure's one structural rule gives every 33 CFR 117
+# subpart B section the same gold; the rest of its share went to cites_in and asof_cites
+GOV_TEMPLATES = {"amends_between": 13, "cites_out": 13, "cites_in": 16, "exception_then_cites": 4,
+                 "docket_predecessor": 12, "waterway_sections": 12, "asof_cites": 17,
                  "agency_part": 13}
 RESEARCH_TEMPLATES = {"coauthored": 16, "author_venues": 16, "topics_both": 16,
                       "citing_in_topic": 16, "author_topic_papers": 16}
@@ -195,8 +197,9 @@ def _overrides(etype: str):
 
 def answer_key(answer_type: AnswerType, text: str) -> str:
     """The key an answer is compared by (the normalisation the G scoring uses): a provision
-    or section as its normalised rule id ("§ 117.5(a)" → "33 CFR 117.5(a)"; a section heading
-    "§ 117.821 Smith River." → "33 CFR 117.821"); an FR document by its number; a paper by its
+    or section as the normalised rule id of its section, since the gold is section-level
+    ("§ 117.5(a)" and "33 CFR 117.5" → "33 CFR 117.5"; a section heading "§ 117.821 Smith
+    River." → "33 CFR 117.821"); an FR document by its number; a paper by its
     catalogue id (arXiv id without "arXiv:", URL or version, DOI without "doi:" or URL,
     lower-cased); an author or venue by its Phase 3 entity key."""
     if answer_type == "provision":
@@ -204,7 +207,7 @@ def answer_key(answer_type: AnswerType, text: str) -> str:
         rid = normalise_rule_id(s)
         if rid is None and (m := _SECTION_LABEL.match(s)):
             rid = normalise_rule_id(m.group(1))
-        return rid if rid is not None else base_key(s)
+        return section_key(rid) if rid is not None else base_key(s)
     if answer_type == "fr_document":
         m = _FR_NUMBER.search(text)
         return m.group(0) if m else base_key(text)

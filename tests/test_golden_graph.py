@@ -114,7 +114,11 @@ def test_constants_and_paths_are_owned_by_the_gold_module():
 
     assert PROMPT_VERSION == "graph_question@1" and graph_golden.MAX_TOKENS == 400
     assert SEED5 == probes_graph.SEED5 == 20261211
+    assert GOV_TEMPLATES == {"amends_between": 13, "cites_out": 13, "cites_in": 16,
+                             "exception_then_cites": 4, "docket_predecessor": 12,
+                             "waterway_sections": 12, "asof_cites": 17, "agency_part": 13}
     assert sum(GOV_TEMPLATES.values()) == 100 and sum(RESEARCH_TEMPLATES.values()) == 80
+    assert set(RESEARCH_TEMPLATES.values()) == {16}
     assert graph_golden.DEV_SHARE == 0.20 and MAX_GOLD == 25
     # phase5 reads the graph sets from the paths this module owns (redirected per test)
     assert phase5.GRAPH_DIRS == {"gov-graph": graph_golden.GOV_GRAPH_DIR,
@@ -358,8 +362,13 @@ def test_k0_on_fixture_is_exact(gov_store, research_store, monkeypatch):     # K
 
 
 def test_answer_key_normalises_rule_ids_fr_numbers_and_names():
-    assert answer_key("provision", "§ 117.5(a)") == "33 CFR 117.5(a)"
-    assert answer_key("provision", "33 C.F.R. § 117.1081 (a)(2)") == "33 CFR 117.1081(a)(2)"
+    # the gold is section-level: a paragraph keys to its section
+    assert answer_key("provision", "§ 117.5(a)") == "33 CFR 117.5"
+    assert answer_key("provision", "33 C.F.R. § 117.1081 (a)(2)") == "33 CFR 117.1081"
+    assert answer_key("provision", "33 CFR 117.31(b)") == answer_key(
+        "provision", "33 CFR 117.31") == "33 CFR 117.31"
+    assert answer_key("provision", "33 CFR 117.5(p1)") == "33 CFR 117.5"
+    assert answer_key("provision", "§ 165.T01(c)") == "33 CFR 165.T01"
     assert answer_key("provision", "§ 117.821 Smith River.") == "33 CFR 117.821"
     assert answer_key("provision", "47 CFR 73.3555") == "47 CFR 73.3555"
     assert answer_key("fr_document", "FR Doc. 2025-20001") == "2025-20001"
