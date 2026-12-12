@@ -477,9 +477,12 @@ def _rebuild_upstream(path: Path, old_snapshot: str, gov_config: dict, emb_cache
         if not active.is_file():
             return
         a = json.loads(active.read_text(encoding="utf-8"))
+        # the active index's w_bc is kept whether it came from a tuning record or an
+        # override (the copy has no tuning record to read it from); a "system" w_bc is the
+        # system's own and is not passed
         tools.Tools(path, emb_cache=emb_cache).index(
             a["system"], lexical_only=True,
-            w_bc=a["w_bc"] if a.get("w_bc_from") == "override" else None)
+            w_bc=a["w_bc"] if a.get("w_bc_from") != "system" else None)
         if (path / "dedup").is_dir():
             idx = tools.Tools(path, emb_cache=emb_cache).active_index()
             dedup.write_overlay(path, dedup.build(list(idx.chunks.values()), idx.snapshot,

@@ -359,3 +359,31 @@ def test_cli_build_since_and_graph_update(gov_store, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "median" in out and "excluded 1: procedure units 1" in out
     assert "pages recomputed globally every build" in out
+
+
+@pytest.mark.parametrize("w_bc_from, passed", [("tuning", 2), ("override", 2),
+                                               ("system", None)])
+def test_upstream_rebuild_keeps_the_active_index_w_bc(gov_store, tmp_path, monkeypatch,
+                                                      w_bc_from, passed):
+    """A store whose active index took its w_bc from a tuning record (p1-struct-bc on the real
+    stores) or an override is re-indexed with that w_bc; only a system w_bc is left to the
+    system (Task 14 carry: a tuned w_bc passed as None fails the null-edit base)."""
+    from adr_store import tools
+    from adr_store.graph.incremental import _rebuild_upstream
+
+    copy = tmp_path / "copy"
+    shutil.copytree(gov_store.path, copy)
+    active = copy / "index" / "active.json"
+    a = json.loads(active.read_text(encoding="utf-8"))
+    active.write_text(json.dumps({**a, "w_bc": 2, "w_bc_from": w_bc_from}), encoding="utf-8")
+    seen = []
+
+    def index(self, system, **kw):
+        seen.append((system, kw))
+        raise RuntimeError("stop after the index call")
+
+    monkeypatch.setattr(tools.Tools, "index", index)
+    with pytest.raises(GraphError, match="index and dedup: RuntimeError"):
+        _rebuild_upstream(copy, Store.open(copy).snapshot_id, UNITS_GOV_CONFIG,
+                          tmp_path / "emb")
+    assert seen == [(a["system"], {"lexical_only": True, "w_bc": passed})]
