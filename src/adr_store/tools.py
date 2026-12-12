@@ -273,9 +273,11 @@ resolves (an ACL denial, no graph, a handle without one or a refused handle).
 caller's navigation tree (`graph.tree`, built from the visible subgraph and the caller's facet
 checks, `graph.facets.view_facets`): a directory's index page, a leaf's `read` handle, or the
 place of a document or section node id (a hidden or absent one is `tools_graph.UNKNOWN_NODE`,
-logged in `not_visible`; a path the caller's tree lacks is `tree.UNKNOWN_PATH`). `tree_view` is an
-operator call, not served over MCP, that gives the same tree (view, facet checks, hidden titles)
-to `adr graph export-tree | lint | facets`; it is logged as `tree_view`.
+logged in `not_visible`; a path the caller's tree lacks is `tree.UNKNOWN_PATH`). The tree is
+given the store, so a path under `/communities/` computes the caller's communities the first
+time (`graph.communities`, cached write-once in the store, Task 9). `tree_view` is an
+operator call, not served over MCP, that gives the same tree (view, facet checks, hidden titles,
+store) to `adr graph export-tree | lint | facets`; it is logged as `tree_view`.
 """
 
 from __future__ import annotations
@@ -3089,7 +3091,8 @@ class Tools:
                     and not path.startswith("/"):
                 sc.require(path, self._not_visible)
             try:
-                p = tree_mod.browse_page(sc.view, facets, path, page)
+                p = tree_mod.browse_page(sc.view, facets, path, page,
+                                         store_path=self.store_path)
             except tree_mod.TreeError as e:
                 raise ToolError(str(e)) from e
             res = BrowseResult(p.path, p.kind, p.title, p.page, p.pages, p.text, p.children,
@@ -3113,7 +3116,7 @@ class Tools:
             sc, facets = self._tree_scope(fields, as_of, include_superseded)
             res = tree_mod.TreeView(sc.graph_id, self.snapshot, sc.view, facets,
                                     tree_mod.hidden_titles(sc.graph, sc.view), sc.filters,
-                                    self._result_handle())
+                                    self._result_handle(), self.store_path)
             return res, [], {}
 
         args = self._graph_args({}, as_of, include_superseded, None)

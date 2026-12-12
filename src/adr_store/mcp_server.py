@@ -123,7 +123,9 @@ TREE_INSTRUCTIONS = (
     "whose leaves are `read` handles; a long index continues on index-2.md, …; a document or "
     "section node id browses to its place. When the root lists concepts/, it holds a page per "
     "frequent term: its definition and the rules and titles that use or name it, each quoted "
-    "verbatim with its source. ")
+    "verbatim with its source. When it lists communities/, communities/corpus/ lists groups of "
+    "closely linked nodes, each with a short summary: its main nodes, the relations linking "
+    "them and quoted excerpts with their sources. ")
 
 
 class McpUnavailable(tools.ToolError):
@@ -564,7 +566,8 @@ class RelatedOut(_Strict):
 
 class BrowseOut(_Strict):
     path: str
-    kind: Literal["root", "group", "document", "section", "concepts", "leaf"]
+    kind: Literal["root", "group", "document", "section", "concepts", "communities", "scope",
+                  "leaf"]
     title: str
     page: int
     pages: int
@@ -1197,8 +1200,8 @@ def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None
     ) -> BrowseOut:
         """One page of the corpus as a tree you can see: a directory's index (one line per
         group, document or section with its title, kind and count, at most {limit} bytes a
-        page), a leaf section's `read` handle, or a concept page (/concepts/…: quoted spans
-        with their sources)."""
+        page), a leaf section's `read` handle, a concept page (/concepts/…: quoted spans
+        with their sources) or a community summary (/communities/corpus/…)."""
         return run("browse", lambda: t.browse(
             path, page=page, as_of=as_of, include_superseded=include_superseded,
             handle=_handle(handle)))

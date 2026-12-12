@@ -1585,7 +1585,7 @@ def _graph_export_tree(a: argparse.Namespace) -> int:
 
     tv = _unit_tools(a).tree_view(**_tree_kw(a))
     try:
-        n = tree.export_tree(tv.view, tv.facets, a.out)
+        n = tree.export_tree(tv.view, tv.facets, a.out, store_path=tv.store_path)
     except ValueError as e:
         raise tools.ToolError(str(e)) from e
     print(f"{n} file(s) of the tree of {a.as_user or 'every document (no ACL)'} written to "
@@ -1616,7 +1616,8 @@ def _graph_lint(a: argparse.Namespace) -> int:
                                                                     caller=caller)
         tv = t.tree_view(**_tree_kw(a))
         rows.append({"caller": caller, "users": users, "graph": tv.graph,
-                     **tree.lint(tv.view, tv.facets, tv.hidden_titles)})
+                     **tree.lint(tv.view, tv.facets, tv.hidden_titles,
+                                 store_path=tv.store_path)})
     ok = all(r["ok"] for r in rows)
     if a.json:
         print(json.dumps({"ok": ok, "views": rows}, indent=2))

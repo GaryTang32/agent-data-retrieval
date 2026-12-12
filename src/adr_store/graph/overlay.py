@@ -45,7 +45,9 @@ from adr_store.tables.overlay import TablesError, _write_once
 from adr_store.tables.parse import base_key
 
 GRAPH_DIR = "graph"
-CODE_VERSION = "graph-0.2"   # 0.2: the build holds its pages
+# 0.2: the build holds its pages; 0.3: a page row holds each claim's other end and label keys
+# (pages selected per view), so a 0.2 build is not a parent an incremental build may reuse
+CODE_VERSION = "graph-0.3"
 
 
 class ShardFile(BaseModel):

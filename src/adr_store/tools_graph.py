@@ -42,7 +42,8 @@ selection (`adr_eval.phase5.select_l5_items`) share.
 
 `config/graph/layers.json` (`load_layers`) says which Phase 5 layers are on: `adr mcp` serves the
 graph tools while `graph_tools` is `on` (`related` also needs `ppr`), and `browse` while `tree`
-is `on`; the tree has `/concepts/` while `pages` is `on`.
+is `on`; the tree has `/concepts/` while `pages` is `on` and `/communities/` while `communities`
+is `on` (Task 9: `graph.communities`, computed when first browsed).
 """
 
 from __future__ import annotations
@@ -178,7 +179,8 @@ class RelatedResult(_Result):
 @dataclass(frozen=True)
 class BrowseResult(_Result):
     path: str               # the directory ("/…/") or leaf ("/…/x.md") shown
-    kind: str               # root, group, document, section, concepts or leaf
+    kind: str               # root, group, document, section, concepts, communities, scope
+    #                         or leaf
     title: str
     page: int               # this page of the directory's index (1 for a leaf)
     pages: int

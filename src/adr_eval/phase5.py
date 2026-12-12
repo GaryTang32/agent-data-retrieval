@@ -11,13 +11,12 @@ scores are its own.
   p5-retrieval` reports the run skipped and `tune_ppr` leaves the set out.
 - `gov-rules`, `gov-procedures`, `bench-procedures`: `phase4.load_items` (`P4Item`s).
 - `gov-v0.2` (`V02_PATH`, the committed gov v0.2 items, rejected ones left out): `P5Item`s
-  whose gold is the item's `evidence`; `groups` are one group per span until a run
-  attaches the copy groups (`v02_groups`, below).
+  whose gold is the item's `evidence`, with its question type (`qtype`); `groups` are one group
+  per span until a run attaches the copy groups (`v02_groups`, below).
 
 **Systems** (`SYSTEMS`, `build_system5`). `p2-default`, `p4-units` and `p4-unit-search` are
 `phase4.build_system`'s, run as `run_p4` runs them (the same rankings for the same items);
 `p4-units` routes by item type (P21), so it runs on the rule and procedure sets only.
-`p5-communities` comes with its layer (a later task) and is refused until then.
 
 `p5-ppr` (`PprSystem`, §7) for one item, as `config["p2_caller"]` (`user:auditor`):
 1. **View.** The caller's visible subgraph of graph/HEAD (`graph.view.visible`, P8), of the
@@ -52,6 +51,19 @@ text, each trimmed to what no earlier piece gave (`uncovered`, as `p5-ppr` trims
 counts by the spans its claims quote and no character's tokens count twice (a page with nothing
 new gives no piece). The rendered framing (headings, sources) is not a piece.
 
+`p5-communities` (`CommunitiesSystem`, §8, §14.1, §16.2 L3, ruling P24) for one item, as
+`config["p2_caller"]`: on an overview item (`qtype` "overview", `OVERVIEW`) the communities of
+the view `p5-ppr` would use (`PprSystem.view`), at corpus scope (`graph.communities`: computed
+on first use and cached write-once in the store), and the two of them (`N_COMMUNITIES`) holding
+the most of `p5-ppr`'s seed mass for the item (`PprSystem.seeds`, §7 step 1;
+`communities.seeded`) take the first two places, each one piece, its summary
+(`SummaryPiece`), ahead of `p2-default`'s ranking for the item, unchanged; a summary is
+prepended only while the summaries' tokens stay within the budget, so none is ever cut. On any
+other item it is `p2-default`, unchanged. A summary piece's tokens are its whole text's, it takes
+one of the ten places of Recall@10, and it touches only the gold evidence its quoted spans
+(`SummaryPiece.quoted`) overlap: its own span is none (no document); one the budget cuts (never
+the case in `p5-communities`) touches nothing.
+
 **L5's items** (P23, `select_l5_items`): the items whose question names a page-worthy concept
 of `user:auditor`'s default view of graph/HEAD (`auditor_page_worthy`: selection by degree in
 the view, `graph.pages.view_page_worthy`) by the longest-match lexical scan of the question
@@ -72,7 +84,8 @@ or `config["ppr_params"]` when given.
 - `gov-v0.2`: `recall` as for the graph sets, over the item's evidence spans; beside it
   `recall@10` and `ndcg@10`, the Phase 1 functions (`scoring.retrieval_metrics`) over the
   item's evidence groups and the first ten pieces of the ranked list (each piece standing for
-  a chunk: for `p2-default` they are its chunks). An item without evidence (`insufficient`) has
+  a chunk: for `p2-default` they are its chunks; among them a summary piece stands for the
+  spans it quotes, `places_recall`, `places_ndcg`). An item without evidence (`insufficient`) has
   None for each. The groups are a recorded choice (`config["v02_groups"]`, run config
   `groups`): `copy-groups` (the default; `v02_groups`: each span with its identical copies in
   the gov corpus, `scoring.evidence_groups` over the items of `V02_PATH`, as Phase 1 credits
@@ -149,7 +162,8 @@ DEFAULT_PARAMS = {"w_lex": 1.0, "w_dense": 1.0, "k_seed": 10, "damping": 0.65,
 GROUPS = ("copy-groups", "per-span")   # gov v0.2 evidence groups for Recall@10 / nDCG@10
 OBJECTIVE = ("macro mean over the golden sets given of each set's mean headline metric on its "
              "dev items (each set weighs equally; items without a gold left out)")
-LATER = {"p5-communities": "communities"}
+OVERVIEW = ("overview",)            # the question types p5-communities prepends summaries to
+N_COMMUNITIES = 2                   # the seeded communities p5-communities prepends (P24)
 GRAPH_DIRS = {"gov-graph": REPO_ROOT / "golden" / "gov-graph" / "v0.1",
               "research-graph": REPO_ROOT / "golden" / "research-graph" / "v0.1"}
 V02_PATH = REPO_ROOT / "golden" / "gov" / "v0.2" / "items.jsonl"
@@ -177,6 +191,7 @@ class P5Item:
     groups: tuple[tuple[Evidence, ...], ...] = ()    # gov v0.2: evidence groups (Recall@10)
     template: str | None = None                      # graph sets: the item's template
     part: str | None = None
+    qtype: str | None = None                         # gov v0.2: the item's question type
 
 
 def golden_file(golden: str) -> Path:
@@ -227,7 +242,7 @@ def load_items(golden: str) -> list:
             raise RunError(f"{path}: not a graph golden set ({e})") from e
         return sorted(items, key=lambda i: i.id)
     items = [P5Item(i.id, i.question, i.as_of, i.split or "none", gold=tuple(i.evidence),
-                    groups=tuple((e,) for e in i.evidence))
+                    groups=tuple((e,) for e in i.evidence), qtype=i.qtype)
              for i in load_golden_items(path) if i.status != "rejected"]
     return sorted(items, key=lambda i: i.id)
 
@@ -272,6 +287,58 @@ def as_chunk(p: Piece) -> _AsChunk:
                     p.char_start, p.char_end)
 
 
+@dataclass(frozen=True)
+class SummaryPiece(Piece):
+    """A community summary as one piece (P24): `text` is the summary, whose tokens count; it
+    has no span of its own (`doc_id` ""), and touches only the spans it quotes (`quoted`,
+    `graph.model.EvidenceRef`s)."""
+
+    quoted: tuple = ()
+
+
+def spans_of(p: Piece) -> list[Piece]:
+    """What a piece touches with: itself, or a summary's quoted spans (one piece each)."""
+    if isinstance(p, SummaryPiece):
+        return [Piece(r.doc_id, r.start, r.end, "", p.source) for r in p.quoted]
+    return [p]
+
+
+def _place_touches(place: Piece, group: list[Evidence]) -> bool:
+    from adr_eval.scoring.retrieval_metrics import touches
+
+    return any(touches(as_chunk(s), group) for s in spans_of(place))
+
+
+def places_recall(places: list[Piece], groups: list[list[Evidence]], k: int = RECALL_K
+                  ) -> float:
+    """`recall_at_k` over pieces as places, a summary touching by its quoted spans."""
+    if not groups:
+        return 0.0
+    top = places[:k]
+    return sum(any(_place_touches(p, g) for p in top) for g in groups) / len(groups)
+
+
+def places_ndcg(places: list[Piece], groups: list[list[Evidence]], k: int = RECALL_K) -> float:
+    """`ndcg_at_k` over pieces as places (binary gain, the first not-yet-credited group a
+    place touches is credited; a repeated place is skipped), a summary touching by its quoted
+    spans."""
+    if not groups:
+        return 0.0
+    dcg, seen, credited = 0.0, set(), set()
+    for i, p in enumerate(places[:k], 1):
+        pid = as_chunk(p).chunk_id
+        if pid in seen:
+            continue
+        seen.add(pid)
+        j = next((j for j, g in enumerate(groups) if j not in credited
+                  and _place_touches(p, g)), None)
+        if j is not None:
+            credited.add(j)
+            dcg += 1.0 / math.log2(i + 1)
+    ideal = sum(1.0 / math.log2(i + 1) for i in range(1, min(k, len(groups)) + 1))
+    return dcg / ideal
+
+
 def metrics_of(golden: str) -> tuple[str, ...]:
     kind = KIND[golden]
     if kind == "rule":
@@ -290,16 +357,23 @@ def score_item(golden: str, item, ranked: list[list[Piece]], *, sections: dict |
         return score_rule(item, ranked, budget)
     pieces = [p for it in ranked for p in it]
     cut = budget_cut(pieces, budget)
+    if cut and isinstance(cut[-1], SummaryPiece) and cut[-1] is not pieces[len(cut) - 1]:
+        cut[-1] = replace(cut[-1], quoted=())     # a summary cut by the budget touches nothing
     tokens = sum(n_tokens(p.text) for p in cut)
     if kind == "procedure":
         return {**score_procedure(item, ranked, sections or {}), "tokens": tokens}
-    out = {"recall": evidence_recall(cut, list(item.gold)) if item.gold else None,
+    touching = [s for p in cut for s in spans_of(p)]
+    out = {"recall": evidence_recall(touching, list(item.gold)) if item.gold else None,
            "tokens": tokens}
     if golden == "gov-v0.2":
         groups = [list(g) for g in item.groups]
-        top = [as_chunk(p) for p in pieces[:RECALL_K]]
-        out["recall@10"] = recall_at_k(top, groups, RECALL_K) if groups else None
-        out["ndcg@10"] = ndcg_at_k(top, groups, RECALL_K) if groups else None
+        if any(isinstance(p, SummaryPiece) for p in pieces[:RECALL_K]):
+            out["recall@10"] = places_recall(pieces, groups) if groups else None
+            out["ndcg@10"] = places_ndcg(pieces, groups) if groups else None
+        else:
+            top = [as_chunk(p) for p in pieces[:RECALL_K]]
+            out["recall@10"] = recall_at_k(top, groups, RECALL_K) if groups else None
+            out["ndcg@10"] = ndcg_at_k(top, groups, RECALL_K) if groups else None
     return out
 
 
@@ -681,6 +755,67 @@ class PagesSystem:
                 "pieces": "a page's visible claims' spans, trimmed to the uncovered parts"}
 
 
+# -- the p5-communities system ---------------------------------------------------------------------
+
+@dataclass
+class CommunitiesSystem:
+    """`p5-communities` (module docstring): `p2-default` with the summaries of the two
+    communities holding the most of `p5-ppr`'s seed mass prepended, on overview items."""
+
+    name: str
+    ppr: PprSystem                  # its view and seeds (§7 step 1) and its base, p2-default
+    n: int = N_COMMUNITIES
+    budget: int = TOKEN_BUDGET
+    as_of_applied: bool = True
+
+    @property
+    def store(self):
+        return self.ppr.store
+
+    @property
+    def base(self) -> ChunkSystem:
+        return self.ppr.base
+
+    def communities(self, item) -> list:
+        """The communities of the item's view at corpus scope (`graph.communities`)."""
+        from adr_store.graph import communities as cm
+
+        view = self.ppr.view(item)
+        return cm.communities(self.store.path, view, cm.view_key(view), "corpus")
+
+    def summaries(self, item) -> list[SummaryPiece]:
+        """The seeded communities' summaries, one piece each, while within the budget."""
+        from adr_store.graph import communities as cm
+
+        out, tokens = [], 0
+        for c in cm.seeded(self.ppr.view(item), self.ppr.seeds(item), self.communities(item),
+                           self.n):
+            tokens += n_tokens(c.summary)
+            if tokens > self.budget:
+                break
+            out.append(SummaryPiece("", 0, 0, c.summary, f"community:{c.cid}", c.quoted))
+        return out
+
+    def ranked(self, item) -> list[list[Piece]]:
+        rest = self.base.ranked(item)
+        if getattr(item, "qtype", None) not in OVERVIEW:
+            return rest
+        return [[p] for p in self.summaries(item)] + rest
+
+    def config(self) -> dict:
+        from adr_store.graph import communities as cm
+
+        return {"graph": self.ppr.graph.graph_id, "graph_seq": self.ppr.graph.manifest.seq,
+                "caller": self.ppr.caller, "as_of_applied": True, "applies_to": list(OVERVIEW),
+                "n": self.n, "scope": "corpus", "seed": cm.SEED, "resolution": cm.RESOLUTION,
+                "excluded": list(cm.EXCLUDED), "top_nodes": cm.TOP_NODES,
+                "summary_tokens": cm.SUMMARY_TOKENS, "excerpt_tokens": cm.EXCERPT_TOKENS,
+                "seeded_by": "p5-ppr seeds (seed mass per community)",
+                "ppr_params": dict(self.ppr.params), "budget": self.budget,
+                "pieces": "one per summary, touching only its quoted spans",
+                "p2_default": self.base.config()}
+
+
 def select_l5_items(items: list, lexicon: dict, page_worthy) -> list:
     """L5's items (P23): those whose question names a page-worthy concept, by the longest-match
     lexical scan (`tools_graph.lexicon_scan`) of the question against the graph's `lexicon`,
@@ -751,9 +886,6 @@ def build_system5(name: str, corpus: str, config: dict):
     """The system `name` of `SYSTEMS` for `corpus` (module docstring)."""
     if name not in SYSTEMS:
         raise RunError(f"unknown system {name!r}; one of {', '.join(SYSTEMS)}")
-    if name in LATER:
-        raise RunError(f"{name} is not built yet: it needs the {LATER[name]} layer, which a "
-                       f"later Phase 5 task builds")
     if name == "p5-pages":
         from adr_store.units import index as units_index
 
@@ -764,6 +896,8 @@ def build_system5(name: str, corpus: str, config: dict):
         weights = units_index.load_tuning(corpus)["weights"]["concept"]
         return PagesSystem(name, units, g, None if access is None else frozenset(access.docs),
                            t.caller if access is not None else None, weights)
+    if name == "p5-communities":
+        return CommunitiesSystem(name, build_system5("p5-ppr", corpus, config))
     if name != "p5-ppr":
         return phase4.build_system(name, corpus, config, "rule")   # kind: the scoped one only
     base = phase4.build_system("p2-default", corpus, config, "rule")

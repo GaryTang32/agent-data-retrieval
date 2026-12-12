@@ -1273,7 +1273,8 @@ EXPORT_KINDS = ("id_outside_view", "hidden_title", "differs")
 
 def _export(t, out: Path) -> dict[str, bytes] | tuple:
     """The files of the caller's tree written by `tree.export_tree` (relative path -> bytes),
-    or the refusal."""
+    or the refusal. Without `/communities/` (the export is not given the store): computing them
+    would write the store's community cache, and the probes never write the store."""
     try:
         tv = t.tree_view()
     except AccessDenied as e:

@@ -30,7 +30,9 @@ order. Each page is at most `INDEX_LIMIT` bytes. Titles are cut to `TITLE_MAX` c
 
 `/concepts/` and `/communities/` are added by the layers that make them (Tasks 8 and 9) through
 `SUBTREES`: each named builder adds its directories under `/<name>/` and returns its root line,
-or None to add nothing (its layer off).
+or None to add nothing (its layer off). A builder may instead register its directories to be
+added lazily (`Tree.lazy`): they are added the first time a path under `/<name>/` is asked for
+(`Tree.page`), or every file of the tree is (`Tree.files`: export and lint).
 
 **Concept pages** (`concepts_subtree`, while the `pages` layer of `config/graph/layers.json` is
 on): `/concepts/index.md` lists the view's pages (`GraphView.pages`: the pages of the view's
@@ -40,7 +42,18 @@ each page is the leaf `/concepts/<slug>.md` (the title's slug, `-2`, `-3`, … w
 repeat), its text `pages.render_page` of the caller's page, its node the concept. A view with no
 visible page has no `/concepts/`. The index continues on `index-2.md`, … like any other.
 
-A tree is built once per (view, facet checks) and kept in an LRU of `TREE_CACHE`.
+**Communities** (`communities_subtree`, while the `communities` layer is on, the tree is given
+its store and networkx is installed): the root lists `communities/` (one scope) at once, but
+nothing is computed until a path under `/communities/` is asked for (P14). Then
+`communities.communities` gives the view's communities at corpus scope (computed and cached
+write-once, or read from the cache): `/communities/index.md` lists the scope
+`corpus/`, and `/communities/corpus/index.md` lists the communities in their order, one line
+per community (its name, `communities.title`, and its size), as many as keep the page at most
+`communities.LISTING_TOKENS` tokens and one page (the title then says how many of how many);
+each listed community is the leaf `/communities/corpus/<cid>.md`, its text the summary. Without
+the store (`store_path` None) the tree has no `/communities/`.
+
+A tree is built once per (view, facet checks, store) and kept in an LRU of `TREE_CACHE`.
 """
 
 from __future__ import annotations
@@ -69,8 +82,10 @@ UNKNOWN_PATH = "no such path in the tree"
 NOT_IN_TREE = ("only document and section nodes have a place in the tree; give a tree path "
                "('/' is the root) or a document or section node id")
 NOUNS = {"root": "documents", "group": "documents", "document": "sections",
-         "section": "sections", "concepts": "pages"}
+         "section": "sections", "concepts": "pages", "communities": "scopes",
+         "scope": "communities"}
 CONCEPTS = "concepts"
+COMMUNITIES = "communities"
 _LINK = re.compile(r"(?<!\\)\]\(([^()\s]+)\)")
 _PAGE = re.compile(r"^index(?:-(\d+))?\.md$")
 _NAV = "\nprev: [index-999999.md](index-999999.md) · next: [index-999999.md](index-999999.md)\n"
@@ -100,8 +115,8 @@ class Listing:
 class Leaf:
     path: str
     title: str
-    node_id: str
-    read: tuple[str, int | None, int | None] | None    # None: a concept page
+    node_id: str | None                                 # None: a community summary
+    read: tuple[str, int | None, int | None] | None    # None: a concept page or a summary
     level: int
     text: str
 
@@ -132,6 +147,7 @@ class TreeView:
     hidden_titles: frozenset[str]
     filters: dict
     handle: dict | None = None
+    store_path: Path | None = None      # the store (its community cache, `/communities/`)
 
 
 def read_dict(read: tuple | None) -> dict | None:
@@ -258,10 +274,14 @@ SUBTREES: dict[str, Subtree] = {}       # name -> builder (Tasks 8 and 9: concep
 class Tree:
     """The tree of one view (module docstring): `dirs` and `leaves` by path, `pages` (each
     directory's index pages with their child ranges) and `places` (a document's or section's
-    node id -> its first path)."""
+    node id -> its first path). `store_path` is the view's store (None: no `/communities/`)."""
 
-    def __init__(self, view: GraphView, facets: list[FacetCheck]):
+    def __init__(self, view: GraphView, facets: list[FacetCheck],
+                 store_path: Path | None = None):
         self.view, self.facets = view, list(facets)
+        self.store_path = None if store_path is None else Path(store_path)
+        self._lazy: dict[str, Callable[[], None]] = {}
+        self._lazy_lock = threading.RLock()
         self.corpus = self.facets[0].scope.split(":", 1)[0] if self.facets else ""
         self.dirs: dict[str, Listing] = {}
         self.leaves: dict[str, Leaf] = {}
@@ -277,6 +297,19 @@ class Tree:
             if line is not None:
                 extra.append((f"{name}/", *line, None))
         self._group("/", self.corpus or "/", "root", 0, order, frozenset(), extra)
+
+    # lazy subtrees
+    def lazy(self, prefix: str, build: Callable[[], None]) -> None:
+        """Add the directories under `prefix` ("/<name>/") by `build()` when first asked for."""
+        self._lazy[prefix] = build
+
+    def expand(self, path: str | None = None) -> None:
+        """Add the lazy subtrees `path` lies in (None: all of them)."""
+        with self._lazy_lock:
+            for prefix in sorted(self._lazy):
+                if path is None or path.startswith(prefix) or path + "/" == prefix:
+                    self._lazy[prefix]()
+                    del self._lazy[prefix]
 
     # the parts of a document
     def _sections(self) -> dict[str, list[Node]]:
@@ -420,7 +453,9 @@ class Tree:
 
     # reading
     def files(self) -> dict[str, str]:
-        """Every file of the exported tree, by path: each directory's index pages, each leaf."""
+        """Every file of the exported tree, by path: each directory's index pages, each leaf
+        (the lazy subtrees added first)."""
+        self.expand()
         out = {}
         for path, listing in self.dirs.items():
             for name, (text, _, _) in zip(listing.index_pages, self.pages[path], strict=True):
@@ -449,6 +484,7 @@ class Tree:
         segs = p.split("/")
         if any(s in (".", "..") for s in segs):
             raise TreeError(UNKNOWN_PATH)
+        self.expand(p)
         if p in self.leaves:
             if page != 1:
                 raise TreeError("a leaf has one page")
@@ -504,23 +540,80 @@ def concepts_subtree(view: GraphView, t: Tree) -> tuple[str, str, int] | None:
 
 SUBTREES[CONCEPTS] = concepts_subtree
 
+
+def _communities_dirs(view: GraphView, t: Tree) -> None:
+    """`/communities/` and `/communities/corpus/` with its leaves (module docstring)."""
+    from adr_eval.phase4 import n_tokens
+    from adr_store.graph import communities as cm
+
+    comms = cm.communities(t.store_path, view, cm.view_key(view), "corpus")
+    base = f"/{COMMUNITIES}/corpus/"
+    lines = [(f"{c.cid}.md", cm.title(view, c.nodes), "community", len(c.nodes), None)
+             for c in comms]
+
+    def title(k: int) -> str:
+        return "Communities of the corpus" + (
+            f" (the {k} largest of {len(comms)})" if k < len(comms) else "")
+
+    def fits(k: int) -> bool:
+        probe = Listing(base, (), tuple((n, kd, c) for n, _, kd, c, _ in lines[:k]), title(k),
+                        "scope", tuple(x for _, x, _, _, _ in lines[:k]), count=len(comms))
+        pages = paginate(probe)
+        return len(pages) == 1 and n_tokens(pages[0][0]) <= cm.LISTING_TOKENS
+
+    k = len(lines)
+    if not fits(k):
+        lo, hi = 0, k - 1               # the most lines that fit (fewer lines, fewer tokens)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            lo, hi = (mid, hi) if fits(mid) else (lo, mid - 1)
+        k = lo
+    for c, (name, name_title, *_rest) in zip(comms[:k], lines[:k], strict=True):
+        t.leaves[base + name] = Leaf(base + name, name_title, None, None, 3, c.summary)
+    t.add_dir(base, title(k), "scope", 2, lines[:k], count=len(comms))
+    t.add_dir(f"/{COMMUNITIES}/", "Communities", COMMUNITIES, 1,
+              [("corpus/", title(k), "communities", len(comms), None)], count=len(cm.SCOPES))
+
+
+def communities_subtree(view: GraphView, t: Tree) -> tuple[str, str, int] | None:
+    """`/communities/` (module docstring): its root line (title, kind, count: its scopes), the
+    directories added lazily; None when the `communities` layer is off, the tree has no store
+    or networkx is not installed."""
+    from adr_store import tools_graph as tg
+    from adr_store.graph import communities as cm
+
+    if t.store_path is None or not cm.available():
+        return None
+    try:
+        if tg.load_layers(tg.LAYERS_PATH)["communities"] != "on":
+            return None
+    except ValueError:
+        return None
+    t.lazy(f"/{COMMUNITIES}/", lambda: _communities_dirs(view, t))
+    return "Communities", "scopes", len(cm.SCOPES)
+
+
+SUBTREES[COMMUNITIES] = communities_subtree
+
 _LOCK = threading.Lock()
-_TREES: OrderedDict[int, tuple[GraphView, list[FacetCheck], Tree]] = OrderedDict()
+_TREES: OrderedDict[int, tuple[GraphView, list[FacetCheck], Path | None, Tree]] = OrderedDict()
 
 
-def tree_of(view: GraphView, facets: list[FacetCheck]) -> Tree:
-    """The tree of `view` under these facet checks, built once (an LRU of `TREE_CACHE` keyed by
-    the view and checks objects, which the entry keeps alive)."""
+def tree_of(view: GraphView, facets: list[FacetCheck], store_path: Path | None = None) -> Tree:
+    """The tree of `view` under these facet checks (with `/communities/` when given the store),
+    built once (an LRU of `TREE_CACHE` keyed by the view and checks objects, which the entry
+    keeps alive, and the store)."""
     key = id(view)
+    store_path = None if store_path is None else Path(store_path)
     with _LOCK:
         hit = _TREES.get(key)
         if hit is not None and hit[0] is view and len(hit[1]) == len(facets) and all(
-                a is b for a, b in zip(hit[1], facets, strict=True)):
+                a is b for a, b in zip(hit[1], facets, strict=True)) and hit[2] == store_path:
             _TREES.move_to_end(key)
-            return hit[2]
-    t = Tree(view, facets)
+            return hit[3]
+    t = Tree(view, facets, store_path)
     with _LOCK:
-        _TREES[key] = (view, list(facets), t)
+        _TREES[key] = (view, list(facets), store_path, t)
         _TREES.move_to_end(key)
         while len(_TREES) > TREE_CACHE:
             _TREES.popitem(last=False)
@@ -529,46 +622,51 @@ def tree_of(view: GraphView, facets: list[FacetCheck]) -> Tree:
 
 # -- the interface ------------------------------------------------------------------------------
 
-def tree_root(view: GraphView, facets: list[FacetCheck], corpus: str) -> Listing:
+def tree_root(view: GraphView, facets: list[FacetCheck], corpus: str,
+              store_path: Path | None = None) -> Listing:
     """The root listing of the view's tree; `facets` must be `corpus`'s checks."""
     if any(not f.scope.startswith(f"{corpus}:") for f in facets):
         raise ValueError(f"the facet checks are not of corpus {corpus!r}")
-    return tree_of(view, facets).dirs["/"]
+    return tree_of(view, facets, store_path).dirs["/"]
 
 
-def listing(view: GraphView, facets: list[FacetCheck], path: str) -> Listing | str:
+def listing(view: GraphView, facets: list[FacetCheck], path: str,
+            store_path: Path | None = None) -> Listing | str:
     """The directory at `path` (a `Listing`), or the text of the leaf there; TreeError when the
     view's tree has no such path."""
-    t = tree_of(view, facets)
+    t = tree_of(view, facets, store_path)
     got = t.page(path)
     return t.leaves[got.path].text if got.kind == "leaf" else t.dirs[got.path]
 
 
-def browse_page(view: GraphView, facets: list[FacetCheck], path: object, page: object = 1
-                ) -> Page:
-    return tree_of(view, facets).page(path, page)
+def browse_page(view: GraphView, facets: list[FacetCheck], path: object, page: object = 1,
+                store_path: Path | None = None) -> Page:
+    return tree_of(view, facets, store_path).page(path, page)
 
 
 def _scanned(path: str, text: str) -> str:
-    """What the hidden-title check reads of a file: all of it, except a concept page's quoted
-    claim text (`pages.QUOTE` lines), which is re-sliced from visible evidence and may quote any
-    title; its title, ids, headings, sources and citations are read."""
+    """What the hidden-title check reads of a file: all of it, except the quoted text
+    (`pages.QUOTE` lines) of a concept page or a community summary, which is re-sliced from
+    visible evidence and may quote any title; their titles, ids, headings, sources, citations
+    and node labels are read."""
     from adr_store.graph.pages import QUOTE
 
-    if not (path.startswith(f"/{CONCEPTS}/") and path.endswith(".md")) or \
-            path.rsplit("/", 1)[1].startswith("index"):
+    if not path.startswith((f"/{CONCEPTS}/", f"/{COMMUNITIES}/")) or \
+            not path.endswith(".md") or _PAGE.match(path.rsplit("/", 1)[1]):
         return text
     return "\n".join(line for line in text.split("\n") if not line.startswith(QUOTE))
 
 
-def lint(view: GraphView, facets: list[FacetCheck], hidden_titles: frozenset[str]) -> dict:
-    """N1 on the view's tree: page sizes, links (every link of every index page resolves to a
+def lint(view: GraphView, facets: list[FacetCheck], hidden_titles: frozenset[str], *,
+         store_path: Path | None = None) -> dict:
+    """N1 on the view's tree (with `/communities/` when given the store, computing them): page
+    sizes, links (every link of every index page resolves to a
     page, directory or leaf), reachability from the root by links (every visible document's
     directory at level `MAX_DEPTH` or less) and hidden titles (none of `hidden_titles` occurs in
-    any file: listings, headers and titles, a concept page's title, sources and citations, but
-    not its quoted claim text, re-sliced from visible evidence, `_scanned`). Counts only; `ok`
-    when every check holds."""
-    t = tree_of(view, facets)
+    any file: listings, headers and titles, a concept page's or a summary's title, sources,
+    citations and labels, but not their quoted text, re-sliced from visible evidence,
+    `_scanned`). Counts only; `ok` when every check holds."""
+    t = tree_of(view, facets, store_path)
     files = t.files()
     sizes = [len(text.encode("utf-8")) for path, listing in t.dirs.items()
              for text, _, _ in t.pages[path]]
@@ -608,14 +706,16 @@ def lint(view: GraphView, facets: list[FacetCheck], hidden_titles: frozenset[str
     return report
 
 
-def export_tree(view: GraphView, facets: list[FacetCheck], out: Path) -> int:
+def export_tree(view: GraphView, facets: list[FacetCheck], out: Path, *,
+                store_path: Path | None = None) -> int:
     """Write the view's tree under `out` (empty or absent): each directory's index pages and
-    each leaf, the bytes `browse` returns for their paths. The number of files written."""
+    each leaf, the bytes `browse` returns for their paths (with `/communities/` when given the
+    store). The number of files written."""
     out = Path(out)
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise ValueError(f"{out}: not an empty directory")
     n = 0
-    for path, text in tree_of(view, facets).files().items():
+    for path, text in tree_of(view, facets, store_path).files().items():
         f = out / path.lstrip("/")
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(text.encode("utf-8"))

@@ -136,7 +136,7 @@ def test_hidden_group_absent_from_parent_index(bench_store):              # Revi
     assert (slack["kind"], slack["count"]) == ("group", 1)
     # every count is a count of visible documents
     counts = {c["name"]: c["count"] for c in
-              browse_as(bench_store, USER_WITHOUT_SLACK).children}
+              browse_as(bench_store, USER_WITHOUT_SLACK).children if c["kind"] == "group"}
     assert counts == {"source_system/confluence/": 2, "source_system/jira/": 1}
     with pytest.raises(tools.ToolError) as e:
         browse_as(bench_store, USER_WITHOUT_SLACK, "/source_system/slack/")
@@ -219,7 +219,8 @@ def test_tree_layout_on_gov(gov_store):
     assert root.kind == "root" and root.pages == 1
     assert [c["name"] for c in root.children] == [
         "doc_type/codified/", "doc_type/final-rule/", "doc_type/guidance/",
-        "doc_type/proposed-rule/", "concepts/"]          # the pages layer's (Task 8), last
+        "doc_type/proposed-rule/", "concepts/",          # the pages layer's (Task 8)
+        "communities/"]                                  # the communities layer's (Task 9)
     assert [c["count"] for c in root.children][:4] == [2, 2, 1, 1]
     assert root.index_text.startswith("# gov\n")
     rules = t.browse("/doc_type/final-rule/")
@@ -246,7 +247,8 @@ def test_tree_layout_on_gov(gov_store):
     # what acme-0 cannot see is not there: no proposed rule, no guidance
     acme0 = tools_as(gov_store, "user:acme-0").browse("/")
     assert [c["name"] for c in acme0.children] == ["doc_type/codified/",
-                                                    "doc_type/final-rule/", "concepts/"]
+                                                    "doc_type/final-rule/", "concepts/",
+                                                    "communities/"]
 
 
 def test_browse_refuses_hidden_and_absent_alike_and_logs(gov_store):
@@ -358,7 +360,8 @@ def test_facets_hidden_from_a_view_do_not_count(gov_store):
     view = t.tree_view()
     assert all(not c.ok for c in view.facets)
     root = t.browse("/")
-    assert [c["kind"] for c in root.children] == ["document", "pages"]  # + the IRM concepts
+    # + the IRM concepts and the communities
+    assert [c["kind"] for c in root.children] == ["document", "pages", "scopes"]
     assert view.hidden_titles and not any(x in root.index_text for x in view.hidden_titles)
 
 
@@ -370,8 +373,9 @@ def test_export_matches_browse_byte_for_byte(gov_store, tmp_path):
         t = tools_as(gov_store, caller)
         tv = t.tree_view()
         out = tmp_path / caller.split(":")[1]
-        n = tree.export_tree(tv.view, tv.facets, out)
+        n = tree.export_tree(tv.view, tv.facets, out, store_path=tv.store_path)
         files = sorted(p for p in out.rglob("*") if p.is_file())
+        assert (out / "communities" / "corpus" / "index.md").is_file()
         assert n == len(files) > 5
         for p in files:
             rel = "/" + p.relative_to(out).as_posix()
@@ -407,6 +411,11 @@ def test_browse_over_mcp_with_handle(live_gov_store, tmp_path):             # D1
         assert m.browse("/", handle=first.handle) == first
         sub = m.browse("/" + first.children[0]["name"], handle=first.handle)
         assert sub == py.browse("/" + first.children[0]["name"], handle=first.handle)
+        scope = m.browse("/communities/corpus/")       # Task 9: the kinds MCP declares
+        assert scope == py.browse("/communities/corpus/") and scope.kind == "scope"
+        assert m.browse("/communities/").kind == "communities"
+        leaf = "/communities/corpus/" + scope.children[0]["name"]
+        assert m.browse(leaf) == py.browse(leaf)
         for path in (node_id("document", DOC_FR2), node_id("document", "0" * 64)):
             with pytest.raises(tools.ToolError) as e:
                 m.browse(path)
@@ -446,8 +455,9 @@ def test_cli_lint_export_and_facets(live_gov_store, tmp_path, capsys):
 def test_a_layer_subtree_plugs_into_the_root(gov_store, monkeypatch):
     """`/concepts/` and `/communities/` come from their layers (Tasks 8, 9) through
     `tree.SUBTREES`: a builder adds its directories and the root lists it; the pages layer's
-    `concepts` is the one there now (Task 8)."""
-    assert tree.SUBTREES == {"concepts": tree.concepts_subtree}
+    `concepts` (Task 8) and the communities layer's `communities` (Task 9) are there."""
+    assert tree.SUBTREES == {"concepts": tree.concepts_subtree,
+                             "communities": tree.communities_subtree}
 
     def concepts(view, t):
         t.add_leaf("/concepts/x.md", "Concept x", "concept:x", ("d", 0, 1), 2)

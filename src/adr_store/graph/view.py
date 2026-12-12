@@ -16,6 +16,8 @@ document) may see it:
 - **pages**: the evidence-first pages of the view's page-worthy concepts, chosen by degree in
   the view (`pages.view_page_worthy`), each as the view sees it (`pages.page_for_view`: only
   claims of visible documents and visible sources; none for a hidden concept), in `pages`.
+  The time filter applied, (`as_of`, `include_superseded`, `known_at`), is kept in `time` (the
+  community cache's view key reads it, `communities.view_key`).
 
 So a hidden document is nonexistent: the view equals the graph built from `docs` alone, and a
 traversal of the view never passes through a hidden node. Adjacency lists are sorted by
@@ -55,6 +57,9 @@ class GraphView:
     inn: dict[str, tuple[Edge, ...]]   # by dst, sorted by (predicate, src, edge id, rec. from)
     history: tuple[Edge, ...] = ()     # visible invalidated edges, sorted by (edge id, rec. from)
     pages: tuple[Page, ...] = ()       # the graph's pages as this view sees them (`visible`)
+    # the time filter `visible` applied: (as_of ISO date or None, include_superseded, known_at);
+    # None for a view made by `view_of` (the community cache's view key reads it)
+    time: tuple[str | None, bool, int | None] | None = None
 
     def degree(self, node: str) -> int:
         return len(self.out.get(node, ())) + len(self.inn.get(node, ()))
@@ -130,6 +135,8 @@ def visible(g: Graph, docs: frozenset[str] | None, *, as_of: date | None,
     view = view_of(g.graph_id, nodes,
                    (e for e in g.edges if known(e, known_at) and shown(e)),
                    (e for e in g.edges if invalidated(e, known_at) and shown(e)))
+    view = replace(view, time=(None if as_of is None else as_of.isoformat(),
+                               bool(include_superseded), known_at))
     if g.pages:
         corpus = getattr(g.manifest, "corpus", "")
         view = replace(view, pages=pages_for_view(g.pages, view, corpus))

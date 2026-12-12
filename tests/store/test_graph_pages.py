@@ -437,7 +437,7 @@ def test_concepts_in_the_tree(gov_store, monkeypatch, tmp_path):
     page; lint passes with pages present; the `pages` layer off removes `/concepts/`."""
     t = tools_as(gov_store)
     root = t.browse("/")
-    assert root.children[-1]["name"] == "concepts/"
+    assert [c["name"] for c in root.children][-2:] == ["concepts/", "communities/"]
     listing = t.browse("/concepts/")
     tv = t.tree_view()
     pages = list(tv.view.pages)

@@ -17,6 +17,6 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-      - run: pip install -e '.[dev,mcp]'
+      - run: pip install -e '.[dev,mcp,graph]'
       - run: ruff check .
       - run: pytest -q -W error

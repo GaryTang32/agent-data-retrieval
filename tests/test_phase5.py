@@ -441,8 +441,6 @@ def test_missing_graph_golden_skips_with_a_clear_message(p5, tmp_path, monkeypat
                       "--out", str(out)]) == 0
     assert "skipped" in capsys.readouterr().out
     assert not out.exists() or not any(out.iterdir())
-    with pytest.raises(runner.RunError, match="not built yet"):
-        phase5.build_system5("p5-communities", "gov", cfg)
 
 
 # -- tuning ----------------------------------------------------------------------------------------
