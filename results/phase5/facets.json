@@ -1,0 +1,209 @@
+{
+ "corpora": {
+  "bench": {
+   "failing": {
+    "channel": [
+     "non_null",
+     "n_values"
+    ]
+   },
+   "graph": "f93fde7d452aa4cdd41eed47e5b8584c05c2cb819c480bbe3a29aafb0d9f91dd",
+   "passing": [
+    "source_system"
+   ],
+   "report": {
+    "caller": "user:auditor",
+    "facets": [
+     {
+      "exclusive": true,
+      "facet": "source_system",
+      "failed": [],
+      "multi": false,
+      "n_values": 9,
+      "non_null": 1.0,
+      "ok": true,
+      "scope": "bench:/",
+      "top_share": 0.3865
+     },
+     {
+      "exclusive": true,
+      "facet": "channel",
+      "failed": [
+       "non_null",
+       "n_values"
+      ],
+      "multi": false,
+      "n_values": 59,
+      "non_null": 0.3865,
+      "ok": false,
+      "scope": "bench:/",
+      "top_share": 0.0335
+     }
+    ],
+    "graph": "f93fde7d452aa4cdd41eed47e5b8584c05c2cb819c480bbe3a29aafb0d9f91dd"
+   },
+   "used": [
+    "source_system"
+   ]
+  },
+  "gov": {
+   "failing": {
+    "subpart": [
+     "non_null"
+    ]
+   },
+   "graph": "c2a1c3055f513fb920802cbfed9cb3f38c03ba016164fbbd34c0c283059cb486",
+   "passing": [
+    "doc_type",
+    "cfr_part",
+    "agency",
+    "year"
+   ],
+   "report": {
+    "caller": "user:auditor",
+    "facets": [
+     {
+      "exclusive": true,
+      "facet": "doc_type",
+      "failed": [],
+      "multi": false,
+      "n_values": 6,
+      "non_null": 1.0,
+      "ok": true,
+      "scope": "gov:/",
+      "top_share": 0.33908
+     },
+     {
+      "exclusive": false,
+      "facet": "cfr_part",
+      "failed": [],
+      "multi": true,
+      "n_values": 39,
+      "non_null": 0.977011,
+      "ok": true,
+      "scope": "gov:/",
+      "top_share": 0.333333
+     },
+     {
+      "exclusive": false,
+      "facet": "subpart",
+      "failed": [
+       "non_null"
+      ],
+      "multi": true,
+      "n_values": 12,
+      "non_null": 0.017241,
+      "ok": false,
+      "scope": "gov:/",
+      "top_share": 0.017241
+     },
+     {
+      "exclusive": true,
+      "facet": "agency",
+      "failed": [],
+      "multi": false,
+      "n_values": 3,
+      "non_null": 1.0,
+      "ok": true,
+      "scope": "gov:/",
+      "top_share": 0.649425
+     },
+     {
+      "exclusive": true,
+      "facet": "year",
+      "failed": [],
+      "multi": false,
+      "n_values": 7,
+      "non_null": 1.0,
+      "ok": true,
+      "scope": "gov:/",
+      "top_share": 0.166667
+     }
+    ],
+    "graph": "c2a1c3055f513fb920802cbfed9cb3f38c03ba016164fbbd34c0c283059cb486"
+   },
+   "used": [
+    "doc_type"
+   ]
+  },
+  "research": {
+   "failing": {
+    "topic": [
+     "non_null"
+    ],
+    "venue": [
+     "non_null",
+     "n_values"
+    ],
+    "year": [
+     "non_null"
+    ]
+   },
+   "graph": "45cc91523d9be750f816682b4b3b8239f1502d4f611eed37b72a3deb66fbf9dc",
+   "passing": [
+    "group"
+   ],
+   "report": {
+    "caller": "user:auditor",
+    "facets": [
+     {
+      "exclusive": false,
+      "facet": "topic",
+      "failed": [
+       "non_null"
+      ],
+      "multi": true,
+      "n_values": 28,
+      "non_null": 0.816327,
+      "ok": false,
+      "scope": "research:/",
+      "top_share": 0.077551
+     },
+     {
+      "exclusive": true,
+      "facet": "venue",
+      "failed": [
+       "non_null",
+       "n_values"
+      ],
+      "multi": false,
+      "n_values": 94,
+      "non_null": 0.816327,
+      "ok": false,
+      "scope": "research:/",
+      "top_share": 0.265306
+     },
+     {
+      "exclusive": true,
+      "facet": "year",
+      "failed": [
+       "non_null"
+      ],
+      "multi": false,
+      "n_values": 19,
+      "non_null": 0.808163,
+      "ok": false,
+      "scope": "research:/",
+      "top_share": 0.232653
+     },
+     {
+      "exclusive": true,
+      "facet": "group",
+      "failed": [],
+      "multi": false,
+      "n_values": 8,
+      "non_null": 0.995918,
+      "ok": true,
+      "scope": "research:/",
+      "top_share": 0.408163
+     }
+    ],
+    "graph": "45cc91523d9be750f816682b4b3b8239f1502d4f611eed37b72a3deb66fbf9dc"
+   },
+   "used": [
+    "group"
+   ]
+  }
+ },
+ "what": "Phase 5 F1 (spec \u00a79.2, \u00a716.1, P16): the coherence report of each candidate facet of each corpus in user:auditor's view at the store's promoted graph/HEAD (`adr graph facets --store .cache/store-p2/<corpus> --as user:auditor --json`, no model call; the whole store without ACL gives the same facet rows), and the facet the navigation tree's root groups by. A facet passes when it is non-null on at least 0.90 of the scope's documents, has 2 to 50 values, no value on more than 0.80 of them, and at most one value per document unless declared multi-valued. The tree groups only by a facet that passes in the scope it splits (the root here; a nested split is judged the same way in its own scope). Counts and shares only."
+}
