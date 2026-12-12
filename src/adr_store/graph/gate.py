@@ -13,9 +13,14 @@ cases are never run.
   (no such build, or a manifest or a file it lists that fails its check), one of another
   `CODE_VERSION`, one whose content snapshot or units id is not the store's (`HEAD`,
   `units/HEAD`); a `graph/HEAD` that names a build that does not load (rather than read as no
-  HEAD); with a HEAD, a case list with no dev case (it cannot show that the candidate keeps
-  HEAD's exact cases); and a build either pin cannot be resolved for.
+  HEAD); with a HEAD, a case list with no dev case when the corpus has a graph golden set (it
+  cannot show that the candidate keeps HEAD's exact cases); and a build either pin cannot be
+  resolved for (its content snapshot or its units no longer load: a stale HEAD is read at its
+  own snapshot and units, and refused when it cannot be).
 - **First promotion** (no HEAD): no comparison, no plan run, no flips.
+- **A corpus with no graph golden set** (bench: `golden.graph.templates` names none) promotes
+  on the build checks above only when it has no dev case; the result's `note` says so
+  (`NO_CASES`).
 - **The candidate that is HEAD**: a no-op success (`head_before == head_after`).
 - **Pinning**: each graph is read through a handle naming it, at its own content snapshot and
   units (`handles.current`, then `handles.resolve`): there is no fallback to HEAD.
@@ -48,6 +53,9 @@ if TYPE_CHECKING:
     from adr_eval.golden.graph import GraphItem
 
 
+NO_CASES = "no gate cases: promoted on build checks only"
+
+
 @dataclass(frozen=True)
 class GraphCase:
     item_id: str
@@ -61,6 +69,7 @@ class GraphGateResult:
     gains: tuple[str, ...]      # not exact on HEAD, exact on the candidate (sorted)
     head_before: str | None
     head_after: str | None
+    note: str | None = None     # NO_CASES when promoted on the build checks only
 
 
 class _PinnedTools(Tools):
@@ -94,8 +103,20 @@ def _head_file(store_path: Path) -> str | None:
         return None
 
 
+def _has_golden_set(corpus: str) -> bool:
+    from adr_eval.golden.graph import templates
+
+    try:
+        return bool(templates(corpus))
+    except ValueError:
+        return False
+
+
 def _pin(store_path: Path, graph_id: str, m: GraphManifest) -> dict:
     """The handle of build `graph_id` at its own content snapshot and units, resolved."""
+    if m.units_id is not None and handles.units_manifest(store_path, m.units_id) is None:
+        raise GraphError(f"graph {graph_id[:12]} cannot be pinned: its units "
+                         f"{m.units_id[:12]} do not load; graph/HEAD is unchanged")
     h = handles.current(store_path, m.snapshot, units=m.units_id, graph=graph_id).model_dump()
     try:
         handles.resolve(store_path, h)
@@ -156,6 +177,9 @@ def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_fli
         _set_graph_head(store_path, candidate)
         return GraphGateResult(True, (), (), None, read_graph_head(store_path))
     dev = sorted((c for c in cases if c.item.split == "dev"), key=lambda c: c.item_id)
+    if not dev and not _has_golden_set(cand.corpus):     # bench: the build checks only
+        _set_graph_head(store_path, candidate)
+        return GraphGateResult(True, (), (), head, read_graph_head(store_path), NO_CASES)
     if not dev:
         raise GraphError(f"graph/HEAD is {head[:12]}: no dev case to show that the candidate "
                          f"keeps HEAD's exact cases; give gold cases (graph/HEAD is "

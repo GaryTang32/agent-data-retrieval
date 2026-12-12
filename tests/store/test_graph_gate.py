@@ -16,11 +16,14 @@ from adr_eval.golden.graph import GOV_TEMPLATES, draw_items, write_items
 from adr_store import cli
 from adr_store.graph import overlay as graph_overlay
 from adr_store.graph.build import build_graph, graph_inputs
-from adr_store.graph.gate import GraphCase, GraphGateResult, graph_gate
+from adr_store.graph.gate import NO_CASES, GraphCase, GraphGateResult, graph_gate
+from adr_store.graph.incremental import edit_documents
 from adr_store.graph.model import GraphError
 from adr_store.graph.overlay import GRAPH_DIR, read_graph_head, write_graph
 from adr_store.store import Store
-from tests.store.graph_fixtures import make_gov_store
+from adr_store.units.overlay import read_units_head as units_head
+from tests.store.graph_fixtures import GRAPH_FR_DOCS, make_bench_store, make_gov_store
+from tests.store.units_fixtures import UNITS_GOV_CONFIG
 
 ONE_EACH_GOV = dict.fromkeys(GOV_TEMPLATES, 1)
 # the templates whose fixture answer needs `cites` edges: a graph without them answers these
@@ -63,13 +66,13 @@ def full(path: Path) -> str:
     return write_graph(path, build_graph(graph_inputs(path)), read_graph_head(path))[0]
 
 
-def without_cites(path: Path, **change) -> str:
-    """The store's graph with every `cites` edge dropped (and `change` applied to the build),
-    written as a candidate."""
+def without_cites(path: Path, predicate: str = "cites", **change) -> str:
+    """The store's graph with every `predicate` edge dropped (and `change` applied to the
+    build), written as a candidate."""
     built = build_graph(graph_inputs(path))
-    shards = {d: (ns, [e for e in es if e.predicate != "cites"])
+    shards = {d: (ns, [e for e in es if e.predicate != predicate])
               for d, (ns, es) in built.shards.items()}
-    cross = {k: [e for e in es if e.predicate != "cites"] for k, es in built.cross.items()}
+    cross = {k: [e for e in es if e.predicate != predicate] for k, es in built.cross.items()}
     built = dataclasses.replace(built, shards=shards, cross=cross, **change)
     return write_graph(path, built, read_graph_head(path))[0]
 
@@ -203,7 +206,7 @@ def test_promote_with_draws_before_phrasing(store, counts, capsys, tmp_path):
                              "--max-flips", "1", "--json")
     assert code == 0, err
     assert json.loads(out) == {"promoted": True, "flips": ["gov-graph-002"], "gains": [],
-                               "head_before": strong, "head_after": weak}
+                               "head_before": strong, "head_after": weak, "note": None}
     code, out, err = promote(capsys, store, weak, "--draws")
     assert code == 0 and f"already HEAD: {weak[:12]}" in out
     # refusals are errors (exit 2) and leave HEAD alone
@@ -213,3 +216,113 @@ def test_promote_with_draws_before_phrasing(store, counts, capsys, tmp_path):
     write_items(tmp_path / "research", research, [])
     code, out, err = promote(capsys, store, strong, "--gold", str(tmp_path / "research"))
     assert code == cli.EXIT_LOAD_OR_STORE and "research" in err and read_graph_head(store) == weak
+
+
+# -- a corpus with no graph golden set (bench) -------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def bench_base(tmp_path_factory):
+    path = tmp_path_factory.mktemp("graph-gate") / "bench"
+    make_bench_store(path)
+    return path
+
+
+def test_bench_promotes_on_build_checks_only(bench_base, tmp_path, capsys):
+    store = tmp_path / "bench"
+    shutil.copytree(bench_base, store)
+    first = full(store)
+    assert graph_gate(store, first, []) == GraphGateResult(True, (), (), None, first)
+    # a changed candidate: no golden set to run, promoted on the build checks alone
+    built = build_graph(graph_inputs(store))
+    predicate = min(e.predicate for _, es in built.shards.values() for e in es)
+    changed_id = without_cites(store, predicate)
+    assert changed_id != first
+    before = tree(store)
+    r = graph_gate(store, changed_id, [])
+    assert r == GraphGateResult(True, (), (), first, changed_id, NO_CASES)
+    assert NO_CASES == "no gate cases: promoted on build checks only"
+    assert changed(before, tree(store)) == {f"{GRAPH_DIR}/HEAD"}
+    # the build checks still apply
+    other = without_cites(store, predicate, units_id="ab" * 32)
+    with pytest.raises(GraphError, match="units"):
+        graph_gate(store, other, [])
+    assert read_graph_head(store) == changed_id
+    # the CLI, with neither --gold nor --draws (bench has no draw)
+    code, out, err = promote(capsys, store, first)
+    assert code == 0, err
+    assert f"promoted: {first[:12]} is graph/HEAD (was {changed_id[:12]}); {NO_CASES}" in out
+    code, out, err = promote(capsys, store, changed_id, "--draws")
+    assert code == cli.EXIT_LOAD_OR_STORE and "cannot draw graph items of bench" in err
+    assert read_graph_head(store) == first
+
+
+def test_gov_with_no_case_refused(store):
+    head = full(store)
+    assert graph_gate(store, head, []).promoted                 # a first promotion needs none
+    weak = without_cites(store)
+    before = tree(store)
+    with pytest.raises(GraphError, match="no dev case"):
+        graph_gate(store, weak, [])
+    assert tree(store) == before and read_graph_head(store) == head
+
+
+# -- a stale graph/HEAD (built on an older snapshot and units) ---------------------------------
+
+
+@pytest.fixture(scope="module")
+def stale_base(base, tmp_path_factory):
+    """The gov store with its graph promoted (G1), then one FR document edited: a new snapshot
+    with its tables, units and index rebuilt and promoted, so graph/HEAD names a graph of the
+    older snapshot and units, which still exist. (path, G1)."""
+    path = tmp_path_factory.mktemp("graph-gate") / "stale"
+    shutil.copytree(base, path)
+    old = full(path)
+    assert graph_gate(path, old, []).promoted
+    edit_documents(path, [GRAPH_FR_DOCS[0][0].doc_id], gov_config=UNITS_GOV_CONFIG)
+    return path, old
+
+
+@pytest.fixture
+def stale(stale_base, tmp_path):
+    base_path, old = stale_base
+    path = tmp_path / "stale"
+    shutil.copytree(base_path, path)
+    return path, old
+
+
+def test_stale_readable_head_compares_and_promotes(stale, counts):
+    store, old = stale
+    m = graph_overlay.load_graph_manifest(store, old)
+    assert m.snapshot != Store.open(store).snapshot_id
+    assert m.units_id != units_head(store) and read_graph_head(store) == old
+    gold = cases(store)
+    # HEAD is read at its own snapshot and units: its exact dev item flips on the weak graph
+    weak = without_cites(store)
+    before = tree(store)
+    r = graph_gate(store, weak, gold)
+    assert r == GraphGateResult(False, ("gov-graph-002",), (), old, old)
+    assert tree(store) == before
+    strong = full(store)
+    before = tree(store)
+    r = graph_gate(store, strong, gold)
+    assert r == GraphGateResult(True, (), (), old, strong)
+    assert changed(before, tree(store)) == {f"{GRAPH_DIR}/HEAD"}
+
+
+@pytest.mark.parametrize("gone", ["snapshot", "units"])
+def test_unreadable_head_refused(stale, counts, monkeypatch, gone):
+    store, old = stale
+    gold = cases(store)
+    strong = full(store)
+    m = graph_overlay.load_graph_manifest(store, old)
+    if gone == "snapshot":
+        (store / "snapshots" / f"{m.snapshot}.json").unlink()
+    else:
+        (store / "units" / m.snapshot / f"units-{m.units_id[:16]}.json").unlink()
+    monkeypatch.setattr(graph_plans, "execute_plan", _boom)
+    before = tree(store)
+    with pytest.raises(GraphError, match="cannot be pinned"):
+        graph_gate(store, strong, gold)
+    assert tree(store) == before
+    assert (store / GRAPH_DIR / "HEAD").read_text() == f"{old}\n"

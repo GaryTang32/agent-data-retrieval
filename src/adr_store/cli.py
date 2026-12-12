@@ -1510,7 +1510,8 @@ def _graph_promote(a: argparse.Namespace) -> int:
     """`adr graph promote`: the graph merge gate (`graph.gate.graph_gate`) on the dev items of
     `--gold` sets or of `--draws` (`golden.graph.draw_items` of the store's corpus, unphrased,
     so the graph can be promoted before its golden set is phrased); without either only a
-    first promotion (no graph/HEAD) or the HEAD itself can pass. Counts are printed, and the
+    first promotion (no graph/HEAD), the HEAD itself or a corpus with no graph golden set
+    (bench: build checks only) can pass. Counts are printed, and the
     ids of the flips."""
     from adr_eval.golden import graph as graph_golden
     from adr_store.graph.gate import GraphCase, graph_gate
@@ -1536,6 +1537,8 @@ def _graph_promote(a: argparse.Namespace) -> int:
     was = r.head_before[:12] if r.head_before else "none"
     if r.promoted and r.head_before == a.candidate:
         print(f"already HEAD: {a.candidate[:12]} is graph/HEAD; nothing to do")
+    elif r.promoted and r.note:
+        print(f"promoted: {a.candidate[:12]} is graph/HEAD (was {was}); {r.note}")
     elif r.promoted and r.head_before is None:
         print(f"promoted: {a.candidate[:12]} is graph/HEAD (was none); first promotion, no "
               f"comparison")
