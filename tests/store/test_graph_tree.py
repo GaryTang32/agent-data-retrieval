@@ -10,6 +10,7 @@ Every index is lexical-only: no model is loaded. Everything under `tmp_path`."""
 from __future__ import annotations
 
 import json
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -473,3 +474,17 @@ def test_a_layer_subtree_plugs_into_the_root(gov_store, monkeypatch):
     assert tree.listing(view.view, view.facets, "/concepts/x.md").startswith("# Concept x")
     assert tree.lint(view.view, view.facets, frozenset())["broken_links"] == 0
     tree._TREES.clear()
+
+
+def test_a_long_value_gives_a_bounded_path_segment(tmp_path):
+    """A facet value or page title of thousands of characters (a real bench Slack document's
+    title, taken as its channel) gives a segment of at most `SLUG_MAX` characters that the file
+    system accepts; values that agree on their first `SLUG_MAX` characters stay distinct."""
+    long = "liz (design): quick sync " + "a11y nits around the retention selector " * 120
+    other = long + " and one more line"
+    segs = tree._slug_list([long, other, "short"])
+    assert segs[0] == re.sub(r"[^a-z0-9]+", "-", long.lower())[:tree.SLUG_MAX].strip("-")
+    assert segs[1] == segs[0] + "-2" and segs[2] == "short"
+    assert all(len(s) <= tree.SLUG_MAX + 3 for s in segs)
+    (tmp_path / segs[0] / segs[1]).mkdir(parents=True)        # no "File name too long"
+    assert tree._slug_list(["x" * 500], page_name=True) == ["x" * tree.SLUG_MAX]

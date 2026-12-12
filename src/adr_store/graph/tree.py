@@ -26,7 +26,8 @@ its groups 1, their documents 2): every visible document is at level `MAX_DEPTH`
 **Index pages** (`render_index`). A header (the title, the path, the kind and count, a `read`
 handle for a document or section), then one line per child, `- [title](name) — kind, count`:
 groups first by facet value, then documents by title then id; a document's sections in document
-order. Each page is at most `INDEX_LIMIT` bytes. Titles are cut to `TITLE_MAX` characters.
+order. Each page is at most `INDEX_LIMIT` bytes. Titles are cut to `TITLE_MAX` characters, path
+segments made from values or titles to `SLUG_MAX`.
 
 `/concepts/` and `/communities/` are added by the layers that make them (Tasks 8 and 9) through
 `SUBTREES`: each named builder adds its directories under `/<name>/` and returns its root line,
@@ -75,6 +76,8 @@ from adr_store.tools_graph import UNKNOWN_NODE
 INDEX_LIMIT = 10_240
 MAX_DEPTH = 4
 TITLE_MAX = 200
+SLUG_MAX = 80           # characters of a path segment made from a value or a title (a file name
+                        # is at most 255 bytes; a bench Slack title runs to thousands of characters)
 TREE_CACHE = 8
 DOC_HEX = 16
 SECTION_HEX = 12
@@ -229,12 +232,13 @@ def _leaf_text(path: str, title: str, read: tuple) -> str:
 
 def _slug_list(values: Iterable[str], *, page_name: bool = False) -> list[str]:
     """A path segment per value in order (lower-case letters, digits and '-'), unique among
-    them (`-2`, `-3`, … for a repeat). With `page_name` (a leaf `<seg>.md` beside an index), a
-    segment that would name an index page (`index`, `index-N`) gets `-term` added."""
+    them (`-2`, `-3`, … for a repeat), cut to its first `SLUG_MAX` characters before the
+    suffix. With `page_name` (a leaf `<seg>.md` beside an index), a segment that would name an
+    index page (`index`, `index-N`) gets `-term` added."""
     out: list[str] = []
     taken: set[str] = set()
     for v in values:
-        base = re.sub(r"[^a-z0-9]+", "-", v.lower()).strip("-") or "_"
+        base = re.sub(r"[^a-z0-9]+", "-", v.lower())[:SLUG_MAX].strip("-") or "_"
         if page_name and _PAGE.match(base + ".md"):
             base += "-term"
         seg, k = base, 1
