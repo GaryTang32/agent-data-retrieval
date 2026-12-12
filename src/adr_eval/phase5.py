@@ -109,7 +109,10 @@ per span.
 **Comparisons** (`compare`, `adr-eval p5-compare`; §16.2): `run_b − run_a` of two p5-retrieval
 runs (same golden set, split, budget, groups and L5 restriction) or of two arms of one agent
 comparison (`agent5`: same kind, split, model, prompt version and caps), the rows paired by
-item id; runs scoring other items are refused with their counts, never intersected. Per metric
+item id; runs scoring other items are refused with their counts, never intersected, as are two
+p5-retrieval runs on different graphs, and an agent run whose `summary.json` is not complete,
+has fewer items done than planned, or names a served model other than the run's (the
+profile's) model (FR4). Per metric
 (`metrics_of`; G `exact`, `f1`, N `found`, and `tokens`) the paired difference and its 95%
 interval (`phase4._ci`: paired bootstrap, 10,000 resamples, seed 20261108) over the items
 scoring it in both, the median per-item tokens of each (prompt plus completion for an agent
@@ -117,18 +120,23 @@ row), and the same per question type (`by_qtype`) when the rows record one (gov 
 only: no item id. **Beats** (`beats`): the accuracy route (the headline's lower bound above
 +`MARGIN`, no point loss, a difference below −`MARGIN`, on any other set the layer is run on)
 or the token route (lower bound above −`MARGIN` at median tokens at most `TOKEN_RATIO` × the
-reference's). **Latency** (`latency`, `adr-eval p5-latency`): per-item wall clock of a
-system's ranking and of its references' (`REFERENCES`), built once in one process, over `runs`
-repeats (per-item caches dropped each repeat), pooled; median and p95 (nearest rank);
-acceptable at median ≤ `LAT_MEDIAN` × and p95 ≤ `LAT_P95` × the reference's. Wall clock is
-read here only (`LATENCY_CLOCK`), never in T2.
+reference's), every bound, difference and token count read at `ROUND` (9) decimals so that a
+value on the boundary up to float error is on it. **Latency** (`latency`, `adr-eval
+p5-latency`): per-item wall clock of a system's ranking and of its references' (`REFERENCES`),
+built once in one process, over `runs` repeats (per-item caches dropped each repeat), pooled;
+median and p95 (nearest rank); acceptable at median ≤ `LAT_MEDIAN` × and p95 ≤ `LAT_P95` ×
+the reference's. Wall clock is read here only (`LATENCY_CLOCK`), never in T2.
 
 **Verdicts** (`verdicts`, `adr-eval p5-verdicts`; §16.2's table, P23–P25), each layer of
-`LAYERS` kept, dropped or not measured; any input absent gives "not measured", never "kept":
+`LAYERS` kept, dropped or not measured; any input absent gives "not measured", never "kept".
+Every comparison must be of test items; the p5 runs of the evidence must read one graph per
+corpus and each p5 system one `system_config` per corpus (`_one_graph`, FR6); L2 and L3 refuse
+an L5-restricted run:
 - L1 `graph_tools`: comparison G (flat arm a, graph arm b) beats, and K2, the graph arm's
   exact-set accuracy on the test items, ≥ `K2_MIN` (0.90).
 - L2 `ppr`: `p5-ppr` against the stronger of `p2-default` and `p4-unit-search` on each set
-  (the higher reference mean of its headline; recorded per set) beats on both graph sets with
+  (the higher reference mean of its headline; recorded per set; both references compared with
+  one p5-ppr run) beats on both graph sets with
   no point loss on gov-rules, gov-procedures, bench-procedures and gov v0.2, at acceptable
   latency on both graph sets.
 - L3 `communities`: `p5-communities` against `p2-default` on gov v0.2 test, its overview items
@@ -211,6 +219,7 @@ TUNING_PATH = REPO_ROOT / "config" / "graph" / "tuning.json"
 
 # §16.2 result criteria and layer gates (P25; Task 13)
 MARGIN = 0.02; TOKEN_RATIO = 0.8; LAT_MEDIAN = 2.0; LAT_P95 = 3.0  # noqa: E702
+ROUND = 9           # decimals the gates read bounds, differences and token counts at (1e-9)
 LAYERS = ("graph_tools", "ppr", "communities", "tree", "pages")   # = tools_graph.LAYER_NAMES
 CRITERIA = {"graph_tools": "L1", "ppr": "L2", "communities": "L3", "tree": "L4", "pages": "L5"}
 SWITCH = {"kept": "on", "dropped": "off", "not_measured": "not_measured"}
@@ -1139,12 +1148,36 @@ def _p5_side(run: Path) -> dict:
         rows[r["item_id"]] = {k: None if m[k] is None else float(m[k]) for k in keys}
         if r.get("qtype"):
             qtypes[r["item_id"]] = r["qtype"]
+    sc = cfg.get("system_config")
     return {"source": FORMAT, "set": golden, "split": cfg["split"], "system": cfg["system"],
             "run": Path(run).name if Path(run).is_dir() else Path(run).parent.name,
+            "graph": sc.get("graph") if isinstance(sc, dict) else None,
+            "system_config_sha256": hashlib.sha256(json.dumps(
+                sc, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
             "headline": HEADLINE[KIND[golden]], "metrics": keys, "rows": rows,
             "qtypes": qtypes, "l5_items": bool(cfg.get("l5_items")),
             "match": {"golden": golden, "split": cfg["split"], "budget": cfg.get("budget"),
                       "groups": cfg.get("groups"), "l5_items": bool(cfg.get("l5_items"))}}
+
+
+def _agent_summary_ok(run: Path, cfg: dict) -> None:
+    """FR4: an agent run is evidence only when its `summary.json` says it is complete, every
+    planned item was done, and every call was served by the run's (the profile's) model."""
+    try:
+        sm = json.loads((run / "summary.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise RunError(f"{run}: no readable summary.json; an unfinished run is no evidence") from e
+    if sm.get("status") != "complete":
+        raise RunError(f"{run}: status {sm.get('status')!r}, not complete; an unfinished run "
+                       f"is no evidence")
+    items = sm.get("items") or {}
+    if items.get("done") != items.get("planned"):
+        raise RunError(f"{run}: {items.get('done')} of {items.get('planned')} planned items "
+                       f"done")
+    model, served = cfg.get("model"), sm.get("served_models")
+    if not served or any(m != model for m in served):
+        raise RunError(f"{run}: served by {served or 'no recorded model'}, not only the "
+                       f"profile's model {model!r}")
 
 
 def _agent_side(run: Path) -> dict:
@@ -1155,6 +1188,7 @@ def _agent_side(run: Path) -> dict:
         raise RunError(f"{run}: not an agent comparison run of format {agent5.CONFIG_FORMAT}")
     if cfg.get("canary"):
         raise RunError(f"{run}: a canary run is for inspection, not for a comparison")
+    _agent_summary_ok(run, cfg)
     kind = cfg["kind"]
     keys = AGENT_METRICS[kind]
     rows = {}
@@ -1166,7 +1200,8 @@ def _agent_side(run: Path) -> dict:
                 "tokens": float(r["prompt_tokens"] + r["completion_tokens"])}
     split = (cfg.get("meta") or {}).get("split")
     return {"source": "agent", "set": kind, "split": split, "system": cfg["arm"],
-            "run": run.name, "headline": AGENT_HEADLINE[kind], "metrics": keys, "rows": rows,
+            "run": run.name, "graph": None, "system_config_sha256": None,
+            "headline": AGENT_HEADLINE[kind], "metrics": keys, "rows": rows,
             "qtypes": {}, "l5_items": False,
             "match": {"kind": kind, "split": split, "model": cfg.get("model"),
                       "prompt_version": cfg.get("prompt_version"),
@@ -1214,6 +1249,9 @@ def compare(run_a: Path, run_b: Path) -> dict:
         if a["match"][k] != b["match"][k]:
             raise RunError(f"cannot compare runs of different {k}: {a['match'][k]} "
                            f"({a['run']}) and {b['match'][k]} ({b['run']})")
+    if a["graph"] is not None and b["graph"] is not None and a["graph"] != b["graph"]:
+        raise RunError(f"cannot compare runs on different graphs: {a['graph'][:12]} "
+                       f"({a['run']}) and {b['graph'][:12]} ({b['run']})")
     ia, ib = set(a["rows"]), set(b["rows"])
     if ia != ib:
         raise RunError(f"{a['run']} and {b['run']} score different items: {len(ia)} and "
@@ -1226,8 +1264,11 @@ def compare(run_a: Path, run_b: Path) -> dict:
         raise RunError(f"{a['run']} and {b['run']} give items other question types")
     head = a["headline"]
     out = {"format": COMPARE_FORMAT, "source": a["source"], "set": a["set"], "split": a["split"],
-           "difference": "b - a", "a": {"run": a["run"], "system": a["system"]},
-           "b": {"run": b["run"], "system": b["system"]}, "l5_items": a["l5_items"],
+           "difference": "b - a",
+           **{k: {"run": x["run"], "system": x["system"], "graph": x["graph"],
+                  "system_config_sha256": x["system_config_sha256"]}
+              for k, x in (("a", a), ("b", b))},
+           "l5_items": a["l5_items"],
            "headline": head, "margin": MARGIN, "seed": phase4.SEED,
            "resamples": phase4.N_RESAMPLES, **_paired(a, b, ids)}
     if out["metrics"][head]["n"] == 0:
@@ -1247,13 +1288,20 @@ def _head(c: dict) -> tuple[str, dict]:
     return c.get("set", "target"), c
 
 
+def _at(x: float) -> float:
+    """A bound, difference or token count as the gates read it: at `ROUND` decimals, so a
+    value on ±`MARGIN` (or on `TOKEN_RATIO` ×) up to float error is on the boundary."""
+    return round(x, ROUND)
+
+
 def _beats(target: dict, others: list[dict], tokens: dict | None) -> tuple[bool, str, str]:
     name, t = _head(target)
     if t.get("ci") is None:
         return False, "none", f"not measured: no item of {name} scores its metric in both"
-    lo = t["ci"][0]
+    lo = _at(t["ci"][0])
     seen = [_head(o) for o in others]
-    loss = [(n, b["diff"]) for n, b in seen if b.get("diff") is not None and b["diff"] < -MARGIN]
+    loss = [(n, b["diff"]) for n, b in seen
+            if b.get("diff") is not None and _at(b["diff"]) < -MARGIN]
     if lo > MARGIN and not loss:
         tail = (f", no point loss below -{MARGIN} on {', '.join(n for n, _ in seen)}"
                 if seen else "")
@@ -1267,7 +1315,7 @@ def _beats(target: dict, others: list[dict], tokens: dict | None) -> tuple[bool,
         ma, mb = tokens["median_a"], tokens["median_b"]
         if lo <= -MARGIN:
             tok = f"lower bound {lo:+.4f} not above -{MARGIN}"
-        elif mb > TOKEN_RATIO * ma:
+        elif _at(mb) > _at(TOKEN_RATIO * ma):
             tok = f"median tokens {mb:g} above {TOKEN_RATIO} x {ma:g}"
         else:
             return True, "tokens", (f"token route: lower bound {lo:+.4f} above -{MARGIN} at "
@@ -1378,8 +1426,9 @@ def _expect(c: dict, what: str, *, set_: str, a: str, b: str, l5: bool | None = 
     if (c["set"], c["a"]["system"], c["b"]["system"]) != (set_, a, b):
         raise RunError(f"{what} must compare {b} with {a} on {set_}, not "
                        f"{c['b']['system']} with {c['a']['system']} on {c['set']}")
-    if c.get("split") not in (None, "test"):
-        raise RunError(f"{what}: measured on {c['split']} items; the gates read test items")
+    if c.get("split") != "test":
+        raise RunError(f"{what}: measured on {c.get('split') or 'no named split of'} items; "
+                       f"the gates read test items")
     if l5 is not None and bool(c.get("l5_items")) != l5:
         raise RunError(f"{what}: {'not ' if l5 else ''}restricted to L5's items (P23)")
 
@@ -1453,7 +1502,11 @@ def _l2(ev: dict) -> dict:
             missing += [f"p5-ppr vs {r} on {s}" for r in absent]
             continue
         for r in L2_REFERENCES:
-            _expect(got[r], f"L2 on {s}", set_=s, a=r, b="p5-ppr")
+            _expect(got[r], f"L2 on {s}", set_=s, a=r, b="p5-ppr", l5=False)
+        if len({json.dumps(got[r]["b"], sort_keys=True) for r in L2_REFERENCES}) > 1:
+            raise RunError(f"L2 on {s}: both references must be compared with one p5-ppr run "
+                           f"(one graph, one set of params), not "
+                           f"{', '.join(got[r]['b']['run'] for r in L2_REFERENCES)}")
         # the stronger reference on the set (higher mean of its headline; ties: the first)
         best = max(L2_REFERENCES, key=lambda r: (_head(got[r])[1]["mean_a"],
                                                  -L2_REFERENCES.index(r)))
@@ -1487,7 +1540,7 @@ def _l3(ev: dict) -> dict:
     if c is None:
         return _not_measured("communities", ["comparison p5-communities vs p2-default on "
                                              "gov-v0.2 test"])
-    _expect(c, "L3", set_="gov-v0.2", a="p2-default", b="p5-communities")
+    _expect(c, "L3", set_="gov-v0.2", a="p2-default", b="p5-communities", l5=False)
     o = (c.get("by_qtype") or {}).get("overview")
     if not _measured(o):
         return _not_measured("communities", ["overview items in the L3 comparison"])
@@ -1525,6 +1578,40 @@ def _l5(ev: dict) -> dict:
     return _verdict("pages", ok_all, " | ".join(whys))
 
 
+def _comparisons(evidence: dict) -> list[dict]:
+    """The p5-retrieval comparisons of `evidence` (L2, L3, L5), as given."""
+    out = [evidence.get("L3")]
+    out += [c for refs in (evidence.get("L2") or {}).values() if isinstance(refs, dict)
+            for c in refs.values()]
+    out += list((evidence.get("L5") or {}).values())
+    return [c for c in out if isinstance(c, dict) and c.get("format") == COMPARE_FORMAT
+            and c.get("source") == FORMAT]
+
+
+def _one_graph(evidence: dict) -> None:
+    """FR6: the p5 runs of the evidence read one graph per corpus, and each p5 system one
+    `system_config` per corpus (the same tuned parameters on every set); RunError naming the
+    difference otherwise."""
+    graphs: dict[str, set] = {}
+    configs: dict[tuple[str, str], set] = {}
+    for c in _comparisons(evidence):
+        corpus = CORPUS.get(c.get("set"), c.get("set"))
+        for side in ("a", "b"):
+            x = c.get(side) or {}
+            if not str(x.get("system", "")).startswith("p5-"):
+                continue
+            graphs.setdefault(corpus, set()).add(x.get("graph"))
+            configs.setdefault((x["system"], corpus), set()).add(x.get("system_config_sha256"))
+    for corpus, gs in sorted(graphs.items()):
+        if len(gs) > 1:
+            raise RunError(f"the p5 evidence on {corpus} must read one graph, not "
+                           f"{', '.join(sorted(str(g)[:12] for g in gs))}")
+    for (system, corpus), cs in sorted(configs.items()):
+        if len(cs) > 1:
+            raise RunError(f"the {system} runs on {corpus} must share one system_config (one "
+                           f"set of params), not {len(cs)}")
+
+
 def verdicts(evidence: dict) -> dict[str, dict]:
     """Each layer's §16.2 verdict (module docstring) from `evidence` (`EVIDENCE_KEYS`; see
     `resolve_evidence`): layer → {"criterion", "verdict": "kept" | "dropped" | "not_measured",
@@ -1533,6 +1620,7 @@ def verdicts(evidence: dict) -> dict[str, dict]:
     if unknown:
         raise RunError(f"unknown evidence {', '.join(unknown)}; one of "
                        f"{', '.join(EVIDENCE_KEYS)}")
+    _one_graph(evidence)
     return {"graph_tools": _l1(evidence), "ppr": _l2(evidence), "communities": _l3(evidence),
             "tree": _l4(evidence), "pages": _l5(evidence)}
 

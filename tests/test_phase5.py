@@ -598,10 +598,12 @@ def test_cli_p5_retrieval_and_tune(p5, monkeypatch, capsys):
 # -- comparisons, latency and layer verdicts (Task 13) ---------------------------------------------
 
 def fake_p5_run(root: Path, golden: str, system: str, values: list, tokens: list, *,
-                qtypes: list | None = None, l5: bool = False, split: str = "test",
-                name: str | None = None) -> Path:
+                qtypes: list | None = None, l5: bool = False, split: str | None = "test",
+                name: str | None = None, graph: str | None = None,
+                config: dict | None = None) -> Path:
     """A p5-retrieval run directory (the fields `compare` reads): every metric of `golden` of
-    item i is values[i], its tokens tokens[i]."""
+    item i is values[i], its tokens tokens[i]; a p5 system's config names the corpus's graph
+    (`graph`, default `graph-<corpus>`) unless `config` is given."""
     root.mkdir(parents=True, exist_ok=True)
     d = root / (name or f"{golden}-{system}{'-l5' if l5 else ''}-{len(list(root.iterdir()))}")
     d.mkdir()
@@ -612,18 +614,29 @@ def fake_p5_run(root: Path, golden: str, system: str, values: list, tokens: list
         if qtypes:
             row["qtype"] = qtypes[i]
         rows.append(row)
+    corpus = phase5.CORPUS[golden]
+    system_config = ({"graph": graph or f"graph-{corpus}", "params": {"damping": 0.65}}
+                     if system.startswith("p5-") else {"index": "default"})
     cfg = {"run_id": d.name, "format": phase5.FORMAT, "golden": golden, "system": system,
-           "split": split, "kind": phase5.KIND[golden], "budget": 2000,
+           "split": split, "kind": phase5.KIND[golden], "budget": 2000, "corpus": corpus,
+           "system_config": system_config if config is None else config,
            **({"l5_items": {"selected": len(rows)}} if l5 else {})}
     (d / "p5.json").write_text(json.dumps({"config": cfg, "summary": {}, "rows": rows}),
                                encoding="utf-8")
     return d
 
 
-def fake_agent_run(root: Path, kind: str, arm: str, scores: list, tokens: list) -> Path:
-    """An agent comparison run directory (`agent5.run_comparison`'s config and rows)."""
+def fake_agent_run(root: Path, kind: str, arm: str, scores: list, tokens: list, *,
+                   summary: dict | None = None) -> Path:
+    """An agent comparison run directory (`agent5.run_comparison`'s config, rows and summary:
+    complete, every planned item done, served by the profile's model, unless `summary`
+    overrides its fields)."""
     d = root / f"{kind}-{arm}"
     d.mkdir(parents=True)
+    (d / "summary.json").write_text(json.dumps({
+        "format": "agent5-summary@1", "kind": kind, "arm": arm, "status": "complete",
+        "items": {"planned": len(scores), "done": len(scores)}, "model": "stub",
+        "served_models": ["stub"], **(summary or {})}), encoding="utf-8")
     (d / "config.json").write_text(json.dumps({
         "format": "agent5-config@1", "kind": kind, "arm": arm, "canary": False,
         "prompt_version": f"{kind}@1", "model": "stub", "max_calls_per_item": 3,
@@ -976,3 +989,123 @@ def test_cli_p5_compare_latency_and_verdicts(p5, monkeypatch, capsys, tmp_path):
     assert eval_main(["p5-verdicts", "--evidence", str(evidence), "--layers",
                       str(layers)]) == 0
     assert not layers.exists()
+
+
+# -- final-review fixes: FR4, FR6 and the Task 13 PRIORITY items -----------------------------------
+
+@pytest.mark.parametrize("bad, message", [
+    ({"status": "stopped at budget"}, "complete"),
+    ({"status": "failed: ValueError"}, "complete"),
+    ({"items": {"planned": 10, "done": 9}}, "9 of 10"),
+    ({"served_models": ["stub", "other"]}, "served"),
+    ({"served_models": []}, "served"),
+])
+def test_an_agent_run_that_is_not_complete_and_served_as_profiled_is_refused(tmp_path, bad,
+                                                                           message):  # FR4
+    flat = fake_agent_run(tmp_path, "G", "flat", [1, 0] * 5, [900] * N10)
+    graph = fake_agent_run(tmp_path, "G", "graph", [1] * N10, [900] * N10, summary=bad)
+    with pytest.raises(runner.RunError, match=message):
+        phase5.compare(flat, graph)
+    (graph / "summary.json").unlink()
+    with pytest.raises(runner.RunError, match="summary"):
+        phase5.compare(flat, graph)
+
+
+def test_p5_evidence_shares_one_graph_and_system_config(tmp_path):                     # FR6
+    a = fake_p5_run(tmp_path, "gov-graph", "p5-ppr", [0.5] * N10, [1] * N10, graph="g1")
+    b = fake_p5_run(tmp_path, "gov-graph", "p5-ppr", [0.6] * N10, [1] * N10, graph="g2")
+    with pytest.raises(runner.RunError, match="graph"):
+        phase5.compare(a, b)
+    ev = kept_evidence(tmp_path / "ok")
+    assert phase5.verdicts(ev)["ppr"]["verdict"] == "kept"
+    # p5-ppr of gov-rules on another gov graph than p5-ppr of gov-graph
+    other = fake_p5_run(tmp_path / "g", "gov-rules", "p5-ppr", [0.5] * N10, [1000] * N10,
+                        graph="graph-gov-old")
+    bad = {**ev, "L2": {**ev["L2"], "gov-rules": {
+        r: phase5.compare(fake_p5_run(tmp_path / "g", "gov-rules", r, [0.5] * N10,
+                                      [1000] * N10), other) for r in phase5.L2_REFERENCES}}}
+    with pytest.raises(runner.RunError, match="one graph"):
+        phase5.verdicts(bad)
+    # p5-pages on gov on another graph than p5-ppr on gov
+    pages = fake_p5_run(tmp_path / "p", "gov-rules", "p5-pages", [0.5] * N10, [700] * N10,
+                        graph="graph-gov-old")
+    bad = {**ev, "L5": {**ev["L5"], "gov-rules": phase5.compare(
+        fake_p5_run(tmp_path / "p", "gov-rules", "p4-unit-search", [0.5] * N10, [1000] * N10),
+        pages)}}
+    with pytest.raises(runner.RunError, match="one graph"):
+        phase5.verdicts(bad)
+    # p5-ppr with other params on one set
+    tuned = fake_p5_run(tmp_path / "c", "gov-rules", "p5-ppr", [0.5] * N10, [1000] * N10,
+                        config={"graph": "graph-gov", "params": {"damping": 0.8}})
+    bad = {**ev, "L2": {**ev["L2"], "gov-rules": {
+        r: phase5.compare(fake_p5_run(tmp_path / "c", "gov-rules", r, [0.5] * N10,
+                                      [1000] * N10), tuned) for r in phase5.L2_REFERENCES}}}
+    with pytest.raises(runner.RunError, match="system_config"):
+        phase5.verdicts(bad)
+
+
+def test_l2_compares_one_p5_ppr_run_with_both_references(tmp_path):            # T13 PRIORITY
+    ev = kept_evidence(tmp_path)
+    two = {r: phase5.compare(
+        fake_p5_run(tmp_path / "two", "gov-graph", r, [v] * N10, [1000] * N10),
+        fake_p5_run(tmp_path / "two", "gov-graph", "p5-ppr", [0.8] * N10, [1000] * N10))
+        for r, v in (("p2-default", 0.5), ("p4-unit-search", 0.6))}
+    with pytest.raises(runner.RunError, match="one p5-ppr run"):
+        phase5.verdicts({**ev, "L2": {**ev["L2"], "gov-graph": two}})
+
+
+def test_gates_refuse_a_comparison_without_the_test_split(tmp_path):           # T13 PRIORITY
+    ev = kept_evidence(tmp_path)
+    q = ["overview", "factoid"] * 5
+    ev["L3"] = phase5.compare(
+        fake_p5_run(tmp_path / "s", "gov-v0.2", "p2-default", [0.5] * N10, [1000] * N10,
+                    qtypes=q, split=None),
+        fake_p5_run(tmp_path / "s", "gov-v0.2", "p5-communities", [0.9, 0.5] * 5,
+                    [1000] * N10, qtypes=q, split=None))
+    with pytest.raises(runner.RunError, match="test"):
+        phase5.verdicts(ev)
+
+
+def test_l3_and_l2_gov_v02_refuse_an_l5_restricted_run(tmp_path):              # T13 PRIORITY
+    ev = kept_evidence(tmp_path)
+    q = ["overview", "factoid"] * 5
+    l3 = phase5.compare(
+        fake_p5_run(tmp_path / "l5", "gov-v0.2", "p2-default", [0.5] * N10, [1000] * N10,
+                    qtypes=q, l5=True),
+        fake_p5_run(tmp_path / "l5", "gov-v0.2", "p5-communities", [0.9, 0.5] * 5,
+                    [1000] * N10, qtypes=q, l5=True))
+    with pytest.raises(runner.RunError, match="L5"):
+        phase5.verdicts({**ev, "L3": l3})
+    b = fake_p5_run(tmp_path / "l2", "gov-v0.2", "p5-ppr", [0.5] * N10, [1000] * N10, l5=True)
+    l2 = {r: phase5.compare(fake_p5_run(tmp_path / "l2", "gov-v0.2", r, [0.5] * N10,
+                                        [1000] * N10, l5=True), b)
+          for r in phase5.L2_REFERENCES}
+    with pytest.raises(runner.RunError, match="L5"):
+        phase5.verdicts({**ev, "L2": {**ev["L2"], "gov-v0.2": l2}})
+
+
+def test_margins_read_values_on_the_boundary_as_on_it():                       # T13 PRIORITY
+    """A bound or difference that is ±0.02 up to float error (0.07 - 0.05 is
+    0.020000000000000004) is read at 1e-9: on the boundary, so neither above nor below it."""
+    up = 0.07 - 0.05
+    assert up > 0.02 and (0.05 - 0.07) < -0.02 and (0.1 - 0.12) > -0.02    # the float error
+    ok, why = phase5.beats(block(up), [], None)
+    assert not ok and "not above +0.02" in why
+    ok, _ = phase5.beats(block(0.05), [block(-0.04, diff=0.05 - 0.07, name="gov-rules")], None)
+    assert ok                                         # a loss of 0.02 is no loss
+    ok, why = phase5.beats(block(0.1 - 0.12), [], {"median_a": 1000, "median_b": 800})
+    assert not ok and "not above -0.02" in why        # the token route needs above -0.02
+    ok, _ = phase5.beats(block(-0.01), [], {"median_a": 1000, "median_b": 1000 * (0.7 + 0.1)})
+    assert ok                                         # 800.0000000000001 tokens is 0.8 x
+
+
+def test_bootstrap_bounds_on_the_boundary(tmp_path):                           # T13 PRIORITY
+    """Constant per-item values 0.02 apart give a difference and both percentiles on +0.02
+    up to float error: the accuracy route does not pass."""
+    c = phase5.compare(fake_p5_run(tmp_path, "gov-rules", "p4-unit-search", [0.05] * N10,
+                                   [1] * N10),
+                       fake_p5_run(tmp_path, "gov-rules", "p5-pages", [0.07] * N10, [1] * N10))
+    m = c["metrics"]["recall"]
+    assert m["ci"][0] > 0.02 and m["diff"] > 0.02         # float error above the boundary
+    ok, why = phase5.beats(c, [], None)
+    assert not ok and "not above +0.02" in why
