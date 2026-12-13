@@ -380,20 +380,25 @@
     ]
    },
    "G_answerable": {
-    "answerable": 64,
+    "answerable": 80,
+    "before": {
+     "answerable": 64,
+     "n": 80,
+     "within_caps": 41
+    },
     "by_template": {
      "agency_part": {
-      "answerable": 0,
+      "answerable": 11,
       "n": 11,
       "within_caps": 0
      },
      "amends_between": {
-      "answerable": 7,
+      "answerable": 11,
       "n": 11,
       "within_caps": 7
      },
      "asof_cites": {
-      "answerable": 13,
+      "answerable": 14,
       "n": 14,
       "within_caps": 13
      },
@@ -423,8 +428,13 @@
       "within_caps": 0
      }
     },
+    "caps": "2 replies of 3 tool calls, then the answer",
+    "command": "adr-eval golden graph --answerable --corpus gov --store .cache/store-p2/gov",
     "items": "draw_items test split (unphrased)",
     "n": 80,
+    "reads": "as the G graph arm's agent (user:auditor, ACL on): every result cut at result_chars, only whole lines read; a paged call read page after page through next_cursor, and when a page is cut, that call is paid and the call read again from the start at the largest limit whose every page is read whole",
+    "rendering": "compact graph rendering: header line first (counts, limit, next_cursor), one line per edge or hop with the other end's id, labels, shown attrs, place and the edge's first evidence and times",
+    "result_chars": 8000,
     "within_caps": 41
    },
    "K0_draws": {
@@ -808,10 +818,15 @@
     ]
    },
    "G_answerable": {
-    "answerable": 23,
+    "answerable": 58,
+    "before": {
+     "answerable": 23,
+     "n": 58,
+     "within_caps": 23
+    },
     "by_template": {
      "author_topic_papers": {
-      "answerable": 0,
+      "answerable": 8,
       "n": 8,
       "within_caps": 0
      },
@@ -821,7 +836,7 @@
       "within_caps": 10
      },
      "citing_in_topic": {
-      "answerable": 0,
+      "answerable": 14,
       "n": 14,
       "within_caps": 0
      },
@@ -831,13 +846,18 @@
       "within_caps": 13
      },
      "topics_both": {
-      "answerable": 0,
+      "answerable": 13,
       "n": 13,
       "within_caps": 0
      }
     },
+    "caps": "2 replies of 3 tool calls, then the answer",
+    "command": "adr-eval golden graph --answerable --corpus research --store .cache/store-p2/research",
     "items": "draw_items test split (unphrased)",
     "n": 58,
+    "reads": "as the G graph arm's agent (user:auditor, ACL on): every result cut at result_chars, only whole lines read; a paged call read page after page through next_cursor, and when a page is cut, that call is paid and the call read again from the start at the largest limit whose every page is read whole",
+    "rendering": "compact graph rendering: header line first (counts, limit, next_cursor), one line per edge or hop with the other end's id, labels, shown attrs, place and the edge's first evidence and times",
+    "result_chars": 8000,
     "within_caps": 23
    },
    "K0_draws": {

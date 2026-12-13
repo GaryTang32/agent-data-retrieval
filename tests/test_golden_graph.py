@@ -609,7 +609,43 @@ def test_gen_is_byte_stable_from_cache_with_zero_calls(gov_store, tmp_path, monk
     assert code == 1 and f"{rows[0]['item_id']}: gold" in err
 
 
+def test_answerable_command_prints_totals_only(tmp_path, monkeypatch, capsys):
+    """`adr-eval golden graph --answerable`: the test draws counted as the agent's caller with
+    the ACL layer (`graph_plans.answerable`), totals and per-template counts printed, no item id;
+    a stale ACL is an error, never a count of zero."""
+    from adr_eval import agent5
+    from adr_store import acl
+    from tests.store.graph_fixtures import make_gov_graph_store
+
+    counts(monkeypatch, ONE_EACH_GOV)
+    store = make_gov_graph_store(tmp_path / "gov")
+    config = store.path.parent / f"{store.path.name}-acl"
+    args = ("graph", "--answerable", "--corpus", "gov", "--store", store.path)
+    code, out, err = golden(capsys, *args)
+    assert code == 2 and "access denied (F3)" in err                  # synced at T0: stale
+    acl.sync(store.path, config / "directory.json", config / "policy.json", clock=acl.utc_now)
+    code, out, err = golden(capsys, *args)
+    assert code == 0, err
+    items = [i for i in draw_items("gov", store) if i.split == "test"]
+    assert items
+    want = graph_plans.answerable_totals(graph_plans.answerable(
+        Tools(store.path, acl=True, caller=agent5.CALLER), items))
+    lines = out.splitlines()
+    assert lines[0].endswith(f": {want['answerable']} of {want['n']} answerable, "
+                             f"{want['within_caps']} within the caps (2 replies of 3 tool "
+                             f"calls, then the answer)")
+    assert lines[1:] == [f"  {t}: {x['answerable']} answerable, {x['within_caps']} within the "
+                         f"caps, n {x['n']}" for t, x in want["by_template"].items()]
+    assert not any(i.item_id in out for i in items)
+    assert set(want) == {"n", "answerable", "within_caps", "by_template"}
+
+
 @pytest.mark.parametrize("args,message", [
+    (("graph", "--answerable", "--corpus", "gov", "--store", "s", "--max-calls", "1"),
+     "golden --answerable makes no model calls"),
+    (("graph", "--answerable", "--corpus", "gov", "--store", "s", "--plans"), "--plans"),
+    (("graph", "--answerable", "--store", "s"), "golden graph --answerable needs --corpus"),
+    (("gov", "--answerable"), "--answerable is an option of `golden graph` only"),
     (("graph", "--gen", "--corpus", "gov", "--store", "s", "--generator", "p"),
      "needs --max-calls"),
     (("graph", "--gen", "--store", "s", "--generator", "p", "--max-calls", "1"),

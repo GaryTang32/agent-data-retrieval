@@ -227,3 +227,23 @@ def test_k0_on_the_draws(corpus):
                            .read_text(encoding="utf-8"))["corpora"][corpus]["K0_draws"]
     assert got["share"] >= 0.98
     assert {k: got[k] for k in ("n", "exact")} == {k: committed[k] for k in ("n", "exact")}
+
+
+@pytest.mark.parametrize("corpus", ("gov", "research"))
+def test_g_answerable_on_the_draws(corpus):
+    """The committed G answerability (`adr-eval golden graph --answerable`, no model call) is
+    the store's: the test draws run as the G graph arm's agent reads them (the compact
+    rendering cut at the agent's window, pages through the cursor, a smaller limit when a page
+    is cut), as the agent's caller with the ACL layer. Totals and per-template counts only."""
+    from adr_eval import agent5
+    from adr_eval.golden import graph as gg
+    from adr_eval.golden import graph_plans as gp
+    from adr_store.tools import Tools
+
+    path = store_path(corpus)
+    items = [i for i in gg.draw_items(corpus, Store.open(path)) if i.split == "test"]
+    got = gp.answerable_totals(gp.answerable(Tools(path, acl=True, caller=agent5.CALLER), items))
+    committed = json.loads((REPO / "results" / "phase5" / "realdata.json")
+                           .read_text(encoding="utf-8"))["corpora"][corpus]["G_answerable"]
+    assert {k: committed[k] for k in got} == got
+    assert committed["result_chars"] == agent5.RESULT_CHARS

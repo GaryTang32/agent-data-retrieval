@@ -542,6 +542,36 @@ def _golden_graph_verify(a: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
+def _golden_answerable(a: argparse.Namespace) -> int:
+    """`adr-eval golden graph --answerable --corpus C --store S`: how many test items of the
+    graph golden draw (`golden.graph.draw_items`, unphrased: Task 15's phrasing may redraw some)
+    the G graph arm could answer from what its tool results show, and how many within its caps
+    (`golden.graph_plans.answerable`), run as the agent's caller with the ACL layer on the
+    store's graph/HEAD. Prints totals and per-template counts only. No model call."""
+    from adr_eval import agent5
+    from adr_eval.golden import graph as gg
+    from adr_eval.golden import graph_plans
+    from adr_store.store import Store
+    from adr_store.tools import AccessDenied, Tools
+
+    store = Store.open(a.store[0])
+    items = [i for i in gg.draw_items(a.graph_corpus, store) if i.split == "test"]
+    tools = Tools(store.path, acl=True, caller=agent5.CALLER)
+    try:
+        result = graph_plans.answerable_totals(graph_plans.answerable(tools, items))
+    except AccessDenied as e:
+        raise runner.RunError(f"{e} (the count runs as {agent5.CALLER} with the ACL layer)"
+                              ) from e
+    print(f"{a.graph_corpus}-graph test draws, as {agent5.CALLER} at window "
+          f"{agent5.RESULT_CHARS:,}: {result['answerable']} of {result['n']} answerable, "
+          f"{result['within_caps']} within the caps ({agent5.G_MAX_CALLS - 1} replies of "
+          f"{agent5.MAX_TOOL_CALLS} tool calls, then the answer)")
+    for t, x in result["by_template"].items():
+        print(f"  {t}: {x['answerable']} answerable, {x['within_caps']} within the caps, "
+              f"n {x['n']}")
+    return 0
+
+
 def _golden_tables_gen(a: argparse.Namespace) -> int:
     """`adr-eval golden tables --gen --store S --facts ID --generator P --max-calls N`: the
     gov-tables v0.1 items from the second-pass facts `ID` of store `S`, phrased by profile `P`
@@ -2774,10 +2804,15 @@ def _parser() -> argparse.ArgumentParser:
                         f"'procedures' for gov- and bench-procedures v0.1 (--gen only, with "
                         f"--store GOV --store BENCH, --generator and --max-calls), "
                         f"{GRAPH_GOLDEN!r} for gov-graph and research-graph v0.1 (--corpus and "
-                        f"--store; --gen with --generator and --max-calls, --verify [--plans])")
+                        f"--store; --gen with --generator and --max-calls, --verify [--plans], "
+                        f"--answerable)")
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--gen", action="store_const", const=_golden_gen, dest="fn")
     mode.add_argument("--verify", action="store_const", const=_golden_verify, dest="fn")
+    mode.add_argument("--answerable", action="store_const", const=_golden_answerable,
+                      dest="fn", help="golden graph: how many test draws the G graph arm could "
+                                      "answer from what its tools show, and within its caps "
+                                      "(totals only; no model call)")
     p.add_argument("--overwrite", action="store_true",
                    help="with --gen: replace an existing (frozen) items.jsonl")
     p.add_argument("--store", type=Path, action="append", default=None,
@@ -3342,12 +3377,12 @@ def main(argv: list[str] | None = None) -> int:
         if a.fn is _golden_gen:
             need += (("--generator", a.generator), ("--max-calls", a.max_calls))
         missing = [f for f, v in need if v is None]
+        flag = {_golden_gen: "--gen", _golden_verify: "--verify"}.get(a.fn, "--answerable")
         if missing:
-            ap.error(f"golden graph {'--gen' if a.fn is _golden_gen else '--verify'} needs "
-                     f"{', '.join(missing)}")
+            ap.error(f"golden graph {flag} needs {', '.join(missing)}")
         if len(a.store) != 1:
             ap.error("golden graph takes one --store")
-        if a.plans and a.fn is _golden_gen:
+        if a.plans and a.fn is not _golden_verify:
             ap.error("--plans is an option of `golden graph --verify` only")
         if a.facts is not None:
             ap.error("--facts is not an option of golden graph")
@@ -3359,6 +3394,8 @@ def main(argv: list[str] | None = None) -> int:
             ap.error("golden graph makes no judge call; remove --judge")
         if a.max_calls is not None and a.max_calls < 0:
             ap.error("--max-calls must not be negative")
+    elif a.command == "golden" and a.fn is _golden_answerable:
+        ap.error("--answerable is an option of `golden graph` only")
     elif a.command == "golden" and (a.store is not None or a.facts is not None
                                     or a.limit is not None):
         ap.error("--store and --facts are options of `golden tables`, `golden rules` and "
@@ -3366,12 +3403,13 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == "golden" and a.corpus != GRAPH_GOLDEN and (a.graph_corpus is not None
                                                                or a.plans):
         ap.error("--corpus and --plans are options of `golden graph` only")
-    if a.command == "golden" and a.fn is _golden_verify:
+    if a.command == "golden" and a.fn in (_golden_verify, _golden_answerable):
         given = [f for f, v in (("--generator", a.generator), ("--judge", a.judge),
                                 ("--max-calls", a.max_calls),
                                 ("--overwrite", a.overwrite or None)) if v is not None]
+        flag = "--verify" if a.fn is _golden_verify else "--answerable"
         if given:
-            ap.error(f"golden --verify makes no model calls; remove {', '.join(given)} "
+            ap.error(f"golden {flag} makes no model calls; remove {', '.join(given)} "
                      f"(used only with --gen)")
     try:
         if getattr(a, "corpus", None):
