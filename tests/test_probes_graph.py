@@ -689,3 +689,21 @@ def test_a_page_counting_a_hidden_neighbour_differs_in_count():
 
     assert pg._counts(page(3)) != pg._counts(page(4))
     assert pg._payload(page(3, limit=1)) == pg._payload(page(3, limit=2))
+
+
+def test_the_draws_exercise_limits_and_cursors_across_limits(store):
+    """The compact rendering's `limit`: the leak probes and the equivalence calls draw it for
+    graph_find, graph_neighbors and graph_paths, and some calls reuse a cursor of one limit
+    with another (a first page at limit 1 gives cursor "1"; the call takes it at limit 2)."""
+    ctx = pg.graph_context(store.path)
+    leaks = [c for p in pg.leak_probes(ctx, 60) for c in p.call["calls"]]
+    eq = [r["call"] for r in pg.equivalence_calls(ctx, 105)]
+    for calls in (leaks, eq):
+        for tool in ("graph_find", "graph_neighbors", "graph_paths"):
+            limited = [c["args"] for c in calls if c["tool"] == tool and "limit" in c["args"]]
+            assert limited, tool
+            top = {"graph_find": tg.FIND_LIMIT, "graph_neighbors": tg.NEIGHBOR_PAGE,
+                   "graph_paths": tg.PATH_PAGE}[tool]
+            assert all(1 <= a["limit"] < top for a in limited)
+            if tool != "graph_find":       # a cursor no page of this limit gives
+                assert any("cursor" in a and int(a["cursor"]) % a["limit"] for a in limited), tool

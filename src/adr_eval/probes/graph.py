@@ -87,7 +87,8 @@ document: among the callers and hidden documents that have one, a node the docum
 visible document and an edge with a visible end, when it has them (paths start at the visible
 end). The calls name what the hidden document states: its labels, node ids, edges, its title (the
 document node's labels and its text's first line), with `include_superseded`, `history=True`
-neighbours, `known_at`, a second page (`cursor`), typed walks and paths, and `related` by node
+neighbours, `known_at`, a page size (`limit`) and a second page (`cursor`, the one a limit-1
+page gives, taken at limit 2), typed walks and paths, and `related` by node
 and by text (`variant`, cycled with `k`). Leak kinds (`check_leak`), each True,
 False or None (not applicable), judged against the reference: `id_outside_view` (a node id of a
 hidden node, or a document id or 12+ hex characters beginning one of a hidden document, in the
@@ -109,7 +110,8 @@ Call `i` is of view `i mod |views|` and of the tool of slot `i div |views|` (the
 on a node drawn by seeded hash from the nodes the view sees (two calls in three) or from all
 nodes (the third: hidden and absent nodes must give the same refusal), with arguments (a label or
 the id as text, `kinds`, a predicate of one of the node's edges, a direction, `history`, a
-cursor, `k`, a path's end and `max_hops`) and filters (default, `include_superseded`, an `as_of`
+cursor, a `limit` (with a cursor, mostly one other than the limit that cursor's page had),
+`k`, a path's end and `max_hops`) and filters (default, `include_superseded`, an `as_of`
 date at a valid-time boundary, or `known_at`) by seeded hash. Results must be identical. The
 summary splits the answered calls into empty and non-empty (`GraphTool.content`: the result list
 that holds what was found).
@@ -466,7 +468,7 @@ def _leak_find(d: Draw) -> list[dict]:
         return [{"text": d.label}, {"text": d.label, **WIDE}]
     if v == 1:
         return [{"text": d.label, "kinds": [d.node.kind], **WIDE}, {"text": d.node.node_id}]
-    return [{"text": d.title or d.label, **WIDE}, {"text": d.label.lower(), **WIDE}]
+    return [{"text": d.title or d.label, **WIDE}, {"text": d.label.lower(), "limit": 1, **WIDE}]
 
 
 def _leak_neighbors(d: Draw) -> list[dict]:
@@ -476,8 +478,9 @@ def _leak_neighbors(d: Draw) -> list[dict]:
                 {"node": d.other, "direction": "both", "history": True, **WIDE}]
     if v == 1:
         preds = {"predicates": [d.edge.predicate]} if d.edge is not None else {}
-        return [{"node": d.other, **preds, "direction": "both", **WIDE},
-                {"node": d.other, "direction": "both", "cursor": "1", **WIDE}]
+        # a first page at limit 1 (its cursor is "1"), then that cursor at limit 2
+        return [{"node": d.other, **preds, "direction": "both", "limit": 1, **WIDE},
+                {"node": d.other, "direction": "both", "cursor": "1", "limit": 2, **WIDE}]
     return [{"node": d.other, "direction": "in", "history": True},
             {"node": n, "direction": "both", "known_at": d.ctx.seq, **WIDE}]
 
@@ -496,10 +499,11 @@ def _leak_paths(d: Draw) -> list[dict]:
         return [{"start": s, "predicates": [p, f"^{p}"], "end": t, "max_hops": 3, **WIDE},
                 {"start": t, "predicates": [p, f"^{p}"], "end": s, "max_hops": 2, **WIDE}]
     if v == 1:
-        return [{"start": s, "predicates": [fwd], **WIDE},
+        return [{"start": s, "predicates": [fwd], "limit": 1, **WIDE},
                 {"start": t, "predicates": [back], **WIDE}]
     return [{"start": s, "predicates": [fwd, back, fwd], **WIDE},
-            {"start": s, "predicates": [p, f"^{p}"], "end": t, "cursor": "1", **WIDE}]
+            {"start": s, "predicates": [p, f"^{p}"], "end": t, "cursor": "1", "limit": 2,
+             **WIDE}]
 
 
 def _leak_related(d: Draw) -> list[dict]:
@@ -515,7 +519,8 @@ def _leak_related(d: Draw) -> list[dict]:
 def _eq_find(ctx: GraphContext, n: Node, pick: _Pick) -> dict:
     text = n.node_id if pick.n("id") % 5 == 0 else pick.of(list(n.labels) or [n.node_id],
                                                          "label")
-    return {"text": text, **({"kinds": [n.kind]} if pick.n("kinds") % 3 == 0 else {})}
+    return {"text": text, **({"kinds": [n.kind]} if pick.n("kinds") % 3 == 0 else {}),
+            **({"limit": 1 + pick.n("size") % 3} if pick.n("limit") % 4 == 0 else {})}
 
 
 def _eq_neighbors(ctx: GraphContext, n: Node, pick: _Pick) -> dict:
@@ -527,7 +532,7 @@ def _eq_neighbors(ctx: GraphContext, n: Node, pick: _Pick) -> dict:
         args["history"] = True
     if pick.n("cursor") % 5 == 0:
         args["cursor"] = str(1 + pick.n("offset") % 3)
-    return args
+    return {**args, **_eq_limit(args, pick, 4)}
 
 
 def _eq_paths(ctx: GraphContext, n: Node, pick: _Pick) -> dict:
@@ -538,16 +543,27 @@ def _eq_paths(ctx: GraphContext, n: Node, pick: _Pick) -> dict:
     p, other = _predicate_at(e, n.node_id), e.dst if e.src == n.node_id else e.src
     shape = pick.n("shape") % 4
     if shape == 0:
-        return {"start": n.node_id, "predicates": [p]}
-    if shape == 1:
+        args = {"start": n.node_id, "predicates": [p]}
+    elif shape == 1:
         q = pick.of(ctx.edges_by_node.get(other, [e]), "next")
-        return {"start": n.node_id, "predicates": [p, _predicate_at(q, other)]}
-    args = {"start": n.node_id, "predicates": sorted({e.predicate, f"^{e.predicate}"}),
-            "end": other if shape == 2 else pick.of(sorted(ctx.graph.nodes), "end"),
-            "max_hops": 1 + pick.n("hops") % tg.MAX_HOPS}
-    if pick.n("cursor") % 5 == 0:
-        args["cursor"] = "1"
-    return args
+        args = {"start": n.node_id, "predicates": [p, _predicate_at(q, other)]}
+    else:
+        args = {"start": n.node_id, "predicates": sorted({e.predicate, f"^{e.predicate}"}),
+                "end": other if shape == 2 else pick.of(sorted(ctx.graph.nodes), "end"),
+                "max_hops": 1 + pick.n("hops") % tg.MAX_HOPS}
+        if pick.n("cursor") % 5 == 0:
+            args["cursor"] = "1"
+    return {**args, **_eq_limit(args, pick, 3)}
+
+
+def _eq_limit(args: dict, pick: _Pick, most: int) -> dict:
+    """A `limit` for one call in three (1 to `most`); with a cursor, for two calls in three,
+    and other than 1, so the cursor of a limit-1 page is reused at another limit."""
+    if "cursor" in args and pick.n("limit") % 3 != 0:
+        return {"limit": 2 + pick.n("size") % (most - 1)}
+    if pick.n("limit") % 3 == 0:
+        return {"limit": 1 + pick.n("size") % most}
+    return {}
 
 
 def _eq_related(ctx: GraphContext, n: Node, pick: _Pick) -> dict:

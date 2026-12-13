@@ -41,7 +41,9 @@ attrs; the header's next cursor). A paged call is read page after page through t
 a page is cut, the agent pays that call and reads the call again from the start at the largest
 `limit` whose every page it reads whole (`fitting_limit`). The calls count against the agent's
 caps (`within_caps`: `agent5.G_MAX_CALLS` - 1 replies of `agent5.MAX_TOOL_CALLS` calls, the last
-reply giving the answer).
+reply giving the answer; `by_reply_cap`: the same at larger caps, measurement only). Without the
+caps (`answerable_uncapped`) the count is an upper bound: any number of calls, and the page size
+picked knowing every page.
 """
 
 from __future__ import annotations
@@ -54,8 +56,8 @@ from adr_eval.golden.graph import GraphItem, answer_key
 from adr_store.store import StoreError
 from adr_store.tools import AccessDenied, ToolError, Tools
 
-__all__ = ["OUT_ROOT", "answerable", "answerable_totals", "execute_plan", "fitting_limit", "k0",
-           "plan_calls", "write_k0"]
+__all__ = ["OUT_ROOT", "REPLY_CAPS", "answerable", "answerable_totals", "execute_plan",
+           "fitting_limit", "k0", "plan_calls", "write_k0"]
 
 OUT_ROOT = Path("runs")      # where `adr-eval golden graph --verify --plans` writes K0 (local)
 
@@ -480,23 +482,31 @@ def _rounds(steps: list[tuple[list[int], list[int]]], per_round: int) -> int:
     return max(ends, default=0)
 
 
+# the reply caps `answerable` gives within-caps answerability at (`by_reply_cap`): the agent's
+# own (`agent5.G_MAX_CALLS`, 3) and larger ones, for deciding the cap; measurement only
+REPLY_CAPS = (3, 4, 5, 6)
+
+
 def answerable(tools: Tools, items: list[GraphItem]) -> dict:
     """How many items the G graph arm could answer from what its tool results show (FR1, the
     compact rendering). Each item's plan runs through `tools` as an agent would read it
     (`_agent_reads`: pages through next_cursor, a smaller limit when a page is cut; every
-    result cut to what its rendering shows, `_shown`), and is answerable when its answer is
-    `gold_ids` exactly; `within_caps` when, besides, those calls fit in `agent5.G_MAX_CALLS` -
-    1 replies of `agent5.MAX_TOOL_CALLS` calls (the last reply gives the answer; `_rounds`).
-    {n, answerable, within_caps, by_template: {template: {n, answerable, within_caps}}, items:
-    {item id: {answerable, replies, tool_calls}}} (local: it names item ids). A tool error
+    result cut to what its rendering shows, `_shown`). `answerable_uncapped`: its answer is
+    `gold_ids` exactly, with no bound on the calls (and the page size chosen knowing every
+    page): an upper bound. `within_caps`: besides, its calls fit in `agent5.G_MAX_CALLS` - 1
+    replies of `agent5.MAX_TOOL_CALLS` calls (the last reply gives the answer; `_rounds`).
+    `by_reply_cap`: the same at each cap of `REPLY_CAPS` replies an item (measurement only),
+    with the worst-case model calls an arm needs for the items at that cap (items × cap, as
+    §15 sized 440 on 144 × 3). {n, within_caps, answerable_uncapped, by_template: {template:
+    {n, within_caps, answerable_uncapped}}, by_reply_cap: {cap: {within_caps,
+    worst_case_calls, by_template: {template: within_caps}}}, items: {item id:
+    {answerable_uncapped, replies, tool_calls}}} (local: it names item ids). A tool error
     leaves the item unanswerable; an ACL denial (`AccessDenied`) is raised."""
     from adr_eval import agent5
 
     out: dict[str, dict] = {}
-    by_template: dict[str, dict] = {}
+    template: dict[str, str] = {}
     for item in sorted(items, key=lambda i: i.item_id):
-        t = by_template.setdefault(item.template, {"n": 0, "answerable": 0, "within_caps": 0})
-        t["n"] += 1
         steps: list[list[Hit]] = []
         sched: list[tuple[list[int], list[int]]] = []
         try:
@@ -512,21 +522,37 @@ def answerable(tools: Tools, items: list[GraphItem]) -> dict:
             raise
         except (ToolError, StoreError):
             ok = False
-        replies = _rounds(sched, agent5.MAX_TOOL_CALLS)
-        fits = ok and replies <= agent5.G_MAX_CALLS - 1
-        t["answerable"] += ok
-        t["within_caps"] += fits
-        out[item.item_id] = {"answerable": ok, "replies": replies,
+        template[item.item_id] = item.template
+        out[item.item_id] = {"answerable_uncapped": ok,
+                             "replies": _rounds(sched, agent5.MAX_TOOL_CALLS),
                              "tool_calls": sum(sum(c) for _, c in sched)}
-    return {"n": len(items), "answerable": sum(v["answerable"] for v in out.values()),
-            "within_caps": sum(v["answerable"] and v["replies"] <= agent5.G_MAX_CALLS - 1
-                               for v in out.values()),
-            "by_template": dict(sorted(by_template.items())), "items": out}
+
+    def within(cap: int, ids) -> int:
+        return sum(out[i]["answerable_uncapped"] and out[i]["replies"] <= cap - 1 for i in ids)
+
+    groups: dict[str, list[str]] = {}
+    for i, t in template.items():
+        groups.setdefault(t, []).append(i)
+    groups = dict(sorted(groups.items()))
+    cap = agent5.G_MAX_CALLS
+    return {"n": len(items), "within_caps": within(cap, out),
+            "answerable_uncapped": sum(v["answerable_uncapped"] for v in out.values()),
+            "by_template": {t: {"n": len(ids), "within_caps": within(cap, ids),
+                                "answerable_uncapped": sum(out[i]["answerable_uncapped"]
+                                                           for i in ids)}
+                            for t, ids in groups.items()},
+            "by_reply_cap": {str(c): {"within_caps": within(c, out),
+                                      "worst_case_calls": len(items) * c,
+                                      "by_template": {t: within(c, ids)
+                                                      for t, ids in groups.items()}}
+                             for c in REPLY_CAPS},
+            "items": out}
 
 
 def answerable_totals(result: dict) -> dict:
     """The totals of an `answerable` result, without item ids (what may be committed)."""
-    return {k: result[k] for k in ("n", "answerable", "within_caps", "by_template")}
+    return {k: result[k] for k in ("n", "within_caps", "answerable_uncapped", "by_template",
+                                   "by_reply_cap")}
 
 
 def write_k0(result: dict, corpus: str, out_root: Path | None = None) -> Path:

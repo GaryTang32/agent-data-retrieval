@@ -402,6 +402,10 @@ def test_renderings_put_the_page_first_and_one_row_per_edge_or_hop(gov_store):  
     cut = t.graph_find("Drawbridge Operation Regulation; Smith River, NC", limit=1)
     assert mcp_server.render("graph_find", cut).splitlines()[0].startswith(
         "1 node(s) (limit 1), more matched: raise limit (up to 20) or give kinds; ")
+    # at the top limit there is no larger one to ask for
+    top = dataclasses.replace(cut, limit=tg.FIND_LIMIT)
+    assert mcp_server.render("graph_find", top).splitlines()[0].startswith(
+        f"1 node(s) (limit {tg.FIND_LIMIT}), more matched: give kinds; ")
 
 
 def test_unknown_and_hidden_nodes_get_one_message_and_are_logged(gov_store):

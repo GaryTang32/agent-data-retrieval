@@ -116,10 +116,16 @@ def test_mcp_serves_the_four_graph_tools_with_handles(gov_store, servers, tmp_pa
         assert (limit["minimum"], limit["maximum"], limit["default"]) == (1, top, top)
         assert "limit" in limit["description"] and "limit" in listed[name].description
         assert "first line" in listed[name].description       # the header comes first
-    for name in ("graph_neighbors", "graph_paths"):
-        assert {"next_cursor", "first evidence", "one line per"} <= {
-            x for x in ("next_cursor", "first evidence", "one line per")
-            if x in listed[name].description}
+    # what each description promises of the text: the header first, then one line a row
+    promises = {"graph_find": ("first line", "whether more matched", "one node a line",
+                               "match type", "first evidence"),
+                "graph_neighbors": ("first line", "next_cursor", "one line per edge",
+                                    "first evidence", "(ev [start:end])", "(rec)"),
+                "graph_paths": ("first line", "next_cursor", "one line per hop", "path.hop",
+                                "first evidence", "(ev)")}
+    for name, said in promises.items():
+        desc = " ".join(listed[name].description.split())
+        assert all(x in desc for x in said), name
     p = py(gov_store)
     for name, args, kwargs in FIXED:
         assert outcome(getattr(m, name), args, kwargs) == outcome(

@@ -407,9 +407,9 @@ def test_answerable_reads_only_what_the_graph_arm_is_shown(gov_store, research_s
     for corpus, store in (("gov", gov_store), ("research", research_store)):
         items = draw_items(corpus, store)
         got = graph_plans.answerable(Tools(store.path), items)
-        assert got["n"] == got["answerable"] == len(items), corpus
+        assert got["n"] == got["answerable_uncapped"] == len(items), corpus
         by = got["by_template"]
-        assert all(v["answerable"] == 1 for v in by.values())
+        assert all(v["answerable_uncapped"] == 1 for v in by.values())
         assert got["within_caps"] == sum(v["within_caps"] for v in by.values())
         for t in ("amends_between", "docket_predecessor", "agency_part", "cites_out",
                   "coauthored", "author_venues", "author_topic_papers"):
@@ -419,7 +419,7 @@ def test_answerable_reads_only_what_the_graph_arm_is_shown(gov_store, research_s
     items = draw_items("gov", gov_store)
     monkeypatch.setattr(agent5, "RESULT_CHARS", 60)       # not even the header line whole
     got = graph_plans.answerable(Tools(gov_store.path), items)
-    assert got["answerable"] == 0
+    assert got["answerable_uncapped"] == 0
 
 
 def test_answerable_pages_with_a_smaller_limit_when_a_page_is_cut(gov_store, research_store,
@@ -437,7 +437,7 @@ def test_answerable_pages_with_a_smaller_limit_when_a_page_is_cut(gov_store, res
         narrow = graph_plans.answerable(Tools(store.path), items)
         monkeypatch.undo()
         counts(monkeypatch, ONE_EACH_GOV, ONE_EACH_RESEARCH)
-        assert narrow["answerable"] == wide["answerable"] == len(items), corpus
+        assert narrow["answerable_uncapped"] == wide["answerable_uncapped"] == len(items), corpus
         calls = [sum(v["tool_calls"] for v in r["items"].values()) for r in (wide, narrow)]
         assert calls[1] > calls[0], corpus
         assert narrow["within_caps"] < wide["within_caps"], corpus
@@ -484,6 +484,31 @@ def test_an_agent_reads_a_cut_page_again_at_the_largest_limit_that_fits(gov_stor
     assert shown.edges == [] and shown.next_cursor == one.next_cursor == "1"
     assert "next_cursor: 1" in header and mcp_server._render_graph(
         "graph_neighbors", one)[0] == header
+
+
+def test_answerable_gives_the_curve_over_reply_caps(gov_store, monkeypatch):
+    """`by_reply_cap`: within-caps answerability at 3 (the agent's cap), 4, 5 and 6 replies
+    an item, each reply of `MAX_TOOL_CALLS` calls and the last giving the answer; measurement
+    only (the agent's caps stay). The cap of 3 is `within_caps`; a larger cap never counts
+    fewer; none counts more than `answerable_uncapped`; worst-case calls are n × cap."""
+    from adr_eval import agent5
+
+    counts(monkeypatch, ONE_EACH_GOV)
+    items = draw_items("gov", gov_store)
+    got = graph_plans.answerable(Tools(gov_store.path), items)
+    curve = got["by_reply_cap"]
+    assert list(curve) == ["3", "4", "5", "6"] == [str(c) for c in graph_plans.REPLY_CAPS]
+    assert curve["3"]["within_caps"] == got["within_caps"]
+    assert curve["3"]["by_template"] == {t: x["within_caps"]
+                                         for t, x in got["by_template"].items()}
+    totals = [curve[c]["within_caps"] for c in curve]
+    assert totals == sorted(totals) and totals[-1] <= got["answerable_uncapped"]
+    assert totals[-1] > totals[0]          # exception_then_cites, waterway_sections need 4
+    for c, x in curve.items():
+        assert x["worst_case_calls"] == len(items) * int(c)
+        assert x["within_caps"] == sum(v["answerable_uncapped"] and v["replies"] <= int(c) - 1
+                                       for v in got["items"].values())
+    assert (agent5.G_MAX_CALLS, agent5.MAX_TOOL_CALLS) == (3, 3)      # unchanged
 
 
 def test_rounds_schedule_dependent_calls_in_later_replies():
@@ -631,13 +656,24 @@ def test_answerable_command_prints_totals_only(tmp_path, monkeypatch, capsys):
     want = graph_plans.answerable_totals(graph_plans.answerable(
         Tools(store.path, acl=True, caller=agent5.CALLER), items))
     lines = out.splitlines()
-    assert lines[0].endswith(f": {want['answerable']} of {want['n']} answerable, "
-                             f"{want['within_caps']} within the caps (2 replies of 3 tool "
-                             f"calls, then the answer)")
-    assert lines[1:] == [f"  {t}: {x['answerable']} answerable, {x['within_caps']} within the "
-                         f"caps, n {x['n']}" for t, x in want["by_template"].items()]
+    n, tpl = want["n"], want["by_template"]
+    assert lines[0].endswith(f": {want['within_caps']} of {n} within the caps (2 replies of 3 "
+                             f"tool calls, then the answer); {want['answerable_uncapped']} of "
+                             f"{n} answerable uncapped (any number of calls, page size chosen "
+                             f"knowing every page: an upper bound)")
+    assert lines[1:1 + len(tpl)] == [
+        f"  {t}: {x['within_caps']} within the caps, {x['answerable_uncapped']} uncapped, n "
+        f"{x['n']}" for t, x in tpl.items()]
+    rest = lines[1 + len(tpl):]
+    assert rest[0] == ("within the caps at a cap of R replies an item (3 tool calls a reply, "
+                       "the last reply giving the answer; measurement only):")
+    assert rest[1:] == [
+        f"  R={c}: {x['within_caps']} of {n}; worst case {x['worst_case_calls']} model calls; "
+        + ", ".join(f"{t} {k}" for t, k in x["by_template"].items())
+        for c, x in want["by_reply_cap"].items()]
     assert not any(i.item_id in out for i in items)
-    assert set(want) == {"n", "answerable", "within_caps", "by_template"}
+    assert set(want) == {"n", "answerable_uncapped", "within_caps", "by_template",
+                         "by_reply_cap"}
 
 
 @pytest.mark.parametrize("args,message", [

@@ -545,9 +545,10 @@ def _golden_graph_verify(a: argparse.Namespace) -> int:
 def _golden_answerable(a: argparse.Namespace) -> int:
     """`adr-eval golden graph --answerable --corpus C --store S`: how many test items of the
     graph golden draw (`golden.graph.draw_items`, unphrased: Task 15's phrasing may redraw some)
-    the G graph arm could answer from what its tool results show, and how many within its caps
-    (`golden.graph_plans.answerable`), run as the agent's caller with the ACL layer on the
-    store's graph/HEAD. Prints totals and per-template counts only. No model call."""
+    the G graph arm could answer from what its tool results show within its caps, without them
+    (an upper bound) and at larger reply caps (`golden.graph_plans.answerable`), run as the
+    agent's caller with the ACL layer on the store's graph/HEAD. Prints totals and
+    per-template counts only. No model call."""
     from adr_eval import agent5
     from adr_eval.golden import graph as gg
     from adr_eval.golden import graph_plans
@@ -562,13 +563,20 @@ def _golden_answerable(a: argparse.Namespace) -> int:
     except AccessDenied as e:
         raise runner.RunError(f"{e} (the count runs as {agent5.CALLER} with the ACL layer)"
                               ) from e
+    n = result["n"]
     print(f"{a.graph_corpus}-graph test draws, as {agent5.CALLER} at window "
-          f"{agent5.RESULT_CHARS:,}: {result['answerable']} of {result['n']} answerable, "
-          f"{result['within_caps']} within the caps ({agent5.G_MAX_CALLS - 1} replies of "
-          f"{agent5.MAX_TOOL_CALLS} tool calls, then the answer)")
+          f"{agent5.RESULT_CHARS:,}: {result['within_caps']} of {n} within the caps "
+          f"({agent5.G_MAX_CALLS - 1} replies of {agent5.MAX_TOOL_CALLS} tool calls, then the "
+          f"answer); {result['answerable_uncapped']} of {n} answerable uncapped (any number of "
+          f"calls, page size chosen knowing every page: an upper bound)")
     for t, x in result["by_template"].items():
-        print(f"  {t}: {x['answerable']} answerable, {x['within_caps']} within the caps, "
-              f"n {x['n']}")
+        print(f"  {t}: {x['within_caps']} within the caps, {x['answerable_uncapped']} "
+              f"uncapped, n {x['n']}")
+    print(f"within the caps at a cap of R replies an item ({agent5.MAX_TOOL_CALLS} tool calls a "
+          f"reply, the last reply giving the answer; measurement only):")
+    for c, x in result["by_reply_cap"].items():
+        print(f"  R={c}: {x['within_caps']} of {n}; worst case {x['worst_case_calls']} model "
+              f"calls; " + ", ".join(f"{t} {k}" for t, k in x["by_template"].items()))
     return 0
 
 

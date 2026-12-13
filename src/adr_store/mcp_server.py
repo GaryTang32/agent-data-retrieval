@@ -895,8 +895,9 @@ def _render_graph(name: str, res) -> list[str]:
     (graph_find, related), edge (graph_neighbors) or hop (graph_paths: path i, hop j)."""
     head = f"graph {res.graph[:12]} (build {res.known_at}), snapshot {res.snapshot[:12]}"
     if name == "graph_find":
-        more = (f"more matched: raise limit (up to {tg.FIND_LIMIT}) or give kinds"
-                if res.truncated else "no more")
+        more = ("no more" if not res.truncated else "more matched: give kinds"
+                if res.limit >= tg.FIND_LIMIT else
+                f"more matched: raise limit (up to {tg.FIND_LIMIT}) or give kinds")
         lines = [f"{len(res.nodes)} node(s) (limit {res.limit}), {more}; {head}"]
         lines += [f"{m} {_node_line(n)}" for n, m in zip(res.nodes, res.match, strict=True)]
     elif name == "graph_neighbors":
