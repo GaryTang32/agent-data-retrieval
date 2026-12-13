@@ -313,42 +313,95 @@ def test_nodes_show_their_type_and_dates_from_visible_documents_only(gov_store):
     assert all(DOC_FR1 not in json.dumps(n.attrs) for n in part.nodes)
 
 
-def test_renderings_show_each_nodes_and_edges_first_evidence_and_attrs(gov_store):  # FR1
-    """The text an MCP client (and the G graph arm) reads names, for every node and edge it
-    lists, the first evidence {doc_id, start, end} and a node's shown attrs; graph_neighbors
-    and graph_paths list the nodes they reach."""
-    from adr_store import mcp_server
+def ev(x) -> str:
+    return f"{x['doc_id']} [{x['start']}:{x['end']}]"
 
-    def ev(x) -> str:
-        return f"{x['doc_id']} [{x['start']}:{x['end']}]"
+
+def check_row(line: str, n, e) -> None:
+    """A row shows the other end's id (whose prefix is its kind), its visible labels (those that
+    are not its id's key), its shown attrs, where it is (`at`), the edge's first evidence (`ev`,
+    its document written once when it is where the node is) and the edge's times."""
+    assert n.node_id.startswith(f"{n.kind}:")
+    key = n.node_id.split(":", 1)[1]
+    first = next((x for x in n.labels if x != key), None)
+    assert first is None or first[:40] in line
+    a = n.attrs
+    for k, name in (("type", "type"), ("publication_date", "published"),
+                    ("effective_date", "effective")):
+        assert k not in a or f"{name} {a[k]}" in line
+    x = e["evidence"][0] if isinstance(e, dict) else e.evidence[0]
+    if a.get("doc_id") is not None:
+        span = f" [{a['start']}:{a['end']}]" if "start" in a else ""
+        assert f" at {a['doc_id']}{span}" in line
+    if a.get("doc_id") == x["doc_id"]:
+        assert f" ev [{x['start']}:{x['end']}]" in line and line.count(x["doc_id"]) == 1
+    else:
+        assert f" ev {ev(x)}" in line
+    get = e.get if isinstance(e, dict) else lambda k: getattr(e, k)
+    assert line.endswith(f" valid {get('valid_from') or '-'}..{get('valid_to') or '-'} rec "
+                         f"{get('recorded_from')}..{get('recorded_to') or ''}".rstrip())
+
+
+def test_renderings_put_the_page_first_and_one_row_per_edge_or_hop(gov_store):    # compact
+    """The text an MCP client (and the G graph arm) reads: a header line before any row with
+    the counts, the limit and `next_cursor` (or "no more"), so a cut never hides the cursor;
+    then one line per edge (graph_neighbors) or hop (graph_paths) carrying the direction, the
+    predicate and the other end (`check_row`); no separate node lines."""
+    from adr_store import mcp_server
 
     t = tools_as(gov_store)
     cfr = node_by_label(gov_store, "33 CFR 117", "cfr_part")
-    res = t.graph_neighbors(cfr, ["amends_part"], direction="in")
-    text = mcp_server.render("graph_neighbors", res)
-    for e in res.edges:
-        line = next(x for x in text.splitlines() if x.startswith(f"amends_part {e.src} -> "))
-        assert f"evidence {ev(e.evidence[0])}" in line
-    fr1 = next(x for x in text.splitlines() if x.startswith(f"{FR1} [fr_document]"))
-    assert ("type Rule" in fr1 and "published 2025-12-01" in fr1 and "effective 2026-01-15" in fr1
-            and f"evidence {ev(next(n for n in res.nodes if n.node_id == FR1).evidence[0])}"
-            in fr1)
-    found = t.graph_find("2025-20001")
-    line = mcp_server.render("graph_find", found).splitlines()[1]
-    assert FR1 in line and "type Rule" in line and DOC_FR1 in line
-    paths = t.graph_paths(FR1, ["in_docket", "^in_docket"])
-    text = mcp_server.render("graph_paths", paths)
-    for p in paths.paths:
-        assert f"evidence {ev(p['edges'][-1]['evidence'][0])}" in text
-    for n in paths.nodes:
-        assert any(x.startswith(f"{n.node_id} [{n.kind}]") for x in text.splitlines())
-    # a section (no evidence of its own) shows where it is from its attrs
+    for kw in ({}, {"limit": 1}, {"limit": 1, "cursor": "1"}):
+        res = t.graph_neighbors(cfr, ["amends_part"], direction="in", **kw)
+        lines = mcp_server.render("graph_neighbors", res).splitlines()
+        first = int(kw.get("cursor", 0)) + 1
+        more = f"next_cursor: {res.next_cursor}" if res.next_cursor else "no more"
+        assert lines[0].startswith(f"edges {first}-{first + len(res.edges) - 1} of "
+                                   f"{res.total} (limit {res.limit}), {more}; in of {cfr} ")
+        assert len(lines) == 1 + len(res.edges) + 1 and lines[-1].startswith("handle: ")
+        nodes = {n.node_id: n for n in res.nodes}
+        for k, (line, e) in enumerate(zip(lines[1:-1], res.edges, strict=True)):
+            assert line.startswith(f"{first + k}. in amends_part {e.src} ")
+            check_row(line, nodes[e.src], e)
+    assert "next_cursor: 1" in mcp_server.render(
+        "graph_neighbors", t.graph_neighbors(cfr, ["amends_part"], direction="in",
+                                             limit=1)).splitlines()[0]
+    both = t.graph_neighbors(node_by_label(gov_store, "Coast Guard"), direction="both")
+    rows = mcp_server.render("graph_neighbors", both).splitlines()[1:-1]
+    assert {r.split()[1] for r in rows} == {"in", "out"}
+    for r, e in zip(rows, both.edges, strict=True):
+        assert r.split()[1] == ("out" if e.src == both.node.node_id else "in")
+    # a section shows where it is, the waterway edge's evidence beside it
     river = node_by_label(gov_store, "Smith River", "waterway")
     near = t.graph_neighbors(river, direction="in")
-    sec = next(n for n in near.nodes if n.kind == "section")
-    assert (f"{sec.node_id} [section]" in mcp_server.render("graph_neighbors", near)
-            and f"at {sec.attrs['doc_id']} [{sec.attrs['start']}:{sec.attrs['end']}]"
-            in mcp_server.render("graph_neighbors", near))
+    rows = mcp_server.render("graph_neighbors", near).splitlines()[1:-1]
+    nodes = {n.node_id: n for n in near.nodes}
+    assert any(nodes[e.src].kind == "section" for e in near.edges)
+    for r, e in zip(rows, near.edges, strict=True):
+        check_row(r, nodes[e.src], e)
+    # graph_paths: path i, hop j
+    for kw in ({}, {"limit": 1}):
+        paths = t.graph_paths(FR1, ["in_docket", "^in_docket"], **kw)
+        lines = mcp_server.render("graph_paths", paths).splitlines()
+        more = f"next_cursor: {paths.next_cursor}" if paths.next_cursor else "no more"
+        assert lines[0].startswith(f"paths 1-{len(paths.paths)} of {paths.total} (limit "
+                                   f"{paths.limit}), {more}; from {FR1} ")
+        nodes = {n.node_id: n for n in paths.nodes}
+        hops = [(i, j, p["nodes"][j], p["nodes"][j + 1], e) for i, p in enumerate(paths.paths, 1)
+                for j, e in enumerate(p["edges"])]
+        assert len(lines) == 1 + len(hops) + 1
+        for line, (i, j, a, b, e) in zip(lines[1:-1], hops, strict=True):
+            way = "out" if e["src"] == a else "in"
+            assert line.startswith(f"{i}.{j + 1} {way} {e['predicate']} {b} ")
+            check_row(line, nodes[b], e)
+    # graph_find: the header, then one node a line
+    found = t.graph_find("2025-20001")
+    lines = mcp_server.render("graph_find", found).splitlines()
+    assert lines[0].startswith(f"{len(found.nodes)} node(s) (limit {tg.FIND_LIMIT}), no more; ")
+    assert FR1 in lines[1] and "type Rule" in lines[1] and DOC_FR1 in lines[1]
+    cut = t.graph_find("Drawbridge Operation Regulation; Smith River, NC", limit=1)
+    assert mcp_server.render("graph_find", cut).splitlines()[0].startswith(
+        "1 node(s) (limit 1), more matched: raise limit (up to 20) or give kinds; ")
 
 
 def test_unknown_and_hidden_nodes_get_one_message_and_are_logged(gov_store):
@@ -450,6 +503,96 @@ def test_pagination_is_total_and_stable(gov_store, monkeypatch):
     assert {n.node_id for n in second.nodes} == set(second.paths[0]["nodes"])
     with pytest.raises(ToolError, match="cursor"):
         t.graph_paths(FR1, preds, end=cfr_117, cursor="-1")
+
+
+def walk(call, limits) -> list:
+    """Every page of `call(cursor=, limit=)`, the k-th page taken with `limits[k % len]`."""
+    pages, cursor = [], None
+    while True:
+        page = call(cursor=cursor, limit=limits[len(pages) % len(limits)])
+        pages.append(page)
+        cursor = page.next_cursor
+        if cursor is None:
+            return pages
+
+
+def test_limit_sets_the_page_size_and_cursors_hold_across_limits(gov_store):
+    """`limit` (1 to the page constant, default the page constant) is the page size of
+    graph_neighbors and graph_paths and the most nodes graph_find returns. A cursor is an
+    offset in the one total order, so a walk that changes the limit between pages gives the
+    whole list once; each result says its limit and the total it pages."""
+    t = tools_as(gov_store)
+    (target,) = provisions(gov_store, "33 CFR 117.31(b)")
+    whole = t.graph_neighbors(target, direction="in", include_superseded=True)
+    assert whole.limit == tg.NEIGHBOR_PAGE and whole.total == len(whole.edges) > 5
+    one = t.graph_neighbors(target, direction="in", include_superseded=True, limit=2)
+    assert (len(one.edges), one.limit, one.total, one.next_cursor) == (2, 2, whole.total, "2")
+    for limits in ([1], [2, 3], [3, 1, 2]):
+        pages = walk(lambda **kw: t.graph_neighbors(target, direction="in",
+                                                    include_superseded=True, **kw), limits)
+        assert [e for p in pages for e in p.edges] == whole.edges
+        assert all([n.node_id for n in p.nodes] == sorted({e.src for e in p.edges})
+                   for p in pages)
+        assert {p.total for p in pages} == {whole.total}
+    cfr_117 = node_by_label(gov_store, "33 CFR 117", "cfr_part")
+    preds = ["amends_part", "^amends_part", "in_docket", "^in_docket"]
+    paths = t.graph_paths(FR1, preds, end=cfr_117)
+    assert paths.limit == tg.PATH_PAGE and paths.total == len(paths.paths) == 2
+    pages = walk(lambda **kw: t.graph_paths(FR1, preds, end=cfr_117, **kw), [1])
+    assert [p for x in pages for p in x.paths] == paths.paths and len(pages) == 2
+    found = t.graph_find("Drawbridge Operation Regulation; Smith River, NC")
+    assert len(found.nodes) > 1 and not found.truncated and found.limit == tg.FIND_LIMIT
+    first = t.graph_find("Drawbridge Operation Regulation; Smith River, NC", limit=1)
+    assert first.nodes == found.nodes[:1] and first.truncated and first.limit == 1
+    for call, top in ((lambda x: t.graph_find("Coast Guard", limit=x), tg.FIND_LIMIT),
+                      (lambda x: t.graph_neighbors(FR1, limit=x), tg.NEIGHBOR_PAGE),
+                      (lambda x: t.graph_paths(FR1, ["in_docket"], limit=x), tg.PATH_PAGE)):
+        for bad in (0, top + 1, True, "3", 2.0):
+            with pytest.raises(ToolError, match=f"limit must be from 1 to {top}"):
+                call(bad)
+
+
+def test_limit_paged_walks_equal_the_view_graph(gov_store, tmp_path):        # P8, Review Focus 1
+    """A walk paged with small limits over a view with hidden neighbours gives, page for page,
+    exactly what the same walk gives on the graph built from the caller's documents alone:
+    the rows, the totals and the cursors (a hidden neighbour counts nowhere)."""
+    river = node_by_label(gov_store, "Smith River", "waterway")
+    cfr_117 = node_by_label(gov_store, "33 CFR 117", "cfr_part")
+    preds = ["amends_part", "^amends_part", "in_docket", "^in_docket"]
+    calls = [lambda t, **kw: t.graph_neighbors(river, direction="in", **kw),
+             lambda t, **kw: t.graph_neighbors(cfr_117, ["amends_part"], direction="in",
+                                               include_superseded=True, **kw),
+             lambda t, **kw: t.graph_neighbors(node_by_label(gov_store, "Coast Guard"),
+                                               direction="both", **kw),
+             lambda t, **kw: t.graph_paths(kw.pop("start"), preds, end=cfr_117, max_hops=3,
+                                           **kw),
+             lambda t, **kw: t.graph_paths(kw.pop("start"), ["issued_by", "^issued_by"], **kw)]
+    hidden_somewhere = False
+    for caller, doc, start in ((WITHOUT_FR1, DOC_FR1, FR2), (WITHOUT_FR2, DOC_FR2, FR1)):
+        ref = tools_on_view_graph(gov_store, caller, tmp_path / caller.split(":")[1])
+        mine = tools_as(gov_store, caller)
+        for k, plain in enumerate(calls):
+            def call(t, plain=plain, k=k, start=start, **kw):   # walks start at a visible node
+                return plain(t, **kw, **({"start": start} if k >= 3 else {}))
+
+            for limits in ([1], [2, 1]):
+                a = walk(lambda call=call, mine=mine, **kw: call(mine, **kw), limits)
+                b = walk(lambda call=call, ref=ref, **kw: call(ref, **kw), limits)
+                strip = [{k: v for k, v in p.to_dict().items() if k not in ("graph", "handle")}
+                         for p in a]
+                assert strip == [{k: v for k, v in p.to_dict().items()
+                                  if k not in ("graph", "handle")} for p in b]
+                assert doc not in evidence_docs_all(a)
+            full = call(tools_as(gov_store))
+            hidden_somewhere |= full.total > a[0].total
+    assert hidden_somewhere                    # the views do hide neighbours of these calls
+
+
+def evidence_docs_all(pages) -> set[str]:
+    out = set()
+    for p in pages:
+        out |= evidence_docs(p)
+    return out
 
 
 # -- related ------------------------------------------------------------------------------------

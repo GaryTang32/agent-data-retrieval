@@ -203,24 +203,26 @@ class McpTools:
     def check_rules(self, intent, facts=None, *, as_of=None, handle=None):
         return self._run("check_rules", intent=intent, facts=facts, as_of=as_of, handle=handle)
 
-    def graph_find(self, text, kinds=None, *, as_of=None, include_superseded=None,
+    def graph_find(self, text, kinds=None, *, limit=None, as_of=None, include_superseded=None,
                    known_at=None, handle=None):
-        return self._run("graph_find", text=text, kinds=kinds, as_of=as_of,
+        return self._run("graph_find", text=text, kinds=kinds, limit=limit, as_of=as_of,
                          include_superseded=include_superseded, known_at=known_at,
                          handle=handle)
 
     def graph_neighbors(self, node, predicates=None, *, direction=None, history=None,
-                        cursor=None, as_of=None, include_superseded=None, known_at=None,
-                        handle=None):
+                        cursor=None, limit=None, as_of=None, include_superseded=None,
+                        known_at=None, handle=None):
         return self._run("graph_neighbors", node=node, predicates=predicates,
-                         direction=direction, history=history, cursor=cursor, as_of=as_of,
+                         direction=direction, history=history, cursor=cursor, limit=limit,
+                         as_of=as_of,
                          include_superseded=include_superseded, known_at=known_at,
                          handle=handle)
 
     def graph_paths(self, start, predicates, *, end=None, max_hops=None, cursor=None,
-                    as_of=None, include_superseded=None, known_at=None, handle=None):
+                    limit=None, as_of=None, include_superseded=None, known_at=None,
+                    handle=None):
         return self._run("graph_paths", start=start, predicates=predicates, end=end,
-                         max_hops=max_hops, cursor=cursor, as_of=as_of,
+                         max_hops=max_hops, cursor=cursor, limit=limit, as_of=as_of,
                          include_superseded=include_superseded, known_at=known_at,
                          handle=handle)
 

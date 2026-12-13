@@ -9,18 +9,22 @@ graph, the caller's view, the filters and the handle, logs the call and calls th
   `alias` (a concept's alternate label; the lexicon key of the text as a rule id,
   `normalise_rule_id`; the node of a Phase 3 entity the text names, `tables.entities.entity_key`
   for agencies, CFR parts, dockets, venues, authors and waterways). Ranked by match type, then
-  degree in the view, then id; at most `FIND_LIMIT` (`truncated` beyond). Candidates come from
+  degree in the view, then id; at most `limit` (1 to `FIND_LIMIT`, its default; `truncated`
+  beyond). Candidates come from
   the graph's lexicon and entity ids, then are judged on the labels the caller can see, so a
   hidden document's spelling never finds a node.
 - `graph_neighbors(node, predicates?, direction?, history?)`: one hop, typed, in the view's
   adjacency order (predicate, other end, edge id); `history` adds the invalidated edges with
-  their time fields. Pages of `NEIGHBOR_PAGE` edges; the cursor is an offset.
+  their time fields. Pages of `limit` edges (1 to `NEIGHBOR_PAGE`, its default; `limit_arg`);
+  the cursor is an offset in that order, so it holds whatever limit the next page takes, and
+  `total` is the number of edges paged (the caller's view's: a hidden edge counts nowhere).
 - `graph_paths(start, predicates, end?, max_hops)`: with no `end`, the typed walk: hop i follows
   `predicates[i]` (at most `MAX_HOPS` hops), and each node reached after the last hop comes with
   one witness path, the first in adjacency order (`typed_walk`); with `end`, every simple path
   of at most `max_hops` hops whose predicates are drawn from `predicates` (`all_paths`), sorted
   by length, then node ids, then edge ids. A predicate written `^name` follows `name` edges
-  backwards (dst to src). No node repeats in a path, so cycles end. Pages of `PATH_PAGE` paths.
+  backwards (dst to src). No node repeats in a path, so cycles end. Pages of `limit` paths (1
+  to `PATH_PAGE`, its default), the cursor and `total` as graph_neighbors'.
 - `related(node or text, k)`: Personalized PageRank (`graph.ppr`) from the node, or from the
   text's seeds (`text_seeds`, shared with the `p5-ppr` harness system, spec §7): the visible
   nodes whose labels occur in the text (`lexical_seeds`: a longest-first scan of its word
@@ -124,12 +128,13 @@ class GraphFindResult(_Result):
     kinds: list[str] | None
     nodes: list[NodeOut]
     match: list[str]        # per node: exact, key or alias
-    truncated: bool         # more than FIND_LIMIT nodes matched
+    truncated: bool         # more than `limit` nodes matched
     snapshot: str
     graph: str
     applicability_filters: dict
     known_at: int
     handle: dict | None = None
+    limit: int = FIND_LIMIT  # the most nodes returned (1 to FIND_LIMIT)
 
 
 @dataclass(frozen=True)
@@ -147,6 +152,8 @@ class NeighborsResult(_Result):
     cursor: str | None = None
     next_cursor: str | None = None
     handle: dict | None = None
+    limit: int = NEIGHBOR_PAGE  # the page size (1 to NEIGHBOR_PAGE)
+    total: int = 0          # the edges the call pages through, in the caller's view
 
 
 @dataclass(frozen=True)
@@ -164,6 +171,8 @@ class PathsResult(_Result):
     cursor: str | None = None
     next_cursor: str | None = None
     handle: dict | None = None
+    limit: int = PATH_PAGE  # the page size (1 to PATH_PAGE)
+    total: int = 0          # the paths the call pages through, in the caller's view
 
 
 @dataclass(frozen=True)
@@ -276,6 +285,16 @@ def cursor_arg(cursor: object) -> int:
     return int(cursor)
 
 
+def limit_arg(limit: object, top: int) -> int:
+    """A page size (or graph_find's most nodes) from 1 to `top`; `top` for None. A cursor is
+    an offset in the call's total order, so it holds whatever limit the next page takes."""
+    if limit is None:
+        return top
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= top:
+        raise _err(f"limit must be from 1 to {top}, got {limit!r}")
+    return limit
+
+
 def page(items: list, offset: int, size: int) -> tuple[list, str | None]:
     """(the page at `offset`, the next cursor or None when the page is the last)."""
     chunk = items[offset:offset + size]
@@ -324,10 +343,11 @@ def _entity_nodes(text: str) -> set[str]:
     return out
 
 
-def find(scope: Scope, text: str, kinds: tuple[str, ...] | None
+def find(scope: Scope, text: str, kinds: tuple[str, ...] | None, limit: int | None = None
          ) -> tuple[list[tuple[Node, str]], bool, list[str]]:
-    """(the matches, best first, at most `FIND_LIMIT`; whether more matched; the hidden nodes
-    the text names, for the log)."""
+    """(the matches, best first, at most `limit` (default `FIND_LIMIT`); whether more
+    matched; the hidden nodes the text names, for the log)."""
+    limit = FIND_LIMIT if limit is None else limit
     from adr_store.units.ecfr import normalise_rule_id
 
     g, view = scope.graph, scope.view
@@ -357,8 +377,8 @@ def find(scope: Scope, text: str, kinds: tuple[str, ...] | None
     hidden = scope.hidden(i for i in candidates
                           if kinds is None or g.nodes.get(i) is None or g.nodes[i].kind in kinds)
     ranked = sorted(found, key=lambda i: (found[i], -view.degree(i), i))
-    return ([(view.nodes[i], MATCH_TYPES[found[i]]) for i in ranked[:FIND_LIMIT]],
-            len(ranked) > FIND_LIMIT, hidden)
+    return ([(view.nodes[i], MATCH_TYPES[found[i]]) for i in ranked[:limit]],
+            len(ranked) > limit, hidden)
 
 
 # -- graph_neighbors --------------------------------------------------------------------------

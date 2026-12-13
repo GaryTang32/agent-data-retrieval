@@ -675,3 +675,17 @@ def test_a_summary_quoting_a_hidden_document_is_caught(store, views_root, monkey
         "views"]
     assert _files(store.path) == before
     assert not (store.path / "graph" / "communities").exists()
+
+
+def test_a_page_counting_a_hidden_neighbour_differs_in_count():
+    """The compact rendering's `total` (the rows a call pages through) is a count: two pages
+    that differ only in it are `count_differs`, and the caller's own `limit` is an echo, left
+    out of what the caller learns."""
+    def page(total: int, limit: int = 2):
+        return ("ok", tools.NeighborsResult(
+            tg.NodeOut("agency:x", "agency", ["X"], []), None, "in", False, [], [], "s" * 64,
+            "g" * 64, {}, 1, cursor=None, next_cursor=None, handle=None, limit=limit,
+            total=total))
+
+    assert pg._counts(page(3)) != pg._counts(page(4))
+    assert pg._payload(page(3, limit=1)) == pg._payload(page(3, limit=2))

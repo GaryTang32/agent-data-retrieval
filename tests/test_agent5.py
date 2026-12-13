@@ -309,6 +309,62 @@ def test_n_opened_credits_the_shown_window_in_both_arms(gov, tmp_path, monkeypat
     assert f"[cut: {end - start - window} more characters not shown" in shown
 
 
+def test_a_cut_graph_page_keeps_its_cursor_and_names_limit(gov, monkeypatch):     # compact
+    """The G graph arm reads a graph page as the server renders it, cut at RESULT_CHARS: the
+    header line (counts, limit, next_cursor) comes before every row, so the cut never hides
+    the cursor, and the cut note names next_cursor and a smaller limit (graph_neighbors,
+    graph_paths), a smaller limit (graph_find); the flat tools keep their note."""
+    from adr_store.graph.model import node_id
+
+    path = gov[0]
+    t = make_tools(path)
+    handle = agent5.pinned_handle(path)
+    names = ("graph_find", "graph_neighbors", "graph_paths", "search")
+    specs = {s["name"]: s for s in agent5.tool_specs(path, names)}
+    fr1 = node_id("fr_document", "2025-20001")
+    full = t.graph_neighbors(fr1, limit=2, handle=handle)
+    header = agent5._render("graph_neighbors", full).splitlines()[0]
+    assert "next_cursor: 2" in header
+    monkeypatch.setattr(agent5, "RESULT_CHARS", len(header) + 30)
+    calls = {"graph_neighbors": {"node": fr1, "limit": 2},
+             "graph_paths": {"start": fr1, "predicates": ["in_docket", "^in_docket"]},
+             "graph_find": {"text": "Drawbridge Operation Regulation; Smith River, NC"},
+             "search": {"query": "drawbridge"}}
+    shown = {name: agent5._call_tool(t, specs, {"tool": name, "args": args}, handle)[0]
+             for name, args in calls.items()}
+    assert all(x["ok"] for x in shown.values())
+    nb = shown["graph_neighbors"]["result"]
+    assert nb.startswith(header) and "\n2. " not in nb
+    assert nb.endswith("more characters not shown; use next_cursor (in the first line) for "
+                       "the next page, or a smaller limit for shorter pages]")
+    assert shown["graph_paths"]["result"].endswith(
+        "more characters not shown; use next_cursor (in the first line) for the next page, or "
+        "a smaller limit for shorter pages]")
+    assert shown["graph_find"]["result"].endswith(
+        "more characters not shown; ask for fewer nodes with a smaller limit or kinds]")
+    assert shown["search"]["result"].endswith(
+        "more characters not shown; ask for less, e.g. a narrower range]")
+
+
+# the SHA-256 of `tool_list` of each arm whose tools the compact graph rendering left alone, as
+# at a966f14: only the G graph arm's tool documentation changed
+UNCHANGED_ARMS = {
+    ("G", "flat"): "c60e389d35404dfe9c37ba1d2b11a68fadb89fb9a1a86748699a02f9f6d90493",
+    ("N", "tree"): "3db8ed300ab6b6c74a98f4fa05cac31327fdf602a938b13e245c674957ac184f",
+    ("N", "flat"): "017d69d5e414d9e78806d1d1186b1482f09eec4a8c1e9f36d27876fb7571a613"}
+
+
+def test_only_the_graph_arm_tool_documentation_changed(gov):
+    import hashlib
+
+    for (kind, arm), want in UNCHANGED_ARMS.items():
+        names = (agent5.G_ARMS if kind == "G" else agent5.N_ARMS)[arm]
+        got = agent5.tool_list(agent5.tool_specs(gov[0], names))
+        assert hashlib.sha256(got.encode()).hexdigest() == want, (kind, arm)
+    graph = agent5.tool_list(agent5.tool_specs(gov[0], agent5.G_ARMS["graph"]))
+    assert "next_cursor" in graph and '"limit"' in graph
+
+
 # -- the caps ------------------------------------------------------------------------------------
 
 def test_call_cap_ends_item_unanswered(gov, g_items, tmp_path):

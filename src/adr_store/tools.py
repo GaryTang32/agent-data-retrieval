@@ -255,18 +255,20 @@ and issues no token; the rule ids are given whatever the caller may read, a rule
 when its source is visible (P5); its log line carries `bindings`, the decision and the SHA-256
 of the facts, never the facts.
 
-The graph tools (Phase 5 spec §6, §10; Task 4) `graph_find(text, kinds)`,
-`graph_neighbors(node, predicates, direction=, history=)`, `graph_paths(start, predicates, end=,
-max_hops=)` and `related(node | text=, k=)`, each with `as_of`, `include_superseded`,
-`known_at` and `handle`, read the graph of `graph/HEAD` when its manifest is of the call's
-content snapshot and of the store's units (`handles.graph_head`; `tools_graph.NO_GRAPH`
-otherwise), or the handle's graph (`tools_graph.NO_HANDLE_GRAPH` for a handle without one). The
-filters are applied first and the caller's view next (`_graph_scope`): the tools see only the
-visible subgraph (`graph.view.visible`, P8), where a hidden node does not exist. What they compute
-is in `adr_store.tools_graph`. Log lines carry `graph`, `filters` and `applicability` beside the
-Phase 2 fields; node ids a request named that the caller cannot see go to `not_visible`. The
-graph is resolved before any argument is checked, so `graph` is null only on a refusal before it
-resolves (an ACL denial, no graph, a handle without one or a refused handle).
+The graph tools (Phase 5 spec §6, §10; Task 4) `graph_find(text, kinds, limit=)`,
+`graph_neighbors(node, predicates, direction=, history=, cursor=, limit=)`, `graph_paths(start,
+predicates, end=, max_hops=, cursor=, limit=)` and `related(node | text=, k=)` (`limit`: the
+page size, or graph_find's most nodes, up to the tool's bound), each with `as_of`,
+`include_superseded`, `known_at` and `handle`, read the graph of `graph/HEAD` when its
+manifest is of the call's content snapshot and of the store's units (`handles.graph_head`;
+`tools_graph.NO_GRAPH` otherwise), or the handle's graph (`tools_graph.NO_HANDLE_GRAPH` for a
+handle without one). The filters are applied first and the caller's view next (`_graph_scope`):
+the tools see only the visible subgraph (`graph.view.visible`, P8), where a hidden node does not
+exist. What they compute is in `adr_store.tools_graph`. Log lines carry `graph`, `filters` and
+`applicability` beside the Phase 2 fields; node ids a request named that the caller cannot see
+go to `not_visible`. The graph is resolved before any argument is checked, so `graph` is null
+only on a refusal before it resolves (an ACL denial, no graph, a handle without one or a refused
+handle).
 
 `browse(path, page=)` (Phase 5 spec §9.1; Task 7), with `as_of`, `include_superseded` and
 `handle`, reads the same graph the same way at its current build and shows one page of the
@@ -2913,40 +2915,43 @@ class Tools:
             "as_of": _filters_arg(as_of), "include_superseded": include_superseded,
             "known_at": _filters_arg(known_at)}
 
-    def graph_find(self, text: str, kinds: list[str] | None = None, *, as_of=None,
-                   include_superseded: bool = False, known_at: int | None = None,
+    def graph_find(self, text: str, kinds: list[str] | None = None, *, limit: int | None = None,
+                   as_of=None, include_superseded: bool = False, known_at: int | None = None,
                    handle: handles_mod.Handle | dict | None = None) -> GraphFindResult:
         """The visible nodes `text` names (`tools_graph.find`): exact label, then lexicon key,
         then alias (a concept's alternate label, a rule id, a Phase 3 entity key); by match
-        type, degree in the view, id; at most `FIND_LIMIT`. `handle` pins the call."""
+        type, degree in the view, id; at most `limit` (1 to `FIND_LIMIT`, its default).
+        `handle` pins the call."""
         fields = self._graph_fields()
 
         def run():
             self._graph_id(fields)
             _must_be_str(text, "text")
             wanted = tg.kinds_arg(kinds)
+            size = tg.limit_arg(limit, tg.FIND_LIMIT)
             sc = self._graph_scope(fields, as_of, include_superseded, known_at)
-            found, truncated, hidden = tg.find(sc, text, wanted)
+            found, truncated, hidden = tg.find(sc, text, wanted, size)
             if self._not_visible is not None:
                 self._not_visible += hidden
             res = GraphFindResult(text, None if wanted is None else list(wanted),
                                   [tg.node_out(n) for n, _ in found], [m for _, m in found],
                                   truncated, self.snapshot, sc.graph_id, sc.filters,
-                                  sc.known_at, handle=self._result_handle())
+                                  sc.known_at, handle=self._result_handle(), limit=size)
             return res, [n.node_id for n, _ in found], {}
 
-        args = self._graph_args({"text": text, "kinds": kinds}, as_of, include_superseded,
-                                known_at)
+        args = self._graph_args({"text": text, "kinds": kinds, "limit": limit}, as_of,
+                                include_superseded, known_at)
         return self._call("graph_find", args, run, fields, handle=handle)
 
     def graph_neighbors(self, node: str, predicates: list[str] | None = None, *,
                         direction: Literal["out", "in", "both"] = "out", history: bool = False,
-                        cursor: str | None = None, as_of=None, include_superseded: bool = False,
-                        known_at: int | None = None,
+                        cursor: str | None = None, limit: int | None = None, as_of=None,
+                        include_superseded: bool = False, known_at: int | None = None,
                         handle: handles_mod.Handle | dict | None = None) -> NeighborsResult:
         """One hop from a visible node (`tools_graph.neighbor_edges`): its edges of
         `predicates` (None: any) in `direction`, with the invalidated ones when `history`; a
-        page of `NEIGHBOR_PAGE` edges at `cursor`. `handle` pins the call."""
+        page of `limit` edges (1 to `NEIGHBOR_PAGE`, its default) at `cursor`, an offset in
+        that order that holds across limits. `handle` pins the call."""
         fields = self._graph_fields()
 
         def run():
@@ -2958,33 +2963,36 @@ class Tools:
                 raise ToolError(f"history must be true or false, got {history!r}")
             preds = tg.predicates_arg(predicates, inverse=False, optional=True)
             offset = tg.cursor_arg(cursor)
+            size = tg.limit_arg(limit, tg.NEIGHBOR_PAGE)
             sc = self._graph_scope(fields, as_of, include_superseded, known_at)
             center = sc.require(node, self._not_visible)
-            edges, nxt = tg.page(tg.neighbor_edges(sc.view, center.node_id, preds, direction,
-                                                   history), offset, tg.NEIGHBOR_PAGE)
+            every = tg.neighbor_edges(sc.view, center.node_id, preds, direction, history)
+            edges, nxt = tg.page(every, offset, size)
             others = sorted({e.dst if e.src == center.node_id else e.src for e in edges})
             res = NeighborsResult(tg.node_out(center), None if preds is None else list(preds),
                                   direction, history, [tg.edge_out(e) for e in edges],
                                   [tg.node_out(sc.view.nodes[i]) for i in others],
                                   self.snapshot, sc.graph_id, sc.filters, sc.known_at,
                                   cursor=cursor, next_cursor=nxt,
-                                  handle=self._result_handle())
+                                  handle=self._result_handle(), limit=size, total=len(every))
             return res, [e.edge_id for e in edges], {}
 
         args = self._graph_args({"node": node, "predicates": predicates,
                                  "direction": direction, "history": history,
-                                 "cursor": cursor}, as_of, include_superseded, known_at)
+                                 "cursor": cursor, "limit": limit}, as_of, include_superseded,
+                                known_at)
         return self._call("graph_neighbors", args, run, fields, handle=handle)
 
     def graph_paths(self, start: str, predicates: list[str], *, end: str | None = None,
-                    max_hops: int = 3, cursor: str | None = None, as_of=None,
-                    include_superseded: bool = False, known_at: int | None = None,
+                    max_hops: int = 3, cursor: str | None = None, limit: int | None = None,
+                    as_of=None, include_superseded: bool = False, known_at: int | None = None,
                     handle: handles_mod.Handle | dict | None = None) -> PathsResult:
         """Typed walks from a visible node: without `end`, the nodes reached by following
         `predicates` in order, one witness path each (`tools_graph.typed_walk`); with `end`,
         every simple path of at most `max_hops` hops over `predicates`
-        (`tools_graph.all_paths`). `^name` follows `name` backwards. A page of `PATH_PAGE`
-        paths at `cursor`. `handle` pins the call."""
+        (`tools_graph.all_paths`). `^name` follows `name` backwards. A page of `limit` paths
+        (1 to `PATH_PAGE`, its default) at `cursor`, an offset in that order that holds across
+        limits. `handle` pins the call."""
         fields = self._graph_fields()
 
         def run():
@@ -2998,6 +3006,7 @@ class Tools:
                 raise ToolError(f"predicates: a walk without an end follows one predicate per "
                                 f"hop, at most max_hops ({max_hops}); got {len(preds)}")
             offset = tg.cursor_arg(cursor)
+            size = tg.limit_arg(limit, tg.PATH_PAGE)
             sc = self._graph_scope(fields, as_of, include_superseded, known_at)
             first = sc.require(start, self._not_visible).node_id
             if end is None:
@@ -3005,17 +3014,18 @@ class Tools:
             else:
                 last = sc.require(end, self._not_visible).node_id
                 found = tg.all_paths(sc.view, first, last, preds, max_hops)
-            shown, nxt = tg.page(found, offset, tg.PATH_PAGE)
+            shown, nxt = tg.page(found, offset, size)
             ids = sorted({first} | {x for p in shown for x, _ in p}) if shown else []
             res = PathsResult(first, end, list(preds), max_hops,
                               [tg.path_out(first, p) for p in shown],
                               [tg.node_out(sc.view.nodes[i]) for i in ids], self.snapshot,
                               sc.graph_id, sc.filters, sc.known_at, cursor=cursor,
-                              next_cursor=nxt, handle=self._result_handle())
+                              next_cursor=nxt, handle=self._result_handle(), limit=size,
+                              total=len(found))
             return res, ids, {}
 
         args = self._graph_args({"start": start, "predicates": predicates, "end": end,
-                                 "max_hops": max_hops, "cursor": cursor}, as_of,
+                                 "max_hops": max_hops, "cursor": cursor, "limit": limit}, as_of,
                                 include_superseded, known_at)
         return self._call("graph_paths", args, run, fields, handle=handle)
 

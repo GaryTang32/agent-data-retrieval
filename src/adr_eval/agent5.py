@@ -29,7 +29,9 @@ propagate to `run_comparison`. **A tool call** names a tool of the arm and a JSO
 arguments checked against the tool's input schema (as the MCP SDK checks them); it runs as the
 `Tools` method of the same name with the run's pinned `handle`, and its result is the server's
 text rendering (`mcp_server.render`, less the handle line) cut at `RESULT_CHARS` characters
-(the cut is said; a `read` keeps its header line and cuts the document text at `RESULT_CHARS`,
+(the cut is said, with what to do instead: a graph page's first line holds its counts and
+`next_cursor`, so a cut keeps them, and the note names `next_cursor` and a smaller `limit`;
+a `read` keeps its header line and cuts the document text at `RESULT_CHARS`,
 the window `shown_span` credits, and a `browse` of a leaf keeps the leaf page and cuts the text
 of its read range at the same window). An unknown tool, invalid arguments, a refusal
 (`ToolError`) or any other error of the call is returned to the agent as the call's result and
@@ -367,14 +369,25 @@ def _render(name: str, res) -> str:
     return text.rsplit("\nhandle: ", 1)[0] if "\nhandle: " in text else text
 
 
-def _cut_note(more: int) -> str:
-    return f"\n[cut: {more} more characters not shown; ask for less, e.g. a narrower range]"
+# what a cut result tells the agent to do instead (`_cut_note`): a graph page's header line
+# holds its next_cursor, and its rows shorten with `limit`; every other tool says ask for less
+_ASK = {"graph_neighbors": "use next_cursor (in the first line) for the next page, or a smaller "
+                           "limit for shorter pages",
+        "graph_paths": "use next_cursor (in the first line) for the next page, or a smaller "
+                       "limit for shorter pages",
+        "graph_find": "ask for fewer nodes with a smaller limit or kinds",
+        "related": "ask for fewer nodes with a smaller k"}
+_ASK_LESS = "ask for less, e.g. a narrower range"
 
 
-def _cut(text: str) -> str:
+def _cut_note(more: int, name: str | None = None) -> str:
+    return f"\n[cut: {more} more characters not shown; {_ASK.get(name, _ASK_LESS)}]"
+
+
+def _cut(text: str, name: str | None = None) -> str:
     if len(text) <= RESULT_CHARS:
         return text
-    return text[:RESULT_CHARS] + _cut_note(len(text) - RESULT_CHARS)
+    return text[:RESULT_CHARS] + _cut_note(len(text) - RESULT_CHARS, name)
 
 
 def shown_span(doc_id: str, start: int, end: int) -> Evidence | None:
@@ -456,7 +469,7 @@ def _call_tool(tools, specs: dict[str, dict], call: Any, handle: dict) -> tuple[
     except Exception as e:  # noqa: BLE001 - a tool error goes back to the agent, never raised
         return out | {"ok": False, "result": f"error: {type(e).__name__}: {e}"}, None
     shown = (_read_text(res) if name == "read" else _browse_text(res) if name == "browse"
-             else _cut(_render(name, res)))
+             else _cut(_render(name, res), name))
     return out | {"ok": True, "result": shown}, res
 
 

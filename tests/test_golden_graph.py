@@ -417,9 +417,73 @@ def test_answerable_reads_only_what_the_graph_arm_is_shown(gov_store, research_s
         if "exception_then_cites" in by:              # find, walk, hop, then the answer: 4
             assert by["exception_then_cites"]["within_caps"] == 0
     items = draw_items("gov", gov_store)
-    monkeypatch.setattr(agent5, "RESULT_CHARS", 60)       # only the header line is shown
+    monkeypatch.setattr(agent5, "RESULT_CHARS", 60)       # not even the header line whole
     got = graph_plans.answerable(Tools(gov_store.path), items)
     assert got["answerable"] == 0
+
+
+def test_answerable_pages_with_a_smaller_limit_when_a_page_is_cut(gov_store, research_store,
+                                                                monkeypatch):
+    """The compact rendering: with a window that cuts default pages but holds a few rows, every
+    item stays answerable (the cursor is in the header, and the agent asks again with a smaller
+    limit), at the price of more tool calls; the extra calls count against the caps."""
+    from adr_eval import agent5
+
+    counts(monkeypatch, ONE_EACH_GOV, ONE_EACH_RESEARCH)
+    for corpus, store in (("gov", gov_store), ("research", research_store)):
+        items = draw_items(corpus, store)
+        wide = graph_plans.answerable(Tools(store.path), items)
+        monkeypatch.setattr(agent5, "RESULT_CHARS", 800)
+        narrow = graph_plans.answerable(Tools(store.path), items)
+        monkeypatch.undo()
+        counts(monkeypatch, ONE_EACH_GOV, ONE_EACH_RESEARCH)
+        assert narrow["answerable"] == wide["answerable"] == len(items), corpus
+        calls = [sum(v["tool_calls"] for v in r["items"].values()) for r in (wide, narrow)]
+        assert calls[1] > calls[0], corpus
+        assert narrow["within_caps"] < wide["within_caps"], corpus
+        assert all(narrow["items"][i]["tool_calls"] >= wide["items"][i]["tool_calls"]
+                   for i in wide["items"])
+
+
+def test_an_agent_reads_a_cut_page_again_at_the_largest_limit_that_fits(gov_store,
+                                                                       monkeypatch):
+    """`_agent_reads`: a call whose default pages are read whole takes one call a page; one
+    whose page is cut costs that call, then every page at `fitting_limit`, the largest limit
+    whose every page is read whole, every row read once at that limit; the header line keeps
+    the cursor of a page whose rows are all cut."""
+    from adr_eval import agent5
+    from adr_store import mcp_server
+
+    t = Tools(gov_store.path)
+    target = t.graph_find("33 CFR 117.31(b)", ["provision"]).nodes[0].node_id
+    kw = {"node": target, "direction": "in", "include_superseded": True}
+    whole = t.graph_neighbors(**kw)
+    assert whole.next_cursor is None and len(whole.edges) >= 3
+    got, calls = graph_plans._agent_reads("graph_neighbors", t.graph_neighbors, kw)
+    assert calls == 1 and got[0].edges == whole.edges
+    lines = agent5._render("graph_neighbors", whole).split("\n")
+    rows = [len(x) for x in lines[1:]]
+    # a window that holds the header and the two longest rows, never all rows
+    window = len(lines[0]) + sum(sorted(rows)[-2:]) + 2
+    assert window < len(agent5._render("graph_neighbors", whole))
+    monkeypatch.setattr(agent5, "RESULT_CHARS", window)
+    limit = graph_plans.fitting_limit("graph_neighbors", [whole])
+    assert limit is not None and 2 <= limit < len(whole.edges)
+    assert not graph_plans._fits("graph_neighbors", t.graph_neighbors(**kw, limit=limit + 1)) \
+        or limit + 1 >= len(whole.edges)
+    got, calls = graph_plans._agent_reads("graph_neighbors", t.graph_neighbors, kw)
+    pages = -(-len(whole.edges) // limit)
+    assert calls == 1 + pages and len(got) == 1 + pages
+    assert [e for p in got[1:] for e in p.edges] == whole.edges          # every row, once
+    assert len(got[0].edges) < len(whole.edges)                          # the cut page
+    # a page whose rows are all cut still gives its cursor (the header comes first)
+    one = t.graph_neighbors(**kw, limit=1)
+    header = agent5._render("graph_neighbors", one).split("\n")[0]
+    monkeypatch.setattr(agent5, "RESULT_CHARS", len(header) + 5)
+    shown = graph_plans._shown("graph_neighbors", one)
+    assert shown.edges == [] and shown.next_cursor == one.next_cursor == "1"
+    assert "next_cursor: 1" in header and mcp_server._render_graph(
+        "graph_neighbors", one)[0] == header
 
 
 def test_rounds_schedule_dependent_calls_in_later_replies():

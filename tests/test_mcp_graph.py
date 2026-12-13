@@ -2,9 +2,10 @@
 the graph): `adr mcp` started as a subprocess and driven with `adr_store.mcp_client.McpTools` on
 the gov graph store (`graph_fixtures.make_gov_graph_store`, its ACL re-synced with the real clock,
 which the servers read). `tools/list` has the graph tools with input and output schemas and a
-handle naming the graph while `config/graph/layers.json` turns them on (`--layers` names another
-file; `--all-layers` serves them regardless); fixed calls equal the Python API's results; a
-handle replay is identical; a handle saved before Phase 5 is refused by the graph tools only.
+handle naming the graph (the D1 test serves every tool with `--all-layers` under a written
+`--layers` file, so it holds whatever `config/graph/layers.json` says; the layer tests check
+what each switch serves); fixed calls equal the Python API's results; a handle replay is
+identical; a handle saved before Phase 5 is refused by the graph tools only.
 The servers run with `HF_HUB_OFFLINE=1` on a lexical-only index: no model is loaded."""
 
 from __future__ import annotations
@@ -73,13 +74,25 @@ FIXED = [
     ("graph_paths", (FR1, ["in_docket", "^in_docket"]), {}),
     ("graph_paths", (FR1, ["amends_part", "^amends_part", "in_docket", "^in_docket"]),
      {"end": FR1, "max_hops": 3}),
+    ("graph_neighbors", (FR1,), {"limit": 1}),
+    ("graph_neighbors", (FR1,), {"limit": 2, "cursor": "1"}),           # a cursor of limit 1
+    ("graph_paths", (FR1, ["amends_part", "^amends_part", "in_docket", "^in_docket"]),
+     {"end": FR1, "max_hops": 3, "limit": 1}),
+    ("graph_find", ("Coast Guard",), {"limit": 1}),
     ("related", (FR1,), {"k": 5}),
     ("related", (), {"text": "Smith River", "k": 3}),
 ]
 
 
-def test_mcp_serves_the_four_graph_tools_with_handles(gov_store, servers):       # D1
-    m = servers(gov_store)
+@pytest.mark.parametrize("layer_off", [None, "graph_tools", "tree"])
+def test_mcp_serves_the_four_graph_tools_with_handles(gov_store, servers, tmp_path,
+                                                      layer_off):               # D1
+    # every tool the server can serve, whatever a layers.json turns off (as FR5 made the table
+    # and unit suites): a layer the Phase 5 verdicts drop must not turn this suite red
+    layers = tmp_path / "layers.json"
+    layers.write_text(json.dumps({n: "off" if n == layer_off else "on"
+                                  for n in mcp_server.LAYER_NAMES}), encoding="utf-8")
+    m = servers(gov_store, layers=layers, all_layers=True)
     listed = {t.name: t for t in m.list_tools().tools}
     assert set(listed) == set(mcp_server.TOOL_NAMES)
     assert set(mcp_server.GRAPH_TOOLS) <= set(listed)
@@ -97,6 +110,16 @@ def test_mcp_serves_the_four_graph_tools_with_handles(gov_store, servers):      
         assert (a.read_only_hint, a.idempotent_hint, a.open_world_hint) == (True, True, False)
     assert listed["related"].input_schema["properties"]["k"]["maximum"] == tg.RELATED_MAX
     assert listed["graph_paths"].input_schema["properties"]["max_hops"]["maximum"] == tg.MAX_HOPS
+    for name, top in (("graph_find", tg.FIND_LIMIT), ("graph_neighbors", tg.NEIGHBOR_PAGE),
+                      ("graph_paths", tg.PATH_PAGE)):
+        limit = listed[name].input_schema["properties"]["limit"]
+        assert (limit["minimum"], limit["maximum"], limit["default"]) == (1, top, top)
+        assert "limit" in limit["description"] and "limit" in listed[name].description
+        assert "first line" in listed[name].description       # the header comes first
+    for name in ("graph_neighbors", "graph_paths"):
+        assert {"next_cursor", "first evidence", "one line per"} <= {
+            x for x in ("next_cursor", "first evidence", "one line per")
+            if x in listed[name].description}
     p = py(gov_store)
     for name, args, kwargs in FIXED:
         assert outcome(getattr(m, name), args, kwargs) == outcome(
@@ -118,6 +141,10 @@ def test_mcp_serves_the_four_graph_tools_with_handles(gov_store, servers):      
                             ("graph_paths", {"start": FR1, "predicates": ["cites"],
                                              "max_hops": tg.MAX_HOPS + 1}),
                             ("graph_neighbors", {"node": FR1, "direction": "up"}),
+                            ("graph_neighbors", {"node": FR1, "limit": tg.NEIGHBOR_PAGE + 1}),
+                            ("graph_paths", {"start": FR1, "predicates": ["cites"],
+                                             "limit": 0}),
+                            ("graph_find", {"text": "x", "limit": tg.FIND_LIMIT + 1}),
                             ("graph_find", {"text": "x", "caller": "user:auditor"})):
         assert m.call(name, arguments).is_error
 

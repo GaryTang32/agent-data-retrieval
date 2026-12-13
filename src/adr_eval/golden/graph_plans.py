@@ -31,8 +31,17 @@ passes it to every call. K0 (`k0`) executes every item's plan and counts the ite
 equals `gold_ids` exactly; each miss is listed by item id with its reason and the ids missing and
 extra. K0 shows the graph exposes the raw sources the gold was drawn from; both read them
 through partly shared parsers (`golden.graph`'s docstring says which, §13.2). Its output
-(`write_k0`) is local: committed results hold totals only. `answerable` (FR1) runs the plans on
-what the G graph arm's agent is shown.
+(`write_k0`) is local: committed results hold totals only.
+
+`answerable` (FR1, the compact rendering; `adr-eval golden graph --answerable`, no model call)
+runs the plans on what the G graph arm's agent is shown: every result cut as the agent reads it
+(the server's rendering at `agent5.RESULT_CHARS`), only whole lines read (a graph_find node
+line; a graph_neighbors or graph_paths row, which carries the other end's id, labels and
+attrs; the header's next cursor). A paged call is read page after page through the cursor; when
+a page is cut, the agent pays that call and reads the call again from the start at the largest
+`limit` whose every page it reads whole (`fitting_limit`). The calls count against the agent's
+caps (`within_caps`: `agent5.G_MAX_CALLS` - 1 replies of `agent5.MAX_TOOL_CALLS` calls, the last
+reply giving the answer).
 """
 
 from __future__ import annotations
@@ -43,9 +52,10 @@ from pathlib import Path
 
 from adr_eval.golden.graph import GraphItem, answer_key
 from adr_store.store import StoreError
-from adr_store.tools import ToolError, Tools
+from adr_store.tools import AccessDenied, ToolError, Tools
 
-__all__ = ["OUT_ROOT", "answerable", "execute_plan", "k0", "plan_calls", "write_k0"]
+__all__ = ["OUT_ROOT", "answerable", "answerable_totals", "execute_plan", "fitting_limit", "k0",
+           "plan_calls", "write_k0"]
 
 OUT_ROOT = Path("runs")      # where `adr-eval golden graph --verify --plans` writes K0 (local)
 
@@ -131,28 +141,43 @@ def _fan(value, steps: list[list[Hit]], item: GraphItem) -> list:
     return [value]
 
 
+def _pages(call, **kw) -> list:
+    """Every page of a paged call at the default limit, through `next_cursor`."""
+    out, cursor = [], None
+    while True:
+        out.append(call(**kw, cursor=cursor))
+        cursor = out[-1].next_cursor
+        if cursor is None:
+            return out
+
+
 def _run(tools: Tools, name: str, kw: dict, steps: list[list[Hit]], item: GraphItem,
-         seen=None) -> list[Hit]:
-    """The hits of one plan step. `seen(name, inputs, result)`, when given, returns the
-    result cut to what its rendering shows (`answerable`)."""
+         reader=None) -> tuple[list[Hit], list[int]]:
+    """(the hits of one plan step, the tool calls of each call it fans out to: a call and its
+    next pages). `reader`, when given, is what an agent reads (`answerable`): `reader(name,
+    call, kw)` makes the calls an agent would (pages, a smaller limit) and returns them cut to
+    what their renderings show, with how many calls they took."""
     kw = dict(kw)
     hits: list[Hit] = []
-
-    def show(res, *inputs):
-        return res if seen is None else seen(name, inputs, res)
+    chains: list[int] = []
 
     def pages(call, **kw2) -> list:
-        out, cursor, prev = [], None, ()
-        while True:
-            res = show(call(**kw2, cursor=cursor), *prev)
-            out.append(res)
-            cursor, prev = res.next_cursor, (len(out),)
-            if cursor is None:
-                return out
+        if reader is None:
+            got = _pages(call, **kw2)
+            chains.append(len(got))
+            return got
+        got, calls = reader(name, call, kw2)
+        chains.append(calls)
+        return got
 
     if name == "graph_find":
         for text in _fan(kw.pop("text"), steps, item):
-            hits += [{"from": None, "node": n} for n in show(tools.graph_find(text, **kw)).nodes]
+            if reader is None:
+                res, calls = tools.graph_find(text, **kw), 1
+            else:
+                (res,), calls = reader(name, tools.graph_find, {"text": text, **kw})
+            chains.append(calls)
+            hits += [{"from": None, "node": n} for n in res.nodes]
     elif name == "graph_neighbors":
         for node in _fan(kw.pop("node"), steps, item):
             for res in pages(tools.graph_neighbors, node=node, **kw):
@@ -172,7 +197,7 @@ def _run(tools: Tools, name: str, kw: dict, steps: list[list[Hit]], item: GraphI
     else:
         raise ValueError(f"a plan calls graph_find, graph_neighbors or graph_paths, "
                          f"not {name!r}")
-    return hits
+    return hits, chains
 
 
 def _kind(hits: list[Hit], kind: str) -> dict[str, object]:
@@ -267,7 +292,7 @@ def execute_plan(tools: Tools, item: GraphItem) -> list[str]:
     """The answer keys `item`'s plan finds through `tools`, sorted. ToolError propagates."""
     steps: list[list[Hit]] = []
     for name, kw in plan_calls(item):
-        steps.append(_run(tools, name, kw, steps, item))
+        steps.append(_run(tools, name, kw, steps, item)[0])
     return sorted(k for k in _ANSWERS[item.template](item, steps) if k)
 
 
@@ -306,44 +331,131 @@ def k0(tools: Tools, items: list[GraphItem]) -> dict:
             "by_template": dict(sorted(by_template.items())), "misses": misses}
 
 
-# -- what the G graph arm can see (FR1) ----------------------------------------------------------
+# -- what the G graph arm can see (FR1, the compact rendering) ------------------------------------
 
 
-def _shown_node(n, text: str):
-    """`n` if its rendered line is in `text` (its labels only when the first is shown whole),
-    else None."""
+def _lines(name: str, res) -> tuple[str, set[str]]:
+    """(the text the G graph arm's agent reads of `res`: the server's rendering less its handle
+    line, cut at `agent5.RESULT_CHARS` with the cut said; its whole lines)."""
+    from adr_eval import agent5
+
+    text = agent5._cut(agent5._render(name, res), name)
+    return text, set(text.split("\n"))
+
+
+def _labels_shown(n, shown: str):
+    """`n` as a row shows it: its first label only when the row shows it whole (the id spells
+    it, or the row's labels begin with it), its attrs (the row shows them all), no evidence of
+    its own (a row shows the edge's)."""
     from dataclasses import replace
 
-    from adr_store.mcp_server import _cut, _node_line
-
-    if _node_line(n) not in text:
-        return None
-    first = _cut(" | ".join(n.labels)) if n.labels else ""
-    return n if n.labels and first.startswith(n.labels[0]) else replace(n, labels=[])
+    key = n.node_id.split(":", 1)[1]
+    first = n.labels[0] if n.labels else None
+    whole = first is not None and (first == key or shown.startswith(" ".join(first.split())))
+    return replace(n, labels=list(n.labels) if whole else [], evidence=[])
 
 
 def _shown(name: str, res):
-    """`res` cut to what the G graph arm's agent reads of it: the server's rendering less its
-    handle line, cut at `agent5.RESULT_CHARS` (`agent5._render`, `agent5._cut`). A node, edge or
-    path is kept only when its whole line is in that text; a next page only when its cursor is."""
+    """`res` cut to what the G graph arm's agent reads of it (`_lines`). graph_find: a node is
+    kept when its line is whole in the text (its labels only when the first is shown whole).
+    graph_neighbors, graph_paths: an edge is kept when its row is a whole line of the text, a
+    path when every hop's row is, with the other end as the row shows it (`_labels_shown`);
+    the next cursor when the header line, which comes first, says it."""
     from dataclasses import replace
 
-    from adr_eval import agent5
-    from adr_store.mcp_server import _edge_line
+    from adr_store.mcp_server import _cut, _node_line, _row, _row_labels
 
-    text = agent5._cut(agent5._render(name, res))
+    text, lines = _lines(name, res)
     if name == "graph_find":
-        kept = [(n2, m) for n, m in zip(res.nodes, res.match, strict=True)
-                if (n2 := _shown_node(n, text)) is not None]
+        kept = []
+        for n, m in zip(res.nodes, res.match, strict=True):
+            if f"{m} {_node_line(n)}" in lines:
+                first = _cut(" | ".join(n.labels)) if n.labels else ""
+                kept.append((n if n.labels and first.startswith(n.labels[0])
+                             else replace(n, labels=[]), m))
         return replace(res, nodes=[n for n, _ in kept], match=[m for _, m in kept])
-    nodes = [n2 for n in res.nodes if (n2 := _shown_node(n, text)) is not None]
-    cursor = res.next_cursor if f"next_cursor: {res.next_cursor}" in text else None
+    header = text.split("\n", 1)[0]
+    cursor = res.next_cursor if f"next_cursor: {res.next_cursor}" in header else None
+    nodes = {n.node_id: n for n in res.nodes}
+    first = int(res.cursor or 0) + 1
     if name == "graph_neighbors":
-        return replace(res, nodes=nodes, next_cursor=cursor,
-                       edges=[e for e in res.edges if _edge_line(e) in text])
-    paths = [p for p in res.paths if " -> ".join(p["nodes"]) in text
-             and all(f"  {_edge_line(e)}" in text for e in p["edges"])]
-    return replace(res, nodes=nodes, paths=paths, next_cursor=cursor)
+        center, edges, others = res.node.node_id, [], {}
+        for k, e in enumerate(res.edges):
+            other = e.dst if e.src == center else e.src
+            n = nodes[other]
+            if _row(f"{first + k}.", e.predicate, e.src == center, n, e) in lines:
+                edges.append(e)
+                others[other] = _labels_shown(n, _row_labels(n))
+        return replace(res, edges=edges, nodes=[others[i] for i in sorted(others)],
+                       next_cursor=cursor)
+    paths, reached = [], {}
+    for i, p in enumerate(res.paths):
+        rows = [_row(f"{first + i}.{j + 1}", e["predicate"], e["src"] == p["nodes"][j],
+                     nodes[p["nodes"][j + 1]], e) for j, e in enumerate(p["edges"])]
+        if all(r in lines for r in rows):
+            paths.append(p)
+            for x in p["nodes"][1:]:
+                reached[x] = _labels_shown(nodes[x], _row_labels(nodes[x]))
+    return replace(res, paths=paths, nodes=[reached[i] for i in sorted(reached)],
+                   next_cursor=cursor)
+
+
+def _fits(name: str, res) -> bool:
+    """Whether the agent reads all of `res` (its rendering is within the window)."""
+    from adr_eval import agent5
+
+    return len(agent5._render(name, res)) <= agent5.RESULT_CHARS
+
+
+def _page_at(name: str, rows: list, first, offset: int, limit: int):
+    """The page a call with `limit` at `offset` returns, made from the rows of every page at
+    the default limit (`first`: one of them): its rows, the nodes it lists, its cursors."""
+    from dataclasses import replace
+
+    chunk = rows[offset:offset + limit]
+    nxt = str(offset + limit) if offset + limit < len(rows) else None
+    at = {"cursor": str(offset) if offset else None, "next_cursor": nxt, "limit": limit}
+    if name == "graph_neighbors":
+        center = first.node.node_id
+        ids = {e.dst if e.src == center else e.src for e, _ in chunk}
+        nodes = sorted({n.node_id: n for _, ns in chunk for n in ns if n.node_id in ids}.values(),
+                       key=lambda n: n.node_id)
+        return replace(first, edges=[e for e, _ in chunk], nodes=nodes, **at)
+    ids = {first.start} | {x for p, _ in chunk for x in p["nodes"][1:]} if chunk else set()
+    nodes = sorted({n.node_id: n for _, ns in chunk for n in ns if n.node_id in ids}.values(),
+                   key=lambda n: n.node_id)
+    return replace(first, paths=[p for p, _ in chunk], nodes=nodes, **at)
+
+
+def fitting_limit(name: str, pages: list) -> int | None:
+    """The page size an agent reading `pages` (every page of a paged call at the default
+    limit) takes: None when every page is read whole; else the largest limit at which every
+    page is (1 when none is)."""
+    if all(_fits(name, p) for p in pages):
+        return None
+    key = "edges" if name == "graph_neighbors" else "paths"
+    rows = [(r, p.nodes) for p in pages for r in getattr(p, key)]
+    for limit in range(pages[0].limit - 1, 0, -1):
+        if all(_fits(name, _page_at(name, rows, pages[0], off, limit))
+               for off in range(0, max(len(rows), 1), limit)):
+            return limit
+    return 1
+
+
+def _agent_reads(name: str, call, kw: dict) -> tuple[list, int]:
+    """What an agent reads of a call, and the tool calls it takes (`answerable`): graph_find as
+    it comes (one call); a paged call page after page through next_cursor at the default
+    limit when every page is read whole, else (having seen a page cut: one call) again from
+    the start at the largest limit whose every page is read whole (`fitting_limit`), page
+    after page. Every page is cut to what its rendering shows (`_shown`)."""
+    if name == "graph_find":
+        return [_shown(name, call(**kw))], 1
+    pages = _pages(call, **kw)
+    limit = fitting_limit(name, pages)
+    if limit is None:
+        return [_shown(name, p) for p in pages], len(pages)
+    again = _pages(call, **kw, limit=limit)
+    return [_shown(name, pages[0])] + [_shown(name, p) for p in again], 1 + len(again)
 
 
 def _rounds(steps: list[tuple[list[int], list[int]]], per_round: int) -> int:
@@ -369,14 +481,15 @@ def _rounds(steps: list[tuple[list[int], list[int]]], per_round: int) -> int:
 
 
 def answerable(tools: Tools, items: list[GraphItem]) -> dict:
-    """FR1: how many items the G graph arm could answer from what its tool results show. Each
-    item's plan runs through `tools` with every result cut to what its rendering shows the agent
-    (`_shown`: the plan reads only nodes, edges and next pages whose lines are in the text), and
-    is answerable when its answer is `gold_ids` exactly; `within_caps` when, besides, its calls
-    fit in `agent5.G_MAX_CALLS` - 1 replies of `agent5.MAX_TOOL_CALLS` calls (the last reply
-    gives the answer; `_rounds`). {n, answerable, within_caps, by_template: {template: {n,
-    answerable, within_caps}}, items: {item id: {answerable, replies, tool_calls}}} (local: it
-    names item ids). A tool error leaves the item unanswerable."""
+    """How many items the G graph arm could answer from what its tool results show (FR1, the
+    compact rendering). Each item's plan runs through `tools` as an agent would read it
+    (`_agent_reads`: pages through next_cursor, a smaller limit when a page is cut; every
+    result cut to what its rendering shows, `_shown`), and is answerable when its answer is
+    `gold_ids` exactly; `within_caps` when, besides, those calls fit in `agent5.G_MAX_CALLS` -
+    1 replies of `agent5.MAX_TOOL_CALLS` calls (the last reply gives the answer; `_rounds`).
+    {n, answerable, within_caps, by_template: {template: {n, answerable, within_caps}}, items:
+    {item id: {answerable, replies, tool_calls}}} (local: it names item ids). A tool error
+    leaves the item unanswerable; an ACL denial (`AccessDenied`) is raised."""
     from adr_eval import agent5
 
     out: dict[str, dict] = {}
@@ -388,23 +501,17 @@ def answerable(tools: Tools, items: list[GraphItem]) -> dict:
         sched: list[tuple[list[int], list[int]]] = []
         try:
             for name, kw in plan_calls(item):
-                chains: list[int] = []
-
-                def seen(name, inputs, res, chains=chains):
-                    if inputs:
-                        chains[-1] += 1
-                    else:
-                        chains.append(1)
-                    return _shown(name, res)
-
-                steps.append(_run(tools, name, kw, steps, item, seen))
+                hits, chains = _run(tools, name, kw, steps, item, _agent_reads)
+                steps.append(hits)
                 deps = [int(v[1:]) for v in kw.values() if isinstance(v, str)
                         and v.startswith("$")]
                 sched.append((deps, chains))
             got = sorted(k for k in _ANSWERS[item.template](item, steps) if k)
             ok = got == sorted(item.gold_ids)
-        except (ToolError, StoreError) as e:
-            ok, got = False, [f"tool error: {type(e).__name__}"]
+        except AccessDenied:          # the caller's access, not the graph: never a miss
+            raise
+        except (ToolError, StoreError):
+            ok = False
         replies = _rounds(sched, agent5.MAX_TOOL_CALLS)
         fits = ok and replies <= agent5.G_MAX_CALLS - 1
         t["answerable"] += ok
@@ -415,6 +522,11 @@ def answerable(tools: Tools, items: list[GraphItem]) -> dict:
             "within_caps": sum(v["answerable"] and v["replies"] <= agent5.G_MAX_CALLS - 1
                                for v in out.values()),
             "by_template": dict(sorted(by_template.items())), "items": out}
+
+
+def answerable_totals(result: dict) -> dict:
+    """The totals of an `answerable` result, without item ids (what may be committed)."""
+    return {k: result[k] for k in ("n", "answerable", "within_caps", "by_template")}
 
 
 def write_k0(result: dict, corpus: str, out_root: Path | None = None) -> Path:

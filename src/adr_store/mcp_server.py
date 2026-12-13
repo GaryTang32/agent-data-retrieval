@@ -32,9 +32,11 @@ Inputs and outputs:
   refused, so a misspelt `handle` never falls back to HEAD); `top` is at most 50 (`TOP_MAX`),
   grep's `max` at most `tools.GREP_MAX` (100, its default, so a grep page equals the Python
   API's); `query_table`'s `op` is one of the engine's ops and `limit` at most
-  `QUERY_LIMIT_MAX`, a unit tool's `limit` at most `tools.UNIT_LIMIT_MAX`; `cursor` pages
-  `search` (a rank offset) and `grep`
-  ("<doc_id>:<offset>"), each result naming the next one (`next_cursor`). An argument of the
+  `QUERY_LIMIT_MAX`, a unit tool's `limit` at most `tools.UNIT_LIMIT_MAX`, a graph tool's
+  `limit` at most its page (`FIND_LIMIT`, `NEIGHBOR_PAGE`, `PATH_PAGE`, the default); `cursor`
+  pages `search` (a rank offset), `grep` ("<doc_id>:<offset>"), `graph_neighbors` and
+  `graph_paths` (an offset that holds across limits), each result naming the next one
+  (`next_cursor`). An argument of the
   wrong type (an id that is not a string, say) is refused by the SDK's schema check before
   any call, with an error result (`isError`) naming the argument: the same whatever the store
   holds.
@@ -44,7 +46,11 @@ Inputs and outputs:
   `ProcedureLookupOut`, `UnitSearchOut`, `CheckRulesOut`, `GraphFindOut`, `NeighborsOut`,
   `PathsOut`, `RelatedOut`, `BrowseOut`: every field typed, no other field
   allowed; JSON Schema values, as a tool's `inputSchema`, are objects; table cells are any JSON
-  value), plus a short text rendering for clients that read text only.
+  value), plus a short text rendering for clients that read text only (`render`). A graph
+  tool's rendering starts with a header line (the counts, the limit and `next_cursor` or "no
+  more"), so a client that cuts the text keeps them; graph_neighbors and graph_paths then give
+  one line per edge or hop with the other end's id, labels, shown attrs, place and the edge's
+  first evidence and times (`_row`).
 - A `ToolError` (an `AccessDenied` included) is a result with `isError: true` whose text is
   exactly the error's message ("access denied (F<n>): …", "no document … in snapshot …", the
   sql guard's fixed refusals, `tools.UNKNOWN_RULE`, `tools.UNKNOWN_PROCEDURE`,
@@ -115,8 +121,9 @@ GRAPH_INSTRUCTIONS = (
     "The statement graph: graph_find resolves a name (a rule id, an agency, a term) to graph "
     "nodes, graph_neighbors gives a node's typed edges with their evidence and time, "
     "graph_paths follows typed edges for up to three hops, and related ranks sections and "
-    "units around a node or a text. Counting and enumerating table rows belong to sql and "
-    "query_table. ")
+    "units around a node or a text; graph_neighbors and graph_paths page with `cursor` (the "
+    "next_cursor on a result's first line) and `limit`. Counting and enumerating table rows "
+    "belong to sql and query_table. ")
 TREE_INSTRUCTIONS = (
     "browse shows the corpus as a tree of index pages ('/' is the root): groups by a facet "
     "(document type, source system, topic …) with counts, then documents, then their sections, "
@@ -490,6 +497,7 @@ class GraphFindOut(_Strict):
     applicability_filters: FiltersOut
     known_at: int
     handle: Handle
+    limit: int
 
 
 class NeighborsOut(_Strict):
@@ -506,6 +514,8 @@ class NeighborsOut(_Strict):
     cursor: str | None
     next_cursor: str | None
     handle: Handle
+    limit: int
+    total: int
 
 
 class PathOut(_Strict):
@@ -527,6 +537,8 @@ class PathsOut(_Strict):
     cursor: str | None
     next_cursor: str | None
     handle: Handle
+    limit: int
+    total: int
 
 
 class SeedOut(_Strict):
@@ -646,7 +658,14 @@ KnownAt = Annotated[int | None, Field(ge=1, description="read the edges as graph
                                                         "asserted them (default: the current "
                                                         "build)")]
 NodeArg = Annotated[str, Field(description="a node id (from graph_find or an earlier result)")]
-PageCursor = Annotated[str | None, Field(description="the `next_cursor` of the previous page")]
+PageCursor = Annotated[str | None, Field(description="the `next_cursor` of the previous page "
+                                                    "(it holds whatever limit this page takes)")]
+
+
+def _page_limit(top: int, what: str) -> Any:
+    return Annotated[int, Field(ge=1, le=top, description=f"at most this many {what} per page "
+                                                          f"(1 to {top}); a smaller limit keeps "
+                                                          f"a page short")]
 
 
 class Intent(_Strict):
@@ -699,9 +718,11 @@ def _cut(s: str, n: int = 100) -> str:
     return s if len(s) <= n else s[:n - 1] + "…"
 
 
-def _tail(res) -> list[str]:
+def _tail(res, cursor: bool = True) -> list[str]:
+    """The last lines: `next_cursor` (unless `cursor` is False: a graph tool's header has it),
+    then the handle."""
     out = []
-    if getattr(res, "next_cursor", None) is not None:
+    if cursor and getattr(res, "next_cursor", None) is not None:
         out.append(f"next_cursor: {res.next_cursor}")
     out.append(f"handle: {json.dumps(res.handle, separators=(',', ':'))}")
     return out
@@ -795,7 +816,7 @@ def render(name: str, res) -> str:
     else:
         lines = [f"tool {res.tool_id} ({res.source_kind}, {res.source_uri})",
                  json.dumps(res.definition, ensure_ascii=False)]
-    return "\n".join(lines + _tail(res))
+    return "\n".join(lines + _tail(res, cursor=name not in GRAPH_TOOLS))
 
 
 _ATTR_NAMES = (("type", "type"), ("publication_date", "published"),
@@ -822,36 +843,82 @@ def _node_line(n) -> str:
     return line
 
 
-def _edge_line(e) -> str:
-    """An edge: predicate, ends, times and its first evidence (FR1)."""
+ROW_LABELS = 80     # the characters of a row's labels (cut with "…")
+
+
+def _row_labels(n) -> str:
+    """A row's labels: the node's visible labels but those its id already spells (its key), cut
+    at `ROW_LABELS` characters."""
+    key = n.node_id.split(":", 1)[1]
+    return _cut(" | ".join(x for x in n.labels if x != key), ROW_LABELS)
+
+
+def _row(lead: str, predicate: str, outward: bool, n, e) -> str:
+    """One edge or hop (compact rendering): `lead` (its number), its direction from the node it
+    is read from (`out`: that node is the edge's source; `in`: its target) and predicate, then
+    the other end: its id (whose prefix is its kind), labels and shown attrs, where it is
+    (`at`, a document or section), the edge's first evidence (`ev`; its document is written
+    once when it is the one the node is at) and the edge's valid and recorded times."""
     get = e.get if isinstance(e, dict) else lambda k: getattr(e, k)
-    rec_to = get("recorded_to")
+    a = n.attrs
+    line = f"{lead} {'out' if outward else 'in'} {predicate} {n.node_id}"
+    if labels := _row_labels(n):
+        line += f" {labels}"
+    shown = [f"{name} {a[k]}" for k, name in _ATTR_NAMES if a.get(k) is not None]
+    if shown:
+        line += f" ({', '.join(shown)})"
+    doc = a.get("doc_id")
+    if doc is not None:
+        line += f" at {doc}" + (f" [{a['start']}:{a['end']}]" if a.get("start") is not None
+                                else "")
     ev = get("evidence")
-    return (f"{get('predicate')} {get('src')} -> {get('dst')} valid {get('valid_from') or '-'}.."
-            f"{get('valid_to') or '-'} recorded {get('recorded_from')}.."
-            f"{'' if rec_to is None else rec_to}"
-            + (f" evidence {_at(ev[0])}" if ev else ""))
+    if ev:
+        x = ev[0]
+        line += f" ev [{x['start']}:{x['end']}]" if x["doc_id"] == doc else f" ev {_at(x)}"
+    rec_to = get("recorded_to")
+    return (f"{line} valid {get('valid_from') or '-'}..{get('valid_to') or '-'} rec "
+            f"{get('recorded_from')}..{'' if rec_to is None else rec_to}")
+
+
+def _page(res, n: int, what: str) -> str:
+    """A page's header: its rows' numbers, the total, the limit and the next cursor."""
+    first = int(res.cursor or 0) + 1
+    rows = f"{what} {first}-{first + n - 1} of {res.total}" if n else \
+        f"no {what} at {first} of {res.total}"
+    more = "no more" if res.next_cursor is None else f"next_cursor: {res.next_cursor}"
+    return f"{rows} (limit {res.limit}), {more}"
 
 
 def _render_graph(name: str, res) -> list[str]:
+    """The graph tools' renderings: a header line first (the counts, the limit and the next
+    cursor or "no more", so no cut of the text hides them), then one line per node
+    (graph_find, related), edge (graph_neighbors) or hop (graph_paths: path i, hop j)."""
     head = f"graph {res.graph[:12]} (build {res.known_at}), snapshot {res.snapshot[:12]}"
     if name == "graph_find":
-        lines = [f"{len(res.nodes)} node(s){' (truncated)' if res.truncated else ''}, {head}"]
+        more = (f"more matched: raise limit (up to {tg.FIND_LIMIT}) or give kinds"
+                if res.truncated else "no more")
+        lines = [f"{len(res.nodes)} node(s) (limit {res.limit}), {more}; {head}"]
         lines += [f"{m} {_node_line(n)}" for n, m in zip(res.nodes, res.match, strict=True)]
     elif name == "graph_neighbors":
-        lines = [f"{len(res.edges)} edge(s) {res.direction} of {_node_line(res.node)}, {head}"]
-        lines += [_edge_line(e) for e in res.edges]
-        if res.nodes:
-            lines.append(f"{len(res.nodes)} node(s) at the other end:")
-            lines += [_node_line(n) for n in res.nodes]
+        center = res.node.node_id
+        lines = [f"{_page(res, len(res.edges), 'edges')}; {res.direction} of "
+                 f"{_node_line(res.node)}; {head}"]
+        nodes = {n.node_id: n for n in res.nodes}
+        first = int(res.cursor or 0) + 1
+        for k, e in enumerate(res.edges):
+            other = e.dst if e.src == center else e.src
+            lines.append(_row(f"{first + k}.", e.predicate, e.src == center, nodes[other], e))
     elif name == "graph_paths":
-        lines = [f"{len(res.paths)} path(s) from {res.start}, {head}"]
-        for p in res.paths:
-            lines.append(" -> ".join(p["nodes"]))
-            lines += [f"  {_edge_line(e)}" for e in p["edges"]]
-        if res.nodes:
-            lines.append(f"{len(res.nodes)} node(s) on these paths:")
-            lines += [_node_line(n) for n in res.nodes]
+        nodes = {n.node_id: n for n in res.nodes}
+        start = _node_line(nodes[res.start]) if res.start in nodes else res.start
+        lines = [f"{_page(res, len(res.paths), 'paths')}; from {start}"
+                 + (f" to {res.end}" if res.end is not None else "") + f"; {head}"]
+        first = int(res.cursor or 0) + 1
+        for i, p in enumerate(res.paths):
+            for j, e in enumerate(p["edges"]):
+                here, there = p["nodes"][j], p["nodes"][j + 1]
+                lines.append(_row(f"{first + i}.{j + 1}", e["predicate"], e["src"] == here,
+                                  nodes[there], e))
     else:
         lines = [f"{len(res.nodes)} related node(s) from {len(res.seeds)} seed(s), {head}"]
         lines += [f"{s:.6f} {_node_line(n)}" for n, s in zip(res.nodes, res.scores, strict=True)]
@@ -1144,6 +1211,9 @@ def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None
                                                "a docket, a waterway, a defined term, a title")],
         kinds: Annotated[list[Literal[NODE_KINDS]] | None, Field(
             description="only nodes of these kinds (default: all)")] = None,
+        limit: Annotated[int, Field(ge=1, le=tg.FIND_LIMIT, description=(
+            f"at most this many nodes (1 to {tg.FIND_LIMIT}); a smaller limit keeps the "
+            f"result short"))] = tg.FIND_LIMIT,
         as_of: GraphAsOf = None,
         include_superseded: GraphSuperseded = False,
         known_at: KnownAt = None,
@@ -1152,9 +1222,11 @@ def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None
         """The graph nodes you can see that a name resolves to: exact label first, then the
         normalised name, then aliases (a term's alternate labels, a rule id in any usual form,
         an entity's normalised name); then by degree. Each node has its labels and evidence
-        spans. At most {find_limit}."""
+        spans. At most `limit` (default {find_limit}). The text's first line says how many and
+        whether more matched; then one node a line: match type, id, kind, labels, attrs and
+        first evidence."""
         return run("graph_find", lambda: t.graph_find(
-            text, kinds, as_of=as_of, include_superseded=include_superseded,
+            text, kinds, limit=limit, as_of=as_of, include_superseded=include_superseded,
             known_at=known_at, handle=_handle(handle)))
 
     graph_find.__doc__ = graph_find.__doc__.format(find_limit=tg.FIND_LIMIT)
@@ -1168,17 +1240,24 @@ def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None
         history: Annotated[bool, Field(description="add edges invalidated by later graph "
                                                    "builds, with their time fields")] = False,
         cursor: PageCursor = None,
+        limit: _page_limit(tg.NEIGHBOR_PAGE, "edges") = tg.NEIGHBOR_PAGE,
         as_of: GraphAsOf = None,
         include_superseded: GraphSuperseded = False,
         known_at: KnownAt = None,
         handle: HandleArg = None,
     ) -> NeighborsOut:
         """One typed hop from a node you can see: its edges (predicate, ends, evidence spans,
-        valid and recorded time) and the nodes at their other ends, {page} edges per page."""
+        valid and recorded time) and the nodes at their other ends, `limit` edges per page
+        (default {page}). The text's first line is the page: its rows, the total, the limit and
+        next_cursor (or "no more"); pass next_cursor as `cursor` for the next page, with any
+        limit. Then one line per edge: its number, direction (out: the node is the source; in:
+        the target) and predicate, the other node's id (kind:key), labels and attrs, where it
+        is (at), the edge's first evidence (ev [start:end]) and its valid and recorded (rec)
+        times."""
         return run("graph_neighbors", lambda: t.graph_neighbors(
             node, predicates, direction=direction, history=history, cursor=cursor,
-            as_of=as_of, include_superseded=include_superseded, known_at=known_at,
-            handle=_handle(handle)))
+            limit=limit, as_of=as_of, include_superseded=include_superseded,
+            known_at=known_at, handle=_handle(handle)))
 
     graph_neighbors.__doc__ = graph_neighbors.__doc__.format(page=tg.NEIGHBOR_PAGE)
 
@@ -1193,6 +1272,7 @@ def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None
         max_hops: Annotated[int, Field(ge=1, le=tg.MAX_HOPS, description=f"at most this many "
                                        f"hops (1 to {tg.MAX_HOPS})")] = tg.MAX_HOPS,
         cursor: PageCursor = None,
+        limit: _page_limit(tg.PATH_PAGE, "paths") = tg.PATH_PAGE,
         as_of: GraphAsOf = None,
         include_superseded: GraphSuperseded = False,
         known_at: KnownAt = None,
@@ -1200,10 +1280,15 @@ def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None
     ) -> PathsOut:
         """Typed walks from a node you can see: without `end`, every node reached by following
         the predicates in order, with one path each; with `end`, every path to it. No node
-        repeats in a path. {page} paths per page."""
+        repeats in a path. `limit` paths per page (default {page}). The text's first line is the
+        page: its paths, the total, the limit and next_cursor (or "no more"); pass next_cursor
+        as `cursor` for the next page, with any limit. Then one line per hop, numbered
+        path.hop: direction (out or in) and predicate, the node reached (id as kind:key,
+        labels, attrs, where it is: at), the edge's first evidence (ev) and its times (rec:
+        recorded)."""
         return run("graph_paths", lambda: t.graph_paths(
-            start, predicates, end=end, max_hops=max_hops, cursor=cursor, as_of=as_of,
-            include_superseded=include_superseded, known_at=known_at,
+            start, predicates, end=end, max_hops=max_hops, cursor=cursor, limit=limit,
+            as_of=as_of, include_superseded=include_superseded, known_at=known_at,
             handle=_handle(handle)))
 
     graph_paths.__doc__ = graph_paths.__doc__.format(page=tg.PATH_PAGE)

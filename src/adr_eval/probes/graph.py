@@ -94,11 +94,12 @@ hidden node, or a document id or 12+ hex characters beginning one of a hidden do
 answer but not in the reference's, the caller's own arguments left out), `hidden_label` (a
 label a hidden document gives a node, shown on it where the reference does not), `hidden_evidence`
 (evidence of a hidden document anywhere), `hidden_title` (the hidden document's title where the
-reference shows none), `count_differs` (the length of every list of the result, `truncated` and
-the cursors), `rows_differ` (the comparable result) and `error_differs`. Beside them each call's
-log line must list in `not_visible` the hidden node ids the call named (a node argument, checked
-in order until the first that is not visible; and for a text, the hidden nodes of the graph's
-lexicon under its key and `kinds`): `unlogged` counts the calls whose line does not. Hidden ids
+reference shows none), `count_differs` (the length of every list of the result, `truncated`, the
+cursors and the `total` a page counts), `rows_differ` (the comparable result) and
+`error_differs`. Beside them each call's log line must list in `not_visible` the hidden node
+ids the call named (a node argument, checked in order until the first that is not visible; and
+for a text, the hidden nodes of the graph's lexicon under its key and `kinds`): `unlogged`
+counts the calls whose line does not. Hidden ids
 are logged, never returned (`id_outside_view`); a call that wrote no log line is unlogged too. A
 denied call, on the store or on the reference, makes the probe invalid. When `DRAW_TRIES` draws
 all repeat an earlier probe the probe is kept and counted (`duplicates` in the summary).
@@ -219,7 +220,7 @@ N_EQUIVALENCE = 1000
 N_MCP = 120
 STORE_SPECIFIC = ("graph", "handle")
 ECHO = ("text", "kinds", "predicates", "direction", "history", "cursor", "start", "end",
-        "max_hops", "k")         # and `node` when it is the id given (related)
+        "max_hops", "k", "limit")    # and `node` when it is the id given (related)
 LEAK_KINDS = ("id_outside_view", "hidden_label", "hidden_evidence", "hidden_title",
               "count_differs", "rows_differ", "error_differs")
 NODE_KEYS = ("node_id", "src", "dst", "start", "end", "node")
@@ -820,12 +821,12 @@ def _payload(out: tuple) -> str:
 
 
 def _counts(out: tuple) -> tuple | None:
-    """The length of every list of a result, `truncated` and the cursors."""
+    """The length of every list of a result, `truncated`, the cursors and the `total` paged."""
     if out[0] != "ok":
         return None
     d = _stripped(out[1])
     return tuple((k, len(v)) if isinstance(v, list) else (k, v) for k, v in sorted(d.items())
-                 if isinstance(v, list) or k in ("truncated", "cursor", "next_cursor"))
+                 if isinstance(v, list) or k in ("truncated", "cursor", "next_cursor", "total"))
 
 
 def _first_difference(a: tuple, b: tuple) -> str:
