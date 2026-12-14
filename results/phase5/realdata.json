@@ -95,7 +95,7 @@
   "pass_where_measurable": true,
   "stores_unchanged": "every file of each store outside graph/ and acl/ byte-identical before the final-review fix wave and after all its runs (590 gov, 766 research, 6,031 bench files hashed), the store log excepted, whose earlier bytes are an unchanged prefix (Tools calls append to it)"
  },
- "code": "9fd3a47",
+ "code": "fe00b72",
  "corpora": {
   "bench": {
    "D1": {
@@ -380,50 +380,108 @@
     ]
    },
    "G_answerable": {
-    "answerable": 80,
+    "answerable_uncapped": 80,
     "before": {
-     "answerable": 64,
+     "answerable_uncapped": 64,
      "n": 80,
      "within_caps": 41
     },
+    "by_reply_cap": {
+     "3": {
+      "by_template": {
+       "agency_part": 0,
+       "amends_between": 7,
+       "asof_cites": 13,
+       "cites_in": 1,
+       "cites_out": 10,
+       "docket_predecessor": 10,
+       "exception_then_cites": 0,
+       "waterway_sections": 0
+      },
+      "within_caps": 41,
+      "worst_case_calls": 240
+     },
+     "4": {
+      "by_template": {
+       "agency_part": 0,
+       "amends_between": 7,
+       "asof_cites": 13,
+       "cites_in": 2,
+       "cites_out": 10,
+       "docket_predecessor": 10,
+       "exception_then_cites": 0,
+       "waterway_sections": 11
+      },
+      "within_caps": 53,
+      "worst_case_calls": 320
+     },
+     "5": {
+      "by_template": {
+       "agency_part": 4,
+       "amends_between": 7,
+       "asof_cites": 14,
+       "cites_in": 3,
+       "cites_out": 10,
+       "docket_predecessor": 10,
+       "exception_then_cites": 1,
+       "waterway_sections": 11
+      },
+      "within_caps": 60,
+      "worst_case_calls": 400
+     },
+     "6": {
+      "by_template": {
+       "agency_part": 4,
+       "amends_between": 11,
+       "asof_cites": 14,
+       "cites_in": 3,
+       "cites_out": 10,
+       "docket_predecessor": 10,
+       "exception_then_cites": 1,
+       "waterway_sections": 11
+      },
+      "within_caps": 64,
+      "worst_case_calls": 480
+     }
+    },
     "by_template": {
      "agency_part": {
-      "answerable": 11,
+      "answerable_uncapped": 11,
       "n": 11,
       "within_caps": 0
      },
      "amends_between": {
-      "answerable": 11,
+      "answerable_uncapped": 11,
       "n": 11,
       "within_caps": 7
      },
      "asof_cites": {
-      "answerable": 14,
+      "answerable_uncapped": 14,
       "n": 14,
       "within_caps": 13
      },
      "cites_in": {
-      "answerable": 12,
+      "answerable_uncapped": 12,
       "n": 12,
       "within_caps": 1
      },
      "cites_out": {
-      "answerable": 10,
+      "answerable_uncapped": 10,
       "n": 10,
       "within_caps": 10
      },
      "docket_predecessor": {
-      "answerable": 10,
+      "answerable_uncapped": 10,
       "n": 10,
       "within_caps": 10
      },
      "exception_then_cites": {
-      "answerable": 1,
+      "answerable_uncapped": 1,
       "n": 1,
       "within_caps": 0
      },
      "waterway_sections": {
-      "answerable": 11,
+      "answerable_uncapped": 11,
       "n": 11,
       "within_caps": 0
      }
@@ -432,6 +490,7 @@
     "command": "adr-eval golden graph --answerable --corpus gov --store .cache/store-p2/gov",
     "items": "draw_items test split (unphrased)",
     "n": 80,
+    "note": "within_caps leads: the agent's own cap (3 replies of 3 tool calls, the last giving the answer); answerable_uncapped is an upper bound (any number of sequential calls, the page size picked knowing every page); by_reply_cap is measurement only (no cap or budget changed), worst_case_calls = test items x cap model calls per arm, as section 15 sized 440 on 144 x 3",
     "reads": "as the G graph arm's agent (user:auditor, ACL on): every result cut at result_chars, only whole lines read; a paged call read page after page through next_cursor, and when a page is cut, that call is paid and the call read again from the start at the largest limit whose every page is read whole",
     "rendering": "compact graph rendering: header line first (counts, limit, next_cursor), one line per edge or hop with the other end's id, labels, shown attrs, place and the edge's first evidence and times",
     "result_chars": 8000,
@@ -818,35 +877,81 @@
     ]
    },
    "G_answerable": {
-    "answerable": 58,
+    "answerable_uncapped": 58,
     "before": {
-     "answerable": 23,
+     "answerable_uncapped": 23,
      "n": 58,
      "within_caps": 23
     },
+    "by_reply_cap": {
+     "3": {
+      "by_template": {
+       "author_topic_papers": 0,
+       "author_venues": 10,
+       "citing_in_topic": 0,
+       "coauthored": 13,
+       "topics_both": 0
+      },
+      "within_caps": 23,
+      "worst_case_calls": 174
+     },
+     "4": {
+      "by_template": {
+       "author_topic_papers": 0,
+       "author_venues": 10,
+       "citing_in_topic": 0,
+       "coauthored": 13,
+       "topics_both": 0
+      },
+      "within_caps": 23,
+      "worst_case_calls": 232
+     },
+     "5": {
+      "by_template": {
+       "author_topic_papers": 1,
+       "author_venues": 10,
+       "citing_in_topic": 4,
+       "coauthored": 13,
+       "topics_both": 0
+      },
+      "within_caps": 28,
+      "worst_case_calls": 290
+     },
+     "6": {
+      "by_template": {
+       "author_topic_papers": 6,
+       "author_venues": 10,
+       "citing_in_topic": 12,
+       "coauthored": 13,
+       "topics_both": 0
+      },
+      "within_caps": 41,
+      "worst_case_calls": 348
+     }
+    },
     "by_template": {
      "author_topic_papers": {
-      "answerable": 8,
+      "answerable_uncapped": 8,
       "n": 8,
       "within_caps": 0
      },
      "author_venues": {
-      "answerable": 10,
+      "answerable_uncapped": 10,
       "n": 10,
       "within_caps": 10
      },
      "citing_in_topic": {
-      "answerable": 14,
+      "answerable_uncapped": 14,
       "n": 14,
       "within_caps": 0
      },
      "coauthored": {
-      "answerable": 13,
+      "answerable_uncapped": 13,
       "n": 13,
       "within_caps": 13
      },
      "topics_both": {
-      "answerable": 13,
+      "answerable_uncapped": 13,
       "n": 13,
       "within_caps": 0
      }
@@ -855,6 +960,7 @@
     "command": "adr-eval golden graph --answerable --corpus research --store .cache/store-p2/research",
     "items": "draw_items test split (unphrased)",
     "n": 58,
+    "note": "within_caps leads: the agent's own cap (3 replies of 3 tool calls, the last giving the answer); answerable_uncapped is an upper bound (any number of sequential calls, the page size picked knowing every page); by_reply_cap is measurement only (no cap or budget changed), worst_case_calls = test items x cap model calls per arm, as section 15 sized 440 on 144 x 3",
     "reads": "as the G graph arm's agent (user:auditor, ACL on): every result cut at result_chars, only whole lines read; a paged call read page after page through next_cursor, and when a page is cut, that call is paid and the call read again from the start at the largest limit whose every page is read whole",
     "rendering": "compact graph rendering: header line first (counts, limit, next_cursor), one line per edge or hop with the other end's id, labels, shown attrs, place and the edge's first evidence and times",
     "result_chars": 8000,
@@ -1116,5 +1222,5 @@
   }
  },
  "model_calls": 0,
- "what": "Phase 5 Task 14, re-run in the final-review fix wave on the graph-0.4 builds: the real stores (.cache/store-p2/{gov,research,bench}) built, promoted, linted, probed and updated with no model call (spec \u00a74.1, \u00a716.1 T1, T2, T5, N1, F1, S1, S2, D1, X1, and K0 on the unphrased draws). Totals only: no item id, question, document id or transcript; probe outputs and run rows stay local under runs/."
+ "what": "Phase 5 Task 14, re-run in the final-review fix wave on the graph-0.4 builds: the real stores (.cache/store-p2/{gov,research,bench}) built, promoted, linted, probed and updated with no model call (spec \u00a74.1, \u00a716.1 T1, T2, T5, N1, F1, S1, S2, D1, X1, and K0 on the unphrased draws). Totals only: no item id, question, document id or transcript; probe outputs and run rows stay local under runs/. Compact-rendering follow-up: the graph probes (S1 leak and equivalence, S2 fail-closed and logs, D1 MCP) re-run at fe00b72 on the result shapes with limit and total, their draws now taking limit and reusing a limit-1 page's cursor at another limit, twice (identical); totals unchanged; G_answerable recounted at fe00b72."
 }

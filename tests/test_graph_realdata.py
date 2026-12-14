@@ -246,4 +246,5 @@ def test_g_answerable_on_the_draws(corpus):
     committed = json.loads((REPO / "results" / "phase5" / "realdata.json")
                            .read_text(encoding="utf-8"))["corpora"][corpus]["G_answerable"]
     assert {k: committed[k] for k in got} == got
+    assert "answerable" not in committed and "uncapped" in committed["note"]
     assert committed["result_chars"] == agent5.RESULT_CHARS
