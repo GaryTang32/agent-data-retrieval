@@ -714,3 +714,94 @@ def test_n_dev_items_for_canaries(tmp_path):
     assert not test_ids & {i.id for i in items}
     with pytest.raises(agent5.AgentError, match="split"):
         agent5.n_items(tmp_path / "gov", tmp_path / "bench", split="train")
+
+
+# -- the native tool-call encoding (Task 15 Stop 2b) -----------------------------------------------
+
+def _tree_canary_shape() -> str:
+    """The shape of the N tree canary's unreadable second reply: one invoke block, stray
+    closing tags, a `tool_calls` parameter outside any block, then hundreds of `</invoke>`
+    lines between runs of blank lines."""
+    return ("\n<invoke name=\"grep\">\n<parameter name=\"pattern\">Federal Communications "
+            "Commission</parameter>\n<parameter name=\"max\">100</parameter>\n</invoke>\n"
+            "</invoke>\n</invoke>\n\n<parameter name=\"tool_calls\">[]</parameter>\n</invoke>"
+            + "\n" * 54 + "</invoke>" + "".join("\n" * (1 + k % 3) + "</invoke>"
+                                               for k in range(218)))
+
+
+def _flat_canary_shape() -> str:
+    """The shape of the N flat canary's unreadable second reply: the same invoke block twice,
+    a JSON object as one parameter's value."""
+    block = ("<invoke name=\"search\">\n<parameter name=\"query\">Federal Communications "
+             "Commission</parameter>\n<parameter name=\"top\">50</parameter>\n<parameter "
+             "name=\"filters\">{\"as_of\":\"2024-12-31\"}</parameter>\n</invoke>")
+    return "\n" + block + "\n\n\n\n" + block
+
+
+def test_the_native_invoke_encoding_parses_like_the_json_form():
+    """A reply in the native tool-call encoding reads as the JSON form would: each invoke
+    block a call (raw text arguments, typed later by the tool's schema), trailing junk
+    ignored, an answer or `done` outside the blocks read as usual; the JSON form is
+    unchanged, and a reply that is neither is still unreadable."""
+    p = agent5.parse_reply("N", _tree_canary_shape())
+    assert p["readable"] and p["invoke"] and p["json_recovered"] and p["final"] is False
+    assert p["tool_calls"] == [{"tool": "grep", "encoding": "invoke", "args": {
+        "pattern": "Federal Communications Commission", "max": "100"}}]
+    p = agent5.parse_reply("N", _flat_canary_shape())
+    assert p["readable"] and p["final"] is False
+    assert [c["tool"] for c in p["tool_calls"]] == ["search", "search"]
+    schema = {"properties": {
+        "query": {"type": "string"}, "top": {"type": "integer"},
+        "filters": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+        "as_of": {"anyOf": [{"type": "string"}, {"type": "null"}]}}}
+    assert agent5._coerce(p["tool_calls"][0]["args"], schema) == {
+        "query": "Federal Communications Commission", "top": 50,
+        "filters": {"as_of": "2024-12-31"}}
+    assert agent5._coerce({"as_of": "2024-12-31", "top": "fifty"}, schema) == {
+        "as_of": "2024-12-31", "top": "fifty"}          # not JSON: left for the schema check
+    # an answer or done beside the blocks, as a parameter or a JSON object
+    g = ('<invoke name="graph_find"><parameter name="text">33 CFR 117</parameter></invoke>'
+         '<parameter name="answer">["2021-05770"]</parameter></invoke></invoke>')
+    p = agent5.parse_reply("G", g)
+    assert p["readable"] and p["final"] == ["2021-05770"] and len(p["tool_calls"]) == 1
+    p = agent5.parse_reply("G", '<invoke name="read"><parameter name="doc_id">d</parameter>'
+                                '</invoke>\n{"answer": ["x"]}')
+    assert p["readable"] and p["final"] == ["x"]
+    p = agent5.parse_reply("N", '<parameter name="done">true</parameter>')
+    assert p["readable"] and p["final"] is True and p["tool_calls"] == []
+    many = "".join(f'<invoke name="grep"><parameter name="pattern">p{k}</parameter></invoke>'
+                   for k in range(5))
+    assert len(agent5.parse_reply("N", many)["tool_calls"]) == 5   # run_item runs the first 3
+    # the JSON form is untouched; neither form is unreadable; a bad answer stays unreadable
+    p = agent5.parse_reply("G", '{"tool_calls": [], "answer": ["a"]}')
+    assert p["readable"] and not p["invoke"] and not p["json_recovered"]
+    assert not agent5.parse_reply("N", "I will look around first.")["readable"]
+    assert not agent5.parse_reply("N", '<parameter name="done">maybe</parameter>')["readable"]
+    assert not agent5.parse_reply("G", '<invoke name="x"></invoke><parameter name="answer">'
+                                       '"one"</parameter>')["readable"]
+
+
+def test_an_invoke_encoded_reply_runs_its_first_calls_with_typed_arguments(gov, g_items,
+                                                                          tmp_path):
+    """run_item runs an invoke-encoded reply's first MAX_TOOL_CALLS calls, the arguments
+    typed by each tool's input schema, marks the turn and counts it in the row."""
+    t = make_tools(gov[0])
+
+    def native(item, turn, system, user):
+        if turn == 0:
+            return "".join(f'<invoke name="graph_find"><parameter name="text">{x}</parameter>'
+                           f'<parameter name="limit">5</parameter></invoke>'
+                           for x in ("§117.31", "Coast Guard", "33 CFR part 117", "x"))
+        return {"tool_calls": [], "answer": ["33 CFR 117.31"]}
+
+    res = agent5.run_item("G", "graph", g_items[0], t,
+                          stub_agent(tmp_path / "n", native, g_items))
+    turn = res["transcript"]["turns"][0]
+    assert turn["readable"] and turn["invoke_encoded"] and turn["dropped"] == 1
+    assert [c["args"] for c in turn["calls"]] == [
+        {"text": "§117.31", "limit": 5}, {"text": "Coast Guard", "limit": 5},
+        {"text": "33 CFR part 117", "limit": 5}]
+    assert all(c["ok"] for c in turn["calls"])
+    assert res["parse_errors"] == 0 and res["invoke_encoded"] == 1
+    assert res["dropped_tool_calls"] == 1 and res["ended"] == "answer"
+    assert "invoke_encoded" not in res["transcript"]["turns"][1]

@@ -17,14 +17,20 @@ extra is therefore required.
 `client.complete(system, <rendered transcript>, max_tokens=MAX_TOKENS, cache_failures=True)`.
 A reply is one JSON object, `{"tool_calls": [...], "answer": [...] | null}` (G) or
 `{"tool_calls": [...], "done": bool}` (N); prose around it is recovered with
-`parse_json_recovering` (`json_recovered`). A reply that is no such object (or whose `answer` is
-not a list of strings, or `done` not a boolean) still counts its call and records a parse
-error; it does not end the item. Up to `MAX_TOOL_CALLS` (3) tool calls of a reply run in order
-(the rest are dropped and the agent is told); a final `answer` or `done: true` ends the item
-(that reply's tool calls run first, so a read in it is opened); running out of calls ends it
-unanswered (`ended` "cap"). A call the provider rejected for its input (stored, Phase 3 P21)
-ends the item (`ended` "input_rejected"; a call made, as the budget counts it, or cached when
-read back); every other model failure and a budget stop
+`parse_json_recovering` (`json_recovered`). A reply with no such object that is written in the
+native tool-call encoding (`<invoke name="tool"><parameter name="arg">value</parameter>
+</invoke>`, `parse_invoke`) is read as the same calls: each invoke block a tool call, its
+parameters the arguments (a value is taken as JSON where the tool's schema does not admit a
+string, `_coerce`), trailing junk such as repeated closing tags ignored, and an `answer` or
+`done` parameter outside the blocks (or a JSON object holding one) read as usual
+(`invoke_encoded` on the turn and counted in the row; it counts as recovered). A reply that is
+neither (or whose `answer` is not a list of strings, or `done` not a boolean) still counts its
+call and records a parse error; it does not end the item. Up to `MAX_TOOL_CALLS` (3) tool
+calls of a reply run in order (the rest are dropped and the agent is told); a final `answer`
+or `done: true` ends the item (that reply's tool calls run first, so a read in it is opened);
+running out of calls ends it unanswered (`ended` "cap"). A call the provider rejected for its
+input (stored, Phase 3 P21) ends the item (`ended` "input_rejected"; a call made, as the
+budget counts it, or cached when read back); every other model failure and a budget stop
 propagate to `run_comparison`. **A tool call** names a tool of the arm and a JSON object of
 arguments checked against the tool's input schema (as the MCP SDK checks them); it runs as the
 `Tools` method of the same name with the run's pinned `handle`, and its result is the server's
@@ -87,6 +93,7 @@ import asyncio
 import functools
 import hashlib
 import json
+import re
 import statistics
 import time
 from dataclasses import dataclass
@@ -486,6 +493,9 @@ def _call_tool(tools, specs: dict[str, dict], call: Any, handle: dict) -> tuple[
     if not isinstance(name, str) or name not in specs:
         return out | {"ok": False, "result": f"error: unknown tool {name!r}; the tools are "
                                              f"{', '.join(specs)}"}, None
+    if call.get("encoding") == "invoke" and isinstance(args, dict):
+        args = _coerce(args, specs[name]["input_schema"])
+        out = {"tool": name, "args": args}
     if not isinstance(args, dict):
         return out | {"ok": False, "result": "error: invalid arguments: args must be a JSON "
                                              "object"}, None
@@ -553,11 +563,51 @@ def render_transcript(kind: str, item, turns: list[dict], cap: int | None = None
     return "\n\n".join(parts)
 
 
+_INVOKE = re.compile(r'<(?:\w+:)?invoke\s+name="([^"]*)"\s*>(.*?)</(?:\w+:)?invoke\s*>', re.DOTALL)
+_PARAM = re.compile(r'<(?:\w+:)?parameter\s+name="([^"]*)"\s*>(.*?)</(?:\w+:)?parameter\s*>',
+                    re.DOTALL)
+
+
+def parse_invoke(text: str) -> tuple[list[dict], dict[str, str]] | None:
+    """The native tool-call encoding of a reply (module text): ([{"tool", "args": {name: raw
+    text}, "encoding": "invoke"}, ...] in order, {name: raw text} of the parameters outside
+    every invoke block), or None when the reply has neither an invoke block nor such a
+    parameter. Unmatched or repeated closing tags are ignored."""
+    calls = [{"tool": name, "args": {k: v.strip() for k, v in _PARAM.findall(body)},
+              "encoding": "invoke"} for name, body in _INVOKE.findall(text)]
+    top = {k: v.strip() for k, v in _PARAM.findall(_INVOKE.sub("", text))}
+    return (calls, top) if calls or top else None
+
+
+def _coerce(args: dict, schema: dict) -> dict:
+    """Arguments read from the native encoding (raw text) typed by the tool's input schema: a
+    value stays text where the schema admits a string (or says nothing), else it is read as
+    JSON (left as text when it is none, for the schema check to report)."""
+    props = schema.get("properties") or {}
+    out = {}
+    for k, raw in args.items():
+        p = props.get(k) or {}
+        types = set()
+        for alt in [p, *(p.get("anyOf") or []), *(p.get("oneOf") or [])]:
+            t = alt.get("type")
+            types |= set(t) if isinstance(t, list) else ({t} if t else set())
+        if not types or "string" in types or not isinstance(raw, str):
+            out[k] = raw
+            continue
+        try:
+            out[k] = json.loads(raw)
+        except ValueError:
+            out[k] = raw
+    return out
+
+
 def parse_reply(kind: str, text: str) -> dict:
-    """{readable, json_recovered, tool_calls, final} of one reply: `final` is the answer (G; a
-    list of strings or None) or `done` (N; a boolean, absent is false)."""
+    """{readable, json_recovered, tool_calls, final, invoke} of one reply: `final` is the answer
+    (G; a list of strings or None) or `done` (N; a boolean, absent is false); `invoke` when the
+    reply was read from the native tool-call encoding (`parse_invoke`)."""
     key = "answer" if kind == "G" else "done"
-    none = {"readable": False, "json_recovered": False, "tool_calls": [], "final": None}
+    none = {"readable": False, "json_recovered": False, "tool_calls": [], "final": None,
+            "invoke": False}
     obj = None
     for required in (("tool_calls",), (key,)):
         try:
@@ -565,8 +615,24 @@ def parse_reply(kind: str, text: str) -> dict:
             break
         except ModelOutputError:
             continue
+    invoke = False
     if obj is None:
-        return none
+        native = parse_invoke(text)
+        if native is None:
+            return none
+        calls, top = native
+        obj, recovered, invoke = {"tool_calls": calls}, True, True
+        if key in top:
+            try:
+                obj[key] = json.loads(top[key])
+            except ValueError:
+                return none
+        else:
+            try:                          # a JSON object holding the answer or done
+                found, _ = parse_json_recovering(text, (key,))
+                obj[key] = found[key]
+            except ModelOutputError:
+                pass
     calls, final = obj.get("tool_calls"), obj.get(key)
     calls = [] if calls is None else calls
     if not isinstance(calls, list):
@@ -578,7 +644,8 @@ def parse_reply(kind: str, text: str) -> dict:
         final = False if final is None else final
         if not isinstance(final, bool):
             return none
-    return {"readable": True, "json_recovered": recovered, "tool_calls": calls, "final": final}
+    return {"readable": True, "json_recovered": recovered, "tool_calls": calls, "final": final,
+            "invoke": invoke}
 
 
 def run_item(kind: Literal["G", "N"], arm: str, item, tools, client, *,
@@ -626,6 +693,8 @@ def run_item(kind: Literal["G", "N"], arm: str, item, tools, client, *,
                 "json_recovered": p["json_recovered"], "served_model": c.served_model,
                 "calls": [], "dropped": max(0, len(p["tool_calls"]) - MAX_TOOL_CALLS),
                 "final": p["final"]}
+        if p["invoke"]:
+            turn["invoke_encoded"] = True
         for call in p["tool_calls"][:MAX_TOOL_CALLS]:
             record, res = _call_tool(tools, by_name, call, handle)
             turn["calls"].append(record)
@@ -643,6 +712,7 @@ def run_item(kind: Literal["G", "N"], arm: str, item, tools, client, *,
            "cached": calls - made,
            "parse_errors": sum(not t["readable"] and not t.get("failed") for t in turns),
            "json_recovered": sum(bool(t.get("json_recovered")) for t in turns),
+           "invoke_encoded": sum(bool(t.get("invoke_encoded")) for t in turns),
            "tool_calls": len(all_calls), "tool_errors": sum(not c["ok"] for c in all_calls),
            "dropped_tool_calls": sum(t.get("dropped", 0) for t in turns),
            "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
