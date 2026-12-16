@@ -628,10 +628,10 @@ def fake_p5_run(root: Path, golden: str, system: str, values: list, tokens: list
 
 
 def fake_agent_run(root: Path, kind: str, arm: str, scores: list, tokens: list, *,
-                   summary: dict | None = None) -> Path:
+                   summary: dict | None = None, strata: list | None = None) -> Path:
     """An agent comparison run directory (`agent5.run_comparison`'s config, rows and summary:
     complete, every planned item done, served by the profile's model, unless `summary`
-    overrides its fields)."""
+    overrides its fields); `strata` gives G rows their pre-registered stratum."""
     d = root / f"{kind}-{arm}"
     d.mkdir(parents=True)
     (d / "summary.json").write_text(json.dumps({
@@ -649,6 +649,8 @@ def fake_agent_run(root: Path, kind: str, arm: str, scores: list, tokens: list, 
                "seconds": 1.0}
         row |= ({"exact": bool(s), "f1": float(s), "answered": True} if kind == "G"
                 else {"found": bool(s), "n_opened": 1})
+        if strata is not None:
+            row["stratum"] = strata[i]
         rows.append(row)
     (d / "rows.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows),
                                   encoding="utf-8")
@@ -767,6 +769,79 @@ def test_l1_needs_k2(tmp_path):
         fake_agent_run(tmp_path / "k2", "G", "graph", [1] * 8 + [0] * 2, [900] * N10))
     v = phase5.verdicts(ev)["graph_tools"]      # beats the flat arm, K2 0.80 < 0.90
     assert v["verdict"] == "dropped" and v["k2"] == 0.8 and "K2" in v["why"]
+
+
+STRATA10 = ["within_caps"] * 6 + ["cap_bound"] * 4
+
+
+def test_g_comparison_reports_the_user_strata_beside_k2_and_l1(tmp_path):
+    """The user's stratification (Task 15): a G comparison whose rows carry pre-registered
+    strata gets a paired comparison per stratum (§14.2, the same bootstrap), and L1 reports
+    each stratum and the overall figures beside its verdict; the verdict and K2 read every test
+    item and are the same as without strata (P25)."""
+    flat = [1, 0, 1, 0, 1, 0, 0, 0, 0, 0]
+    graph = [1, 1, 1, 1, 1, 1, 0, 0, 1, 0]
+    tok_f, tok_g = [1000] * N10, [400] * 6 + [1200] * 4
+    c = phase5.compare(fake_agent_run(tmp_path / "s", "G", "flat", flat, tok_f, strata=STRATA10),
+                       fake_agent_run(tmp_path / "s", "G", "graph", graph, tok_g,
+                                      strata=STRATA10))
+    assert set(c["by_stratum"]) == {"within_caps", "cap_bound"}
+    w, cb = c["by_stratum"]["within_caps"], c["by_stratum"]["cap_bound"]
+    assert (w["n_items"], cb["n_items"]) == (6, 4)
+    assert w["metrics"]["exact"]["mean_a"] == pytest.approx(0.5)
+    assert w["metrics"]["exact"]["mean_b"] == pytest.approx(1.0)
+    assert cb["metrics"]["exact"]["mean_a"] == 0.0
+    assert cb["metrics"]["exact"]["mean_b"] == pytest.approx(0.25)
+    assert w["tokens"] == {"median_a": 1000.0, "median_b": 400.0, "ratio": 0.4}
+    assert cb["tokens"]["median_b"] == 1200.0
+    assert w["metrics"]["exact"]["ci"] is not None           # paired interval per stratum
+    assert "stratification" in c and "user" in c["stratification"]
+    assert not any(f"G-{i:03d}" in json.dumps(c) for i in range(N10))       # totals only
+    # beside L1, never in it: the verdict and K2 equal those of the same runs without strata
+    ev = kept_evidence(tmp_path / "k")
+    ev["G"] = c
+    v = phase5.verdicts(ev)["graph_tools"]
+    plain = phase5.compare(fake_agent_run(tmp_path / "p", "G", "flat", flat, tok_f),
+                           fake_agent_run(tmp_path / "p", "G", "graph", graph, tok_g))
+    ev2 = kept_evidence(tmp_path / "k2")
+    ev2["G"] = plain
+    v2 = phase5.verdicts(ev2)["graph_tools"]
+    assert "stratified" not in v2 and "by_stratum" not in plain
+    assert {k: v[k] for k in v if k != "stratified"} == v2
+    assert v["k2"] == pytest.approx(0.7) and v["verdict"] == "dropped"     # K2 below 0.90
+    st = v["stratified"]
+    assert st["label"] == phase5.STRATIFICATION
+    assert st["overall"]["n"] == 10 and st["overall"]["exact_graph"] == pytest.approx(0.7)
+    assert st["within_caps"]["exact_graph"] == pytest.approx(1.0)
+    assert st["within_caps"]["exact_flat"] == pytest.approx(0.5)
+    assert st["cap_bound"]["n"] == 4 and st["cap_bound"]["tokens_median_graph"] == 1200.0
+
+
+def test_g_strata_must_match_across_the_arms(tmp_path):
+    other = STRATA10[::-1]
+    with pytest.raises(runner.RunError, match="other pre-registered strata"):
+        phase5.compare(fake_agent_run(tmp_path, "G", "flat", [1] * N10, [9] * N10,
+                                      strata=STRATA10),
+                       fake_agent_run(tmp_path, "G", "graph", [1] * N10, [9] * N10,
+                                      strata=other))
+
+
+def test_p5_verdicts_prints_the_strata_beside_l1(tmp_path, capsys):
+    from adr_eval.cli import main
+
+    flat = fake_agent_run(tmp_path / "r", "G", "flat", [1, 0] * 5, [900] * N10,
+                          strata=STRATA10)
+    graph = fake_agent_run(tmp_path / "r", "G", "graph", [1] * N10, [900] * N10,
+                           strata=STRATA10)
+    manifest = tmp_path / "ev.json"
+    manifest.write_text(json.dumps({"G": [str(flat), str(graph)]}), encoding="utf-8")
+    assert main(["p5-verdicts", "--evidence", str(manifest)]) == 0
+    out = capsys.readouterr().out
+    l1 = out.splitlines()[0]
+    assert l1.startswith("L1 graph_tools: kept")
+    assert "beside it, the user's stratification" in out
+    assert "    within_caps: n 6; exact flat 0.500, graph 1.000; diff +0.500" in out
+    assert "    cap_bound: n 4;" in out and "    overall: n 10;" in out
 
 
 class FakeClock:

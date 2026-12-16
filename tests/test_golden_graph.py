@@ -750,3 +750,95 @@ def test_amends_between_filters_on_the_effective_date(gov_store, tmp_path):
         assert sorted(execute_plan(tools, item)) == sorted(answer_key("fr_document", i)
                                                            for i in ids)
 
+
+# -- the user's stratification (Task 15) -----------------------------------------------------------
+
+@pytest.fixture
+def no_strata():
+    """No pre-registered strata before or after the test (the runs/ root is session-wide)."""
+    import shutil as _shutil
+
+    from adr_eval.golden import graph_plans as _gp
+
+    _shutil.rmtree(_gp.strata_path("gov").parent, ignore_errors=True)
+    yield
+    _shutil.rmtree(_gp.strata_path("gov").parent, ignore_errors=True)
+
+
+def test_strata_follow_answerables_within_caps_predicate(gov_store, monkeypatch):
+    """Each item's stratum is `within_caps` exactly when `answerable`'s within-caps predicate
+    holds for it at G_MAX_CALLS (answerable from what the arm is shown, its calls in
+    G_MAX_CALLS - 1 replies), else `cap_bound`; the counts agree with `answerable`'s totals."""
+    from adr_eval import agent5
+
+    entry = {"answerable_uncapped": True, "replies": agent5.G_MAX_CALLS - 1}
+    assert graph_plans.is_within_caps(entry)
+    assert not graph_plans.is_within_caps({**entry, "replies": agent5.G_MAX_CALLS})
+    assert graph_plans.is_within_caps({**entry, "replies": 3}, cap=4)
+    assert not graph_plans.is_within_caps({**entry, "answerable_uncapped": False})
+    counts(monkeypatch, ONE_EACH_GOV)
+    items = draw_items("gov", gov_store)
+    got = graph_plans.answerable(Tools(gov_store.path), items)
+    st = graph_plans.strata(got)
+    assert list(st) == sorted(i.item_id for i in items)
+    assert set(st.values()) == set(graph_plans.STRATA)                 # both occur here
+    assert sum(v == "within_caps" for v in st.values()) == got["within_caps"]
+    for i in items:
+        assert (st[i.item_id] == "within_caps") == (
+            got["items"][i.item_id]["answerable_uncapped"]
+            and got["items"][i.item_id]["replies"] <= agent5.G_MAX_CALLS - 1)
+    by = {}
+    for i in items:
+        by.setdefault(i.template, []).append(st[i.item_id] == "within_caps")
+    assert {t: sum(v) for t, v in by.items()} == {t: x["within_caps"]
+                                                  for t, x in got["by_template"].items()}
+
+
+def test_strata_command_preregisters_test_items_once(tmp_path, monkeypatch, capsys,
+                                                    no_strata):
+    """`adr-eval golden graph --strata`: the final set's test items (not dev) stratified as the
+    agent's caller with the ACL layer, written once to runs/graph-strata/<corpus>-graph.json
+    with the golden file's hash and the graph id; totals printed, no item id; a second run is
+    refused unless --overwrite; a changed golden file makes the strata stale."""
+    from adr_eval import agent5
+    from adr_store import acl
+    from tests.store.graph_fixtures import make_gov_graph_store
+
+    counts(monkeypatch, ONE_EACH_GOV)
+    store = make_gov_graph_store(tmp_path / "gov")
+    config = store.path.parent / f"{store.path.name}-acl"
+    acl.sync(store.path, config / "directory.json", config / "policy.json", clock=acl.utc_now)
+    drawn = draw_items("gov", store)
+    items = [i.model_copy(update={"question": f"Question {k}?"}) for k, i in enumerate(drawn)]
+    graph_golden.write_items(graph_golden.GOV_GRAPH_DIR, items, [])
+    golden_file = graph_golden.GOV_GRAPH_DIR / "items.jsonl"
+    args = ("graph", "--strata", "--corpus", "gov", "--store", store.path)
+    code, out, err = golden(capsys, *args)
+    assert code == 0, err
+    test = [i for i in items if i.split == "test"]
+    assert test and len(test) < len(items)
+    want = graph_plans.strata(graph_plans.answerable(
+        Tools(store.path, acl=True, caller=agent5.CALLER), test))
+    path = graph_plans.strata_path("gov")
+    data = json.loads(path.read_text())
+    assert data["strata"] == want and set(want) == {i.item_id for i in test}
+    assert data["golden_sha256"] == hashlib.sha256(golden_file.read_bytes()).hexdigest()
+    assert data["graph"] == (store.path / "graph" / "HEAD").read_text().strip()
+    assert (data["g_max_calls"], data["max_tool_calls"]) == (3, 3)
+    assert data["totals"] == {s: sum(v == s for v in want.values()) for s in graph_plans.STRATA}
+    assert sum(sum(x.values()) for x in data["by_template"].values()) == len(test)
+    assert graph_plans.load_strata("gov", golden_file) == want
+    assert f"within_caps {data['totals']['within_caps']}, cap_bound " \
+           f"{data['totals']['cap_bound']} of {len(test)}" in out
+    assert not any(i.item_id in out for i in items)
+    code, out, err = golden(capsys, *args)                            # write-once
+    assert code == 2 and "pre-registered once" in err
+    code, out, err = golden(capsys, *args, "--overwrite")
+    assert code == 0, err
+    graph_golden.write_items(graph_golden.GOV_GRAPH_DIR, items[:-1], [])
+    with pytest.raises(graph_plans.StrataError, match="another version"):
+        graph_plans.load_strata("gov", golden_file)
+    with pytest.raises(SystemExit):
+        main(["golden", "graph", "--strata", "--corpus", "gov", "--store", "s",
+              "--max-calls", "1"])
+    assert "golden --strata makes no model calls" in capsys.readouterr().err

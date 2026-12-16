@@ -609,3 +609,108 @@ def test_n_items_sample_is_seeded_and_stratified(tmp_path):
     assert [i.id for i in agent5.n_items(gov_path, bench_path)] == [i.id for i in items]
     other = agent5.n_items(gov_path, bench_path, seed=agent5.N_SEED + 1)
     assert {i.id for i in other if i.corpus == "gov"} != {i.id for i in gov_items}
+
+
+# -- the user's stratification (Task 15) -----------------------------------------------------------
+
+@pytest.fixture
+def no_strata():
+    """No pre-registered strata before or after the test (the runs/ root is session-wide)."""
+    import shutil as _shutil
+
+    from adr_eval.golden import graph_plans as _gp
+
+    _shutil.rmtree(_gp.strata_path("gov").parent, ignore_errors=True)
+    yield
+    _shutil.rmtree(_gp.strata_path("gov").parent, ignore_errors=True)
+
+
+def _strata_result(items, within: set[str]) -> dict:
+    """An `answerable` result whose items in `within` are answerable within the caps and the
+    others answerable only with a third tool reply."""
+    return {"items": {i.item_id: {"answerable_uncapped": True,
+                                  "replies": 2 if i.item_id in within else 3, "tool_calls": 3}
+                      for i in items}}
+
+
+def test_g_test_items_carry_their_preregistered_strata(gov, tmp_path, no_strata):
+    """`g_items` binds each test item to its corpus's pre-registered stratum; the rows store it
+    and the summary splits accuracy and tokens by stratum (and by corpus and stratum); dev items
+    carry none; strata registered on another version of the golden set, or leaving out a test
+    item, refuse the run before any call."""
+    from adr_eval.golden import graph_plans
+
+    path = gov[0]
+    items = [graph_item(path, 1, "Which sections does the drawtender rule cite?",
+                        ["33 CFR 117.31(a)", "33 CFR 117.5(p1)"]),
+             graph_item(path, 2, "Which sections set out the definitions of the part?",
+                        ["33 CFR 117.4(p1)"], template="cites_in"),
+             graph_item(path, 3, "Which sections cite the general opening rule?",
+                        ["33 CFR 117.31(b)"], template="cites_in")]
+    dev = items[0].model_copy(update={"item_id": "gov-graph-009", "split": "dev",
+                                      "question": "A dev question?"})
+    gg.write_items(gg.GOV_GRAPH_DIR, items + [dev], [])
+    gg.write_items(gg.RESEARCH_GRAPH_DIR, [], [])
+    stores = {"gov": path, "research": path}
+    assert all(i.stratum is None for i in agent5.g_items(stores))      # none registered
+    golden = gg.GOV_GRAPH_DIR / "items.jsonl"
+    graph_plans.write_strata("gov", items, _strata_result(items, {"gov-graph-001",
+                                                                  "gov-graph-003"}),
+                             golden, graph="g")
+    bound = agent5.g_items(stores)
+    assert [(i.id, i.stratum) for i in bound] == [("gov-graph-001", "within_caps"),
+                                                  ("gov-graph-002", "cap_bound"),
+                                                  ("gov-graph-003", "within_caps")]
+    assert [i.stratum for i in agent5.g_items(stores, "dev")] == [None]
+    stub = stub_agent(tmp_path / "llm", answer_g, bound)
+    out = run("G", "graph", bound, metered_client(20, client=stub), tmp_path / "run", gov)
+    assert [r["stratum"] for r in rows(out)] == ["within_caps", "cap_bound", "within_caps"]
+    t = summary(out)["totals"]
+    assert t["by_stratum"]["within_caps"]["items"] == 2
+    assert t["by_stratum"]["cap_bound"]["items"] == 1
+    assert t["by_stratum"]["within_caps"]["exact"] + t["by_stratum"]["cap_bound"]["exact"] \
+        == t["all"]["exact"]
+    assert t["by_corpus_stratum"]["gov"]["cap_bound"]["items"] == 1
+    assert "gov-graph-00" not in (out / "summary.json").read_text()
+    # a replay binds the same strata, so its rows are identical
+    again = stub_agent(tmp_path / "llm", answer_g, bound)
+    rep = run("G", "graph", agent5.g_items(stores), metered_client(0, client=again),
+              tmp_path / "replay", gov, replay=True)
+    assert agent5.replay_compare(out, rep)["identical"] == 3
+    # stale: the golden set changed after the strata were registered
+    gg.write_items(gg.GOV_GRAPH_DIR, items, [])
+    with pytest.raises(agent5.AgentError, match="another version"):
+        agent5.g_items(stores)
+    # a test item without a stratum
+    gg.write_items(gg.GOV_GRAPH_DIR, items + [dev], [])
+    graph_plans.write_strata("gov", items[:2], _strata_result(items[:2], set()), golden,
+                             graph="g", overwrite=True)
+    with pytest.raises(agent5.AgentError, match="1 gov-graph test item"):
+        agent5.g_items(stores)
+
+
+def test_g_rows_without_strata_have_no_strata_totals(gov, g_items, tmp_path):
+    stub = stub_agent(tmp_path / "llm", answer_g, g_items)
+    out = run("G", "flat", g_items, metered_client(20, client=stub), tmp_path / "run", gov)
+    assert all("stratum" not in r for r in rows(out))
+    assert "by_stratum" not in summary(out)["totals"]
+
+
+def test_n_dev_items_for_canaries(tmp_path):
+    """`n_items(split="dev")`: every gov v0.2 dev item outside insufficient, then every
+    bench-procedures dev item, each sorted by id (canaries only; never the test draw)."""
+    from adr_eval import phase5
+
+    d = gu.procedures_dir("bench-procedures")
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "items.jsonl").write_text("".join(_bench_items()), encoding="utf-8")
+    items = agent5.n_items(tmp_path / "gov", tmp_path / "bench", split="dev")
+    gov_dev = sorted(i.id for i in phase5.load_items("gov-v0.2")
+                     if i.split == "dev" and i.qtype not in (None, "insufficient"))
+    assert [i.id for i in items if i.corpus == "gov"] == gov_dev and gov_dev
+    assert [i.id for i in items if i.corpus == "bench"] == [f"bench-procedures-{k:03d}"
+                                                             for k in range(35, 40)]
+    test_ids = {i.id for i in agent5.n_items(tmp_path / "gov", tmp_path / "bench")}
+    assert not test_ids & {i.id for i in items}
+    with pytest.raises(agent5.AgentError, match="split"):
+        agent5.n_items(tmp_path / "gov", tmp_path / "bench", split="train")

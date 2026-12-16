@@ -44,6 +44,13 @@ caps (`within_caps`: `agent5.G_MAX_CALLS` - 1 replies of `agent5.MAX_TOOL_CALLS`
 reply giving the answer; `by_reply_cap`: the same at larger caps, measurement only). Without the
 caps (`answerable_uncapped`) the count is an upper bound: any number of calls, and the page size
 picked knowing every page.
+
+`strata` (the user's stratification, Task 15, pre-registered before the test run): every test item
+of a final graph golden set gets `within_caps` when `answerable`'s within-caps predicate holds for
+it at `agent5.G_MAX_CALLS` (`is_within_caps`), else `cap_bound`; `write_strata` records them
+locally (they name item ids) with the golden file's hash and the graph they were computed on, and
+`load_strata` reads them back for the agent runs, which store each item's stratum in their rows.
+The §16 K2 and L1 verdicts read every test item; the strata are reported beside them only.
 """
 
 from __future__ import annotations
@@ -56,8 +63,9 @@ from adr_eval.golden.graph import GraphItem, answer_key
 from adr_store.store import StoreError
 from adr_store.tools import AccessDenied, ToolError, Tools
 
-__all__ = ["OUT_ROOT", "REPLY_CAPS", "answerable", "answerable_totals", "execute_plan",
-           "fitting_limit", "k0", "plan_calls", "write_k0"]
+__all__ = ["OUT_ROOT", "REPLY_CAPS", "STRATA", "StrataError", "answerable", "answerable_totals",
+           "execute_plan", "fitting_limit", "is_within_caps", "k0", "load_strata", "plan_calls",
+           "strata", "strata_path", "write_k0", "write_strata"]
 
 OUT_ROOT = Path("runs")      # where `adr-eval golden graph --verify --plans` writes K0 (local)
 
@@ -528,7 +536,7 @@ def answerable(tools: Tools, items: list[GraphItem]) -> dict:
                              "tool_calls": sum(sum(c) for _, c in sched)}
 
     def within(cap: int, ids) -> int:
-        return sum(out[i]["answerable_uncapped"] and out[i]["replies"] <= cap - 1 for i in ids)
+        return sum(is_within_caps(out[i], cap) for i in ids)
 
     groups: dict[str, list[str]] = {}
     for i, t in template.items():
@@ -547,6 +555,100 @@ def answerable(tools: Tools, items: list[GraphItem]) -> dict:
                                                       for t, ids in groups.items()}}
                              for c in REPLY_CAPS},
             "items": out}
+
+
+def is_within_caps(entry: dict, cap: int | None = None) -> bool:
+    """`answerable`'s within-caps predicate for one item's entry (`result["items"][id]`): its
+    plan answers `gold_ids` exactly from what the agent is shown, and its calls fit in `cap` - 1
+    replies (default `agent5.G_MAX_CALLS`; the last reply gives the answer)."""
+    if cap is None:
+        from adr_eval import agent5
+        cap = agent5.G_MAX_CALLS
+    return bool(entry["answerable_uncapped"]) and entry["replies"] <= cap - 1
+
+
+STRATA = ("within_caps", "cap_bound")
+STRATA_FORMAT = "graph-strata@1"
+
+
+class StrataError(Exception):
+    """A strata file that is missing, malformed or not for the golden set at hand."""
+
+
+def strata(result: dict, cap: int | None = None) -> dict[str, str]:
+    """item id -> `within_caps` or `cap_bound` (`is_within_caps` at `cap`) of an `answerable`
+    result, sorted by id."""
+    return {i: STRATA[0] if is_within_caps(e, cap) else STRATA[1]
+            for i, e in sorted(result["items"].items())}
+
+
+def strata_path(corpus: str, out_root: Path | None = None) -> Path:
+    """`<out_root>/graph-strata/<corpus>-graph.json` (local: it names item ids)."""
+    return Path(OUT_ROOT if out_root is None else out_root) / "graph-strata" / \
+        f"{corpus}-graph.json"
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def write_strata(corpus: str, items: list[GraphItem], result: dict, golden_file: Path, *,
+                 graph: str | None, out_root: Path | None = None,
+                 overwrite: bool = False) -> Path:
+    """Pre-register the strata of `items` (the test items `result` was computed on) for
+    `corpus`: {format, corpus, golden_sha256 (of `golden_file`), graph, g_max_calls,
+    max_tool_calls, predicate, totals: {stratum: n}, by_template: {template: {stratum: n}},
+    strata: {item id: stratum}}. Write-once: StrataError when the file exists (unless
+    `overwrite`) or `result` is not over exactly `items`."""
+    from adr_eval import agent5
+
+    path = strata_path(corpus, out_root)
+    if path.exists() and not overwrite:
+        raise StrataError(f"{path} exists: strata are pre-registered once (pass --overwrite "
+                          f"to replace them before any test run)")
+    ids = sorted(i.item_id for i in items)
+    if sorted(result["items"]) != ids:
+        raise StrataError("the answerable result is not over exactly the items given")
+    st = strata(result)
+    template = {i.item_id: i.template for i in items}
+    by_template: dict[str, dict[str, int]] = {}
+    for i, s_ in st.items():
+        b = by_template.setdefault(template[i], dict.fromkeys(STRATA, 0))
+        b[s_] += 1
+    data = {"format": STRATA_FORMAT, "corpus": corpus, "golden_sha256": _sha256(golden_file),
+            "graph": graph, "g_max_calls": agent5.G_MAX_CALLS,
+            "max_tool_calls": agent5.MAX_TOOL_CALLS,
+            "predicate": "within_caps: answerable_uncapped and replies <= g_max_calls - 1 "
+                         "(golden.graph_plans.is_within_caps); else cap_bound",
+            "totals": {s_: sum(v == s_ for v in st.values()) for s_ in STRATA},
+            "by_template": dict(sorted(by_template.items())), "strata": st}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, sort_keys=True, indent=1, ensure_ascii=False) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def load_strata(corpus: str, golden_file: Path, out_root: Path | None = None
+                ) -> dict[str, str] | None:
+    """The pre-registered strata of `corpus` (item id -> stratum), or None when none are
+    registered. StrataError when the file is malformed or was computed on another version of
+    `golden_file`."""
+    path = strata_path(corpus, out_root)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        ok = (data.get("format") == STRATA_FORMAT and data.get("corpus") == corpus
+              and isinstance(data.get("strata"), dict)
+              and all(v in STRATA for v in data["strata"].values()))
+    except (OSError, ValueError) as e:
+        raise StrataError(f"{path}: not readable JSON") from e
+    if not ok:
+        raise StrataError(f"{path}: not a {STRATA_FORMAT} file for {corpus}")
+    if data.get("golden_sha256") != _sha256(golden_file):
+        raise StrataError(f"{path}: pre-registered on another version of {golden_file}")
+    return dict(data["strata"])
 
 
 def answerable_totals(result: dict) -> dict:

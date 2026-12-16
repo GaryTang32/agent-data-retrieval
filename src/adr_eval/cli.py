@@ -580,6 +580,50 @@ def _golden_answerable(a: argparse.Namespace) -> int:
     return 0
 
 
+def _golden_strata(a: argparse.Namespace) -> int:
+    """`adr-eval golden graph --strata --corpus C --store S [--overwrite]`: pre-register the
+    user's stratification of the final graph golden set's test items (Task 15): each item is
+    `within_caps` when `golden.graph_plans.answerable`'s within-caps predicate holds for it at
+    `agent5.G_MAX_CALLS` (run as the agent's caller with the ACL layer on the store's
+    graph/HEAD), else `cap_bound`. Written once, locally (it names item ids), to
+    `runs/graph-strata/<corpus>-graph.json` with the golden file's hash and the graph id; the
+    agent runs read it and store each item's stratum in their rows. Prints totals only. No
+    model call."""
+    from adr_eval import agent5
+    from adr_eval.golden import graph as gg
+    from adr_eval.golden import graph_plans
+    from adr_store.store import Store
+    from adr_store.tools import AccessDenied, Tools
+
+    path = gg.graph_dir(a.graph_corpus) / "items.jsonl"
+    if not path.is_file():
+        raise runner.RunError(f"{path}: not found; the strata are computed on the final set")
+    items = [i for i in gg.load_items(path) if i.split == "test"]
+    store = Store.open(a.store[0])
+    tools = Tools(store.path, acl=True, caller=agent5.CALLER)
+    try:
+        result = graph_plans.answerable(tools, items)
+    except AccessDenied as e:
+        raise runner.RunError(f"{e} (the strata are computed as {agent5.CALLER} with the ACL "
+                              f"layer)") from e
+    head = store.path / "graph" / "HEAD"
+    graph = head.read_text(encoding="utf-8").strip() if head.is_file() else None
+    try:
+        where = graph_plans.write_strata(a.graph_corpus, items, result, path, graph=graph,
+                                         overwrite=a.overwrite)
+    except graph_plans.StrataError as e:
+        raise runner.RunError(str(e)) from e
+    data = json.loads(where.read_text(encoding="utf-8"))
+    t = data["totals"]
+    print(f"{a.graph_corpus}-graph test items, as {agent5.CALLER} on graph "
+          f"{(graph or 'none')[:12]} at G_MAX_CALLS {agent5.G_MAX_CALLS}: within_caps "
+          f"{t['within_caps']}, cap_bound {t['cap_bound']} of {len(items)}; pre-registered in "
+          f"{where}")
+    for tpl, x in data["by_template"].items():
+        print(f"  {tpl}: within_caps {x['within_caps']}, cap_bound {x['cap_bound']}")
+    return 0
+
+
 def _golden_tables_gen(a: argparse.Namespace) -> int:
     """`adr-eval golden tables --gen --store S --facts ID --generator P --max-calls N`: the
     gov-tables v0.1 items from the second-pass facts `ID` of store `S`, phrased by profile `P`
@@ -974,6 +1018,13 @@ def _p5_compare(a: argparse.Namespace) -> int:
                   f"[{m['ci'][0]:+.3f}, {m['ci'][1]:+.3f}]")
     t = c["tokens"]
     print(f"  median tokens {t['median_a']} -> {t['median_b']}")
+    for q, b in (c.get("by_stratum") or {}).items():   # the user's stratification (G only)
+        m = b["metrics"][c["headline"]]
+        shown = ("-" if not m["n"] else
+                 f"{m['mean_a']:.3f} -> {m['mean_b']:.3f}, diff {m['diff']:+.3f} "
+                 f"[{m['ci'][0]:+.3f}, {m['ci'][1]:+.3f}]")
+        print(f"  stratum {q}: n {b['n_items']}, {shown}; median tokens "
+              f"{b['tokens']['median_a']} -> {b['tokens']['median_b']}")
     for q, b in (c.get("by_qtype") or {}).items():
         m = b["metrics"][c["headline"]]
         shown = ("-" if not m["n"] else
@@ -1012,6 +1063,18 @@ def _p5_verdicts(a: argparse.Namespace) -> int:
     _write_out(a.out, v)
     for layer, x in v.items():
         print(f"{x['criterion']} {layer}: {x['verdict']} ({x['why']})")
+        if (st := x.get("stratified")) is not None:
+            print(f"  beside it, {st['label']}:")
+            for name in ("overall", "within_caps", "cap_bound"):
+                b = st[name]
+
+                def f(v, spec=".3f"):
+                    return "-" if v is None else format(v, spec)
+                ci = "-" if b["ci"] is None else f"[{b['ci'][0]:+.3f}, {b['ci'][1]:+.3f}]"
+                print(f"    {name}: n {b['n']}; exact flat {f(b['exact_flat'])}, graph "
+                      f"{f(b['exact_graph'])}; diff {f(b['diff'], '+.3f')} {ci}; median "
+                      f"tokens flat {f(b['tokens_median_flat'], '.0f')}, graph "
+                      f"{f(b['tokens_median_graph'], '.0f')}")
     if a.write:
         path = phase5.LAYERS_PATH if a.layers is None else a.layers
         phase5.write_layers(v, path)
@@ -2602,7 +2665,7 @@ def _agent_items(kind: str, stores: dict[str, Path], split: str) -> list:
 
     if kind == "G":
         return agent5.g_items(stores, split)
-    return agent5.n_items(stores["gov"], stores["bench"])
+    return agent5.n_items(stores["gov"], stores["bench"], split=split)
 
 
 def _agent_report(run_dir: Path) -> dict:
@@ -2623,6 +2686,9 @@ def _agent_report(run_dir: Path) -> dict:
           f"{t['completion_tokens']} completion token(s) (median {t['tokens_median']} per item)")
     for corpus, b in s["totals"]["by_corpus"].items():
         print(f"  {corpus}: {b['items']} item(s); {score(b)}; {b['calls']} call(s)")
+    for stratum, b in (s["totals"].get("by_stratum") or {}).items():
+        print(f"  stratum {stratum}: {b['items']} item(s); {score(b)}; {b['calls']} call(s), "
+              f"median {b['tokens_median']} token(s) per item")
     return s
 
 
@@ -2821,6 +2887,10 @@ def _parser() -> argparse.ArgumentParser:
                       dest="fn", help="golden graph: how many test draws the G graph arm could "
                                       "answer from what its tools show, and within its caps "
                                       "(totals only; no model call)")
+    mode.add_argument("--strata", action="store_const", const=_golden_strata, dest="fn",
+                      help="golden graph: pre-register each final test item's stratum "
+                           "(within_caps or cap_bound) for the agent runs (local; totals "
+                           "printed; no model call)")
     p.add_argument("--overwrite", action="store_true",
                    help="with --gen: replace an existing (frozen) items.jsonl")
     p.add_argument("--store", type=Path, action="append", default=None,
@@ -3295,7 +3365,7 @@ def _parser() -> argparse.ArgumentParser:
                                      "`agent replay RUN` replays a run with zero calls (T2)")
     agent_sub = p.add_subparsers(dest="agent_command", required=True)
     for name, arms, splits in (("graph", agent5.G_ARMS, ("test", "dev")),
-                               ("nav", agent5.N_ARMS, ("test",))):
+                               ("nav", agent5.N_ARMS, ("test", "dev"))):
         kind = AGENT_KINDS[name]
         q = agent_sub.add_parser(
             name, help=f"comparison {kind}: one arm over its items, the agent's model called "
@@ -3385,7 +3455,8 @@ def main(argv: list[str] | None = None) -> int:
         if a.fn is _golden_gen:
             need += (("--generator", a.generator), ("--max-calls", a.max_calls))
         missing = [f for f, v in need if v is None]
-        flag = {_golden_gen: "--gen", _golden_verify: "--verify"}.get(a.fn, "--answerable")
+        flag = {_golden_gen: "--gen", _golden_verify: "--verify",
+                _golden_strata: "--strata"}.get(a.fn, "--answerable")
         if missing:
             ap.error(f"golden graph {flag} needs {', '.join(missing)}")
         if len(a.store) != 1:
@@ -3402,8 +3473,9 @@ def main(argv: list[str] | None = None) -> int:
             ap.error("golden graph makes no judge call; remove --judge")
         if a.max_calls is not None and a.max_calls < 0:
             ap.error("--max-calls must not be negative")
-    elif a.command == "golden" and a.fn is _golden_answerable:
-        ap.error("--answerable is an option of `golden graph` only")
+    elif a.command == "golden" and a.fn in (_golden_answerable, _golden_strata):
+        ap.error(f"{'--answerable' if a.fn is _golden_answerable else '--strata'} is an option "
+                 f"of `golden graph` only")
     elif a.command == "golden" and (a.store is not None or a.facts is not None
                                     or a.limit is not None):
         ap.error("--store and --facts are options of `golden tables`, `golden rules` and "
@@ -3411,11 +3483,13 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == "golden" and a.corpus != GRAPH_GOLDEN and (a.graph_corpus is not None
                                                                or a.plans):
         ap.error("--corpus and --plans are options of `golden graph` only")
-    if a.command == "golden" and a.fn in (_golden_verify, _golden_answerable):
+    if a.command == "golden" and a.fn in (_golden_verify, _golden_answerable, _golden_strata):
         given = [f for f, v in (("--generator", a.generator), ("--judge", a.judge),
                                 ("--max-calls", a.max_calls),
-                                ("--overwrite", a.overwrite or None)) if v is not None]
-        flag = "--verify" if a.fn is _golden_verify else "--answerable"
+                                ("--overwrite", None if a.fn is _golden_strata
+                                 else a.overwrite or None)) if v is not None]
+        flag = {_golden_verify: "--verify", _golden_strata: "--strata"}.get(a.fn,
+                                                                           "--answerable")
         if given:
             ap.error(f"golden {flag} makes no model calls; remove {', '.join(given)} "
                      f"(used only with --gen)")

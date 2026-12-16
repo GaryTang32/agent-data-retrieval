@@ -51,7 +51,10 @@ research-graph v0.1, each run against its own corpus's store. N (`n_items`): `N_
 gov v0.2 test items, `insufficient` excluded, stratified by question type (largest-remainder
 proportional allocation, ties by type name) and drawn within each type by the SHA-256 of
 `<seed>:<item id>` (`N_SEED`), plus every bench-procedures test item (35), each against its
-corpus's store. Each item is an `AgentItem` (the item, its corpus, its store).
+corpus's store. Each item is an `AgentItem` (the item, its corpus, its store and, for a G test
+item whose corpus has strata pre-registered by `adr-eval golden graph --strata`, its stratum:
+the user's stratification, Task 15, which rows store and summaries split by in `by_stratum`;
+the §16 gates read every item). `n_items(split="dev")` gives the dev items, for canaries only.
 
 **The run** (`run_comparison`), as the Phase 4 loop (`sim.agent.run_rounds`) runs its rounds:
 before any call or file it refuses an unknown kind or arm, no items, a store whose `graph/HEAD`
@@ -169,6 +172,7 @@ class AgentItem:
     item: GraphItem | NItem
     corpus: str
     store: Path
+    stratum: str | None = None       # G test items: the pre-registered stratum (Task 15)
 
     @property
     def id(self) -> str:
@@ -191,8 +195,11 @@ def _bind(item) -> AgentItem:
 
 def g_items(stores: dict[str, Path], split: str = "test") -> list[AgentItem]:
     """The phrased `split` items of gov-graph and research-graph v0.1 (gov first, each sorted by
-    id), each bound to `stores[corpus]`. AgentError when a set or a store is missing."""
+    id), each bound to `stores[corpus]`. A test item carries its corpus's pre-registered stratum
+    (`golden.graph_plans.load_strata`) when the corpus has strata registered. AgentError when a
+    set or a store is missing, or registered strata are stale or leave out a test item."""
     from adr_eval.golden import graph as gg
+    from adr_eval.golden import graph_plans
 
     out = []
     for corpus in ("gov", "research"):
@@ -205,7 +212,18 @@ def g_items(stores: dict[str, Path], split: str = "test") -> list[AgentItem]:
         items = sorted((i for i in gg.load_items(path)
                         if i.question is not None and i.split == split),
                        key=lambda i: i.item_id)
-        out += [AgentItem(i, corpus, Path(stores[corpus])) for i in items]
+        strata = None
+        if split == "test":
+            try:
+                strata = graph_plans.load_strata(corpus, path)
+            except graph_plans.StrataError as e:
+                raise AgentError(str(e)) from e
+            if strata is not None and (missing := [i.item_id for i in items
+                                                   if i.item_id not in strata]):
+                raise AgentError(f"{len(missing)} {corpus}-graph test item(s) have no "
+                                 f"pre-registered stratum")
+        out += [AgentItem(i, corpus, Path(stores[corpus]),
+                          None if strata is None else strata[i.item_id]) for i in items]
     return out
 
 
@@ -224,12 +242,27 @@ def _allocate(counts: dict[str, int], n: int) -> dict[str, int]:
     return got
 
 
-def n_items(store_gov: Path, store_bench: Path, *, seed: int = N_SEED) -> list[AgentItem]:
+def n_items(store_gov: Path, store_bench: Path, *, seed: int = N_SEED,
+            split: str = "test") -> list[AgentItem]:
     """The items of comparison N (module text): `N_GOV_ITEMS` gov v0.2 test items stratified by
     question type (`insufficient` excluded), sorted by id, then every bench-procedures test item,
-    sorted by id; bound to `store_gov` and `store_bench`."""
+    sorted by id; bound to `store_gov` and `store_bench`. `split="dev"` (canaries only): every
+    gov v0.2 dev item outside `insufficient`, then every bench-procedures dev item, each sorted
+    by id."""
     from adr_eval import phase4, phase5
 
+    if split not in ("test", "dev"):
+        raise AgentError(f"split must be test or dev, got {split!r}")
+    if split == "dev":
+        gov_dev = sorted((i for i in phase5.load_items("gov-v0.2") if i.split == "dev"
+                          and i.qtype not in (None, "insufficient")), key=lambda i: i.id)
+        bench_dev = sorted((i for i in phase4.load_items("bench-procedures")
+                            if i.split == "dev"), key=lambda i: i.id)
+        return ([AgentItem(NItem(i.id, "gov-v0.2", "gov", i.qtype, i.question, i.as_of,
+                                 tuple(i.gold)), "gov", Path(store_gov)) for i in gov_dev]
+                + [AgentItem(NItem(i.id, "bench-procedures", "bench", "bench-procedures",
+                                   i.question, None, tuple(i.gold)), "bench", Path(store_bench))
+                   for i in bench_dev])
     pool: dict[str, list] = {}
     for i in phase5.load_items("gov-v0.2"):
         if i.split == "test" and i.qtype not in (None, "insufficient"):
@@ -617,6 +650,8 @@ def run_item(kind: Literal["G", "N"], arm: str, item, tools, client, *,
            "ended": ended}
     if kind == "G":
         row |= {"answer": final} | score_g(item.item, final)
+        if item.stratum is not None:
+            row["stratum"] = item.stratum
     else:
         row |= {"opened": [[e.doc_id, e.char_start, e.char_end] for e in opened]} | \
             score_n(item.item, opened)
@@ -667,12 +702,25 @@ def _block(kind: str, rows: list[dict]) -> dict:
 
 
 def _totals(kind: str, rows: list[dict]) -> dict:
+    """Totals overall, per corpus and per template (G) or question type (N); for G rows that
+    carry a pre-registered stratum, also per stratum (`by_stratum`, every stratum named) and per
+    stratum within each corpus (`by_corpus_stratum`)."""
+    from adr_eval.golden.graph_plans import STRATA
+
     by = "by_template" if kind == "G" else "by_type"
-    return {"all": _block(kind, rows),
-            "by_corpus": {c: _block(kind, [r for r in rows if r["corpus"] == c])
-                          for c in sorted({r["corpus"] for r in rows})},
-            by: {g: _block(kind, [r for r in rows if r["group"] == g])
-                 for g in sorted({r["group"] for r in rows})}}
+    out = {"all": _block(kind, rows),
+           "by_corpus": {c: _block(kind, [r for r in rows if r["corpus"] == c])
+                         for c in sorted({r["corpus"] for r in rows})},
+           by: {g: _block(kind, [r for r in rows if r["group"] == g])
+                for g in sorted({r["group"] for r in rows})}}
+    if kind == "G" and any(r.get("stratum") is not None for r in rows):
+        out["by_stratum"] = {s: _block(kind, [r for r in rows if r.get("stratum") == s])
+                             for s in STRATA}
+        out["by_corpus_stratum"] = {
+            c: {s: _block(kind, [r for r in rows if r["corpus"] == c and r.get("stratum") == s])
+                for s in STRATA}
+            for c in sorted({r["corpus"] for r in rows})}
+    return out
 
 
 def _items_sha256(items: list[AgentItem]) -> str:

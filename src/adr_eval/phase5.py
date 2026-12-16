@@ -233,6 +233,10 @@ REFERENCES = {"p5-ppr": L2_REFERENCES, "p5-communities": ("p2-default",),
 AGENT_METRICS = {"G": ("exact", "f1", "tokens"), "N": ("found", "tokens")}
 AGENT_HEADLINE = {"G": "exact", "N": "found"}
 EVIDENCE_KEYS = ("G", "K2", "N", "N1", "F1", "L2", "latency", "L3", "L5")
+STRATIFICATION = ("the user's stratification (Task 15), pre-registered before the test run: "
+                  "within_caps when the item's plan answers it from what the graph arm is shown "
+                  "within G_MAX_CALLS replies, else cap_bound; reported beside K2 and L1, which "
+                  "read every test item (P25)")
 COMPARE_FORMAT = "p5-compare@1"
 LATENCY_FORMAT = "p5-latency@1"
 LATENCY_CLOCK = time.perf_counter   # latency timing only (never in T2); tests replace it
@@ -1200,18 +1204,20 @@ def _agent_side(run: Path) -> dict:
     _agent_summary_ok(run, cfg)
     kind = cfg["kind"]
     keys = AGENT_METRICS[kind]
-    rows = {}
+    rows, strata = {}, {}
     for line in (run / "rows.jsonl").read_text(encoding="utf-8").splitlines():
         if line.strip():
             r = json.loads(line)
             rows[r["item_id"]] = {
                 **{k: float(r[k]) for k in keys if k != "tokens"},
                 "tokens": float(r["prompt_tokens"] + r["completion_tokens"])}
+            if r.get("stratum") is not None:
+                strata[r["item_id"]] = r["stratum"]
     split = (cfg.get("meta") or {}).get("split")
     return {"source": "agent", "set": kind, "split": split, "system": cfg["arm"],
             "run": run.name, "graph": None, "system_config_sha256": None,
             "headline": AGENT_HEADLINE[kind], "metrics": keys, "rows": rows,
-            "qtypes": {}, "l5_items": False,
+            "qtypes": {}, "strata": strata, "l5_items": False,
             "match": {"kind": kind, "split": split, "model": cfg.get("model"),
                       "prompt_version": cfg.get("prompt_version"),
                       "max_calls_per_item": cfg.get("max_calls_per_item"),
@@ -1271,6 +1277,9 @@ def compare(run_a: Path, run_b: Path) -> dict:
         raise RunError(f"{a['run']} and {b['run']} score no item")
     if any(a["qtypes"].get(i) != b["qtypes"].get(i) for i in ids):
         raise RunError(f"{a['run']} and {b['run']} give items other question types")
+    sa, sb = a.get("strata") or {}, b.get("strata") or {}
+    if any(sa.get(i) != sb.get(i) for i in ids):
+        raise RunError(f"{a['run']} and {b['run']} give items other pre-registered strata")
     head = a["headline"]
     out = {"format": COMPARE_FORMAT, "source": a["source"], "set": a["set"], "split": a["split"],
            "difference": "b - a",
@@ -1282,6 +1291,14 @@ def compare(run_a: Path, run_b: Path) -> dict:
            "resamples": phase4.N_RESAMPLES, **_paired(a, b, ids)}
     if out["metrics"][head]["n"] == 0:
         raise RunError(f"{a['run']} and {b['run']}: no item scores {head!r} in both")
+    if sa:
+        from adr_eval.golden.graph_plans import STRATA
+        if any(i not in sa for i in ids):
+            raise RunError(f"{a['run']}: some items carry no pre-registered stratum")
+        out["stratification"] = STRATIFICATION
+        out["by_stratum"] = {s_: {"set": f"{a['set']} {s_}", "headline": head,
+                                  **_paired(a, b, [i for i in ids if sa[i] == s_])}
+                             for s_ in STRATA}
     qtypes = sorted({a["qtypes"][i] for i in ids if i in a["qtypes"]})
     if qtypes:
         out["by_qtype"] = {q: {"set": f"{a['set']} {q}", "headline": head,
@@ -1482,6 +1499,26 @@ def _passed(report, what: str) -> bool:
                    f"`--json` report)")
 
 
+def stratified(g: dict) -> dict | None:
+    """The user's stratification of comparison G (Task 15), reported beside K2 and L1 and never
+    a gate: per stratum and overall, each arm's exact-set accuracy (flat `a`, graph `b`), the
+    paired difference graph − flat with its interval (§14.2; none when the stratum has no item),
+    mean F1 and median tokens. None when the comparison carries no strata."""
+    if not isinstance(g, dict) or not g.get("by_stratum"):
+        return None
+
+    def one(c: dict) -> dict:
+        m, f = c["metrics"]["exact"], c["metrics"]["f1"]
+        return {"n": c["n_items"], "exact_flat": m["mean_a"], "exact_graph": m["mean_b"],
+                "diff": m["diff"], "ci": m["ci"], "f1_flat": f["mean_a"],
+                "f1_graph": f["mean_b"], "tokens_median_flat": c["tokens"]["median_a"],
+                "tokens_median_graph": c["tokens"]["median_b"],
+                "tokens_ratio": c["tokens"]["ratio"]}
+
+    return {"label": g.get("stratification", STRATIFICATION), "overall": one(g),
+            **{s_: one(c) for s_, c in g["by_stratum"].items()}}
+
+
 def _l1(ev: dict) -> dict:
     g = ev.get("G")
     if not _measured(g):
@@ -1492,9 +1529,12 @@ def _l1(ev: dict) -> dict:
         raise RunError(f"K2 {ev['K2']} is not comparison G's graph-arm accuracy {k2}")
     ok, route, why = _beats(g, [], g["tokens"])
     k2_ok = k2 >= K2_MIN
+    extra = {}
+    if (st := stratified(g)) is not None:       # beside the verdict, never part of it
+        extra["stratified"] = st
     return _verdict("graph_tools", ok and k2_ok,
                     f"{why}; K2 {k2:.4f} {'>=' if k2_ok else 'below'} {K2_MIN}",
-                    route=route, k2=k2, k2_passed=k2_ok)
+                    route=route, k2=k2, k2_passed=k2_ok, **extra)
 
 
 def _ratio(x: float | None) -> str:
