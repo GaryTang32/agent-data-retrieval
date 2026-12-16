@@ -1,35 +1,172 @@
 {
   "bench": {
-    "damping": 0.65,
+    "by_golden": {
+      "bench-procedures": 0.5333333333333333
+    },
+    "damping": 0.5,
+    "dev": {
+      "bench-procedures": 15
+    },
+    "edge": [
+      "damping",
+      "w_lex",
+      "k_seed",
+      "structural"
+    ],
     "fixed": {
       "w_dense": 1.0
     },
-    "k_seed": 10,
-    "source": "default",
-    "structural": 0.5,
+    "grid": {
+      "damping": [
+        0.5,
+        0.65,
+        0.8,
+        0.9
+      ],
+      "k_seed": [
+        5,
+        10,
+        20
+      ],
+      "structural": [
+        0.25,
+        0.5,
+        1.0
+      ],
+      "w_lex": [
+        0.0,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        4.0
+      ]
+    },
+    "k_seed": 5,
+    "metric": {
+      "bench-procedures": "hit@5"
+    },
+    "objective": "macro mean over the golden sets given of each set's mean headline metric on its dev items (each set weighs equally; items without a gold left out)",
+    "score": 0.5333333333333333,
+    "source": "tuned",
+    "structural": 0.25,
     "w_dense": 1.0,
-    "w_lex": 1.0
+    "w_lex": 0.0
   },
   "gov": {
-    "damping": 0.65,
+    "by_golden": {
+      "gov-graph": 0.50625,
+      "gov-procedures": 0.4444444444444444,
+      "gov-rules": 0.6842105263157895,
+      "gov-v0.2": 0.250968992248062
+    },
+    "damping": 0.9,
+    "dev": {
+      "gov-graph": 20,
+      "gov-procedures": 9,
+      "gov-rules": 19,
+      "gov-v0.2": 55
+    },
+    "edge": [
+      "damping",
+      "k_seed",
+      "structural"
+    ],
     "fixed": {
       "w_dense": 1.0
     },
-    "k_seed": 10,
-    "source": "default",
-    "structural": 0.5,
+    "grid": {
+      "damping": [
+        0.5,
+        0.65,
+        0.8,
+        0.9
+      ],
+      "k_seed": [
+        5,
+        10,
+        20
+      ],
+      "structural": [
+        0.25,
+        0.5,
+        1.0
+      ],
+      "w_lex": [
+        0.0,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        4.0
+      ]
+    },
+    "k_seed": 20,
+    "metric": {
+      "gov-graph": "recall",
+      "gov-procedures": "hit@5",
+      "gov-rules": "recall",
+      "gov-v0.2": "recall"
+    },
+    "objective": "macro mean over the golden sets given of each set's mean headline metric on its dev items (each set weighs equally; items without a gold left out)",
+    "score": 0.471468490752074,
+    "source": "tuned",
+    "structural": 0.25,
     "w_dense": 1.0,
-    "w_lex": 1.0
+    "w_lex": 0.5
   },
   "research": {
-    "damping": 0.65,
+    "by_golden": {
+      "research-graph": 0.0
+    },
+    "damping": 0.5,
+    "dev": {
+      "research-graph": 22
+    },
+    "edge": [
+      "damping",
+      "w_lex",
+      "k_seed",
+      "structural"
+    ],
     "fixed": {
       "w_dense": 1.0
     },
-    "k_seed": 10,
-    "source": "default",
-    "structural": 0.5,
+    "grid": {
+      "damping": [
+        0.5,
+        0.65,
+        0.8,
+        0.9
+      ],
+      "k_seed": [
+        5,
+        10,
+        20
+      ],
+      "structural": [
+        0.25,
+        0.5,
+        1.0
+      ],
+      "w_lex": [
+        0.0,
+        0.25,
+        0.5,
+        1.0,
+        2.0,
+        4.0
+      ]
+    },
+    "k_seed": 5,
+    "metric": {
+      "research-graph": "recall"
+    },
+    "objective": "macro mean over the golden sets given of each set's mean headline metric on its dev items (each set weighs equally; items without a gold left out)",
+    "score": 0.0,
+    "source": "tuned",
+    "structural": 0.25,
     "w_dense": 1.0,
-    "w_lex": 1.0
+    "w_lex": 0.0
   }
 }

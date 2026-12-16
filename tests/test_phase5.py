@@ -573,7 +573,9 @@ def test_tuning_takes_the_macro_mean_of_the_sets(p5, monkeypatch, tmp_path):
         phase5.tune_ppr("research", ("gov-graph",), config=cfg)
 
 
-def test_committed_tuning_file_holds_the_defaults():
+def test_committed_tuning_file_holds_the_frozen_tuned_values():
+    """Task 15's freeze (P25): every corpus's entry is tuned on dev items over the fixed grid,
+    its values on the grid and its grid-edge values flagged; the defaults stay the code's."""
     real = phase5.REPO_ROOT / "config" / "graph" / "tuning.json"
     data = json.loads(real.read_text(encoding="utf-8"))
     assert phase5.DEFAULT_PARAMS == {"w_lex": 1.0, "w_dense": 1.0, "k_seed": 10,
@@ -585,9 +587,19 @@ def test_committed_tuning_file_holds_the_defaults():
     points = phase5.grid_points()
     assert len(points) == 216 and points[0] == {
         "damping": 0.5, "w_lex": 0.0, "k_seed": 5, "structural": 0.25, "w_dense": 1.0}
-    for corpus in ("gov", "research", "bench"):
-        assert {k: data[corpus][k] for k in phase5.DEFAULT_PARAMS} == phase5.DEFAULT_PARAMS
-        assert phase5.load_tuning(corpus, real) == phase5.DEFAULT_PARAMS
+    frozen = {"gov": {"damping": 0.9, "w_lex": 0.5, "k_seed": 20, "structural": 0.25},
+              "research": {"damping": 0.5, "w_lex": 0.0, "k_seed": 5, "structural": 0.25},
+              "bench": {"damping": 0.5, "w_lex": 0.0, "k_seed": 5, "structural": 0.25}}
+    dev = {"gov": {"gov-graph", "gov-rules", "gov-procedures", "gov-v0.2"},
+           "research": {"research-graph"}, "bench": {"bench-procedures"}}
+    for corpus, want in frozen.items():
+        e = data[corpus]
+        assert e["source"] == "tuned" and set(e["dev"]) == dev[corpus]
+        assert phase5.load_tuning(corpus, real) == {**want, "w_dense": 1.0}
+        assert all(want[k] in phase5.PPR_GRID[k] for k in phase5.PARAMS)
+        assert e["edge"] == [k for k in phase5.PARAMS
+                             if want[k] in (min(phase5.PPR_GRID[k]), max(phase5.PPR_GRID[k]))]
+        assert e["grid"] == {k: list(v) for k, v in phase5.PPR_GRID.items()}
     assert phase5.TUNING_PATH != real                     # tests write a redirected file
 
 
