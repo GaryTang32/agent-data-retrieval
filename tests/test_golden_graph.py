@@ -145,7 +145,9 @@ def test_research_graph_items_are_gitignored_and_gov_graph_is_not():
         assert ignored(f"golden/research-graph/v0.1/{name}")
         assert not ignored(f"golden/gov-graph/v0.1/{name}")
     assert (REPO / "golden" / "gov-graph" / "v0.1" / "README.md").is_file()
-    assert not (REPO / "golden" / "gov-graph" / "v0.1" / "items.jsonl").exists()
+    committed = REPO / "golden" / "gov-graph" / "v0.1" / "items.jsonl"   # Task 15 commits it
+    if committed.exists():
+        assert {i.corpus for i in graph_golden.load_items(committed)} == {"gov"}
 
 
 # -- the draw --------------------------------------------------------------------------------------
@@ -217,6 +219,8 @@ GOV_TRUTH = [
      ["2025-20001"]),
     ("amends_between", {"part": "33 CFR 117", "start": "2025-08-01", "end": "2025-08-31"},
      []),                                          # 2025-20002 is a proposed rule
+    ("amends_between", {"part": "47 CFR 73", "start": "2025-10-01", "end": "2025-10-31"},
+     []),             # 2025-20003: a Rule with no effective_on took effect on no stated day
     ("asof_cites", {"section": "33 CFR 117.1081", "as_of": "2025-06-27"},
      ["33 CFR 117.31", "33 CFR 117.5"]),
     ("agency_part", {"agency": "Coast Guard", "part": "33 CFR 117", "year": 2025},
@@ -717,3 +721,32 @@ def test_seed_changes_the_draw_not_the_rules(gov_store, monkeypatch):
     key = [hashlib.sha256(i.model_dump_json().encode()).hexdigest() for i in a]
     assert key == [hashlib.sha256(i.model_dump_json().encode()).hexdigest()
                    for i in draw_items("gov", gov_store)]
+
+
+def test_amends_between_filters_on_the_effective_date(gov_store, tmp_path):
+    """The question says "took effect between": the gold and the plan read `effective_on`
+    only, never the publication date. 2025-20001 is published 2025-12-01 and effective
+    2026-01-15; 2025-20003 is a Rule published 2025-10-01 with no effective_on."""
+    def gold(part, start, end):
+        return gold_of("gov", gov_store, "amends_between",
+                       {"part": part, "start": start, "end": end})[0]
+    assert gold("33 CFR 117", "2026-01-01", "2026-01-31") == ["2025-20001"]   # effective
+    assert gold("33 CFR 117", "2025-12-01", "2025-12-31") == []      # published, not effective
+    assert gold("47 CFR 73", "2025-10-01", "2025-10-31") == []       # no effective date
+    # no candidate window is offered for a part whose only Rule has no effective date
+    assert all(p["part"] != "47 CFR 73"
+               for p in graph_golden._gov_candidates(graph_golden._Gov(gov_store),
+                                                    "amends_between"))
+    # the plan agrees with the gold on each window (K0 on the promoted fixture graph)
+    tools = Tools(gov_store.path)
+    for part, start, end, ids in (("33 CFR 117", "2026-01-01", "2026-01-31", ["2025-20001"]),
+                                  ("33 CFR 117", "2025-12-01", "2025-12-31", []),
+                                  ("47 CFR 73", "2025-10-01", "2025-10-31", [])):
+        item = GraphItem(item_id="t", corpus="gov", template="amends_between",
+                         params={"part": part, "start": start, "end": end},
+                         question="q", answer_type="fr_document", gold_ids=ids,
+                         gold_evidence=[], as_of=None, split="dev",
+                         prompt_version=PROMPT_VERSION)
+        assert sorted(execute_plan(tools, item)) == sorted(answer_key("fr_document", i)
+                                                           for i in ids)
+

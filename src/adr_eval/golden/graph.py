@@ -22,7 +22,8 @@ than the citing one.
 
 - `amends_between` (CFR part; the first and last day of a window of 1, 2, 3, 6 or 12 months):
   FR documents of type "Rule" that list the part in `cfr_references` and whose `effective_on`
-  (else `publication_date`) is in the window.
+  is in the window. A Rule without `effective_on` (a notice of enforcement, an auction notice)
+  states no date it took effect, so it is in no window: the question says "took effect".
 - `cites_out` (an in-force section): the sections its rule provisions (modal provisions whose
   text re-slices) reference; resolved in-part references only, no whole-part reference.
 - `cites_in` (an in-force section): the sections whose rule provisions reference it.
@@ -296,7 +297,7 @@ class _Fr:
     type: str | None
     title: str | None
     published: date | None
-    took_effect: date | None            # effective_on, else publication_date
+    took_effect: date | None            # effective_on (None when the document has none)
     parts: dict[str, str]               # cfr part key -> label ("33 CFR 117")
     agencies: dict[str, str]            # agency key -> name
     dockets: frozenset[str]             # docket keys
@@ -379,7 +380,7 @@ class _Gov:
                         dockets.add(key)
         published = _iso(j.get("publication_date"))
         return _Fr(d, m.group(1), j.get("type"), j.get("title"), published,
-                   _iso(j.get("effective_on")) or published, parts, agencies,
+                   _iso(j.get("effective_on")), parts, agencies,
                    frozenset(dockets), m.span(1))
 
     def version(self, d: str) -> _Version:

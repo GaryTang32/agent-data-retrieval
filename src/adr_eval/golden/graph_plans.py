@@ -227,12 +227,12 @@ def _published(n) -> date | None:
 
 
 def _amends_between(item: GraphItem, s: list[list[Hit]]) -> set[str]:
-    """FR documents of type Rule amending the part whose effective date (else publication
-    date), as their node shows it, is in the window."""
+    """FR documents of type Rule amending the part whose effective date, as their node shows
+    it, is in the window (a Rule with no effective date took effect on no stated day)."""
     start, end = _day(item.params["start"]), _day(item.params["end"])
     out = set()
     for n in _kind(s[1], "fr_document").values():
-        day = _day(n.attrs.get("effective_date")) or _published(n)
+        day = _day(n.attrs.get("effective_date"))
         if day is not None and start <= day <= end and n.attrs.get("type") == "Rule":
             out.add(answer_key("fr_document", _key_of(n.node_id)))
     return out

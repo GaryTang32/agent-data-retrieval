@@ -14,7 +14,7 @@ written by Task 15 (below), which needs the approved model-call share.
 
 | Template | Items | Question asks for | Answer |
 |---|---|---|---|
-| `amends_between` | 13 | the final rules amending a CFR part that took effect within a window of 1 to 12 months | FR document numbers |
+| `amends_between` | 13 | the final rules amending a CFR part that took effect (FR `effective_on`; a Rule without one is in no window) within a window of 1 to 12 months | FR document numbers |
 | `cites_out` | 13 | the other sections a section cross-references | sections |
 | `cites_in` | 16 | the other sections that cross-reference a section | sections |
 | `exception_then_cites` | 4 | the sections a 33 CFR 117 subpart B section is an exception to, and what those cite | sections |
