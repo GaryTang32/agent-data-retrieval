@@ -7,8 +7,24 @@ spec §13). The set measures whether the typed graph tools answer held-out graph
 will be committed: the sources are US government works in the public domain. The sister set
 `research-graph v0.1` (80 items over the research corpus) is made the same way and stays local.
 
-**Status.** This directory holds only this README. `items.jsonl` and `rejected.jsonl` are
-written by Task 15 (below), which needs the approved model-call share.
+**Status.** Generated in Task 15 (2026-12-16) on graph/HEAD `855bc0db74f1`: 100 items (20 dev,
+80 test), 0 rejected phrasings (`rejected.jsonl` is empty), 100 model calls of the 120-call share
+(3 for the canary, 97 for the full run, which reused the canary's 3 replies from the cache),
+every reply served by the profile's model. `--verify`: 100 ok. K0: 100 of 100 exact. A rerun at
+`--max-calls 0` reproduces both files byte for byte.
+
+Gold sizes (number of ids per item: count of items):
+
+| Template | Gold sizes |
+|---|---|
+| `amends_between` | 1: 10, 3: 1, 6: 1, 8: 1 |
+| `cites_out` | 1: 8, 2: 3, 3: 1, 9: 1 |
+| `cites_in` | 1: 6, 2: 2, 3: 3, 4: 2, 5: 2, 8: 1 |
+| `exception_then_cites` | 3: 4 |
+| `docket_predecessor` | 1: 10, 2: 1, 3: 1 |
+| `waterway_sections` | 1: 11, 3: 1 |
+| `asof_cites` | 1: 11, 2: 2, 3: 1, 4: 2, 15: 1 |
+| `agency_part` | 1: 5, 2: 2, 8: 6 |
 
 ## Templates (100 items)
 
