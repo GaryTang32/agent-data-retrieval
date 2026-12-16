@@ -263,6 +263,26 @@ def test_uncovered_parts_of_a_span():
     assert phase5.uncovered(10, 20, [(20, 30), (0, 10)]) == [(10, 20)]  # adjacent: untouched
 
 
+def test_covered_equals_uncovered_over_every_span_given():
+    """`Covered` (p5-ppr's spans given in a document, kept as their union) answers exactly
+    what `uncovered` answers over the list of every non-empty span added, in any order."""
+    import random
+
+    rng = random.Random(20261216)
+    for _ in range(300):
+        cov, taken = phase5.Covered(), []
+        for _ in range(rng.randrange(0, 40)):
+            a = rng.randrange(0, 200)
+            b = a + rng.randrange(1, 30)       # a piece holds at least one character
+            start = rng.randrange(0, 200)
+            end = start + rng.randrange(0, 40)
+            assert cov.uncovered(start, end) == phase5.uncovered(start, end, taken)
+            cov.add(a, b)
+            taken.append((a, b))
+        assert all(x < y for x, y in zip(cov.ends, cov.starts[1:], strict=False))  # disjoint
+        assert all(a < b for a, b in zip(cov.starts, cov.ends, strict=True))
+
+
 def test_partial_overlaps_are_trimmed_not_counted_twice(p5, monkeypatch):
     """A piece overlapping one already given keeps only its untaken parts (the verbatim
     slices), so the tokens at the cut never count a character twice."""

@@ -158,7 +158,7 @@ import json
 import math
 import statistics
 import time
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -572,6 +572,43 @@ def uncovered(start: int, end: int, taken: list[tuple[int, int]]) -> list[tuple[
     return out
 
 
+class Covered:
+    """The spans given so far in one document, kept as their union: sorted, disjoint,
+    non-adjacent intervals. `uncovered(start, end)` equals `uncovered(start, end, taken)` over
+    every non-empty span `add`ed (it depends on the union only) at a bisection's cost instead of
+    a sort of every span given; `p5-ppr` gives thousands of pieces an item, over every tuning
+    point. An empty span covers nothing and is not kept (a piece always holds a character)."""
+
+    def __init__(self) -> None:
+        self.starts: list[int] = []
+        self.ends: list[int] = []
+
+    def add(self, a: int, b: int) -> None:
+        if a >= b:
+            return
+        i = bisect_left(self.ends, a)              # the first interval ending at or after a
+        j = bisect_right(self.starts, b)           # the intervals starting at or before b
+        if i < j:                                  # overlapping or adjacent: merge them
+            a, b = min(a, self.starts[i]), max(b, self.ends[j - 1])
+        self.starts[i:j] = [a]
+        self.ends[i:j] = [b]
+
+    def uncovered(self, start: int, end: int) -> list[tuple[int, int]]:
+        out, pos = [], start
+        for k in range(bisect_right(self.ends, start), len(self.starts)):
+            a, b = self.starts[k], self.ends[k]
+            if a >= end:
+                break
+            if a > pos:
+                out.append((pos, a))
+            pos = max(pos, b)
+            if pos >= end:
+                break
+        if pos < end:
+            out.append((pos, end))
+        return out
+
+
 def caller_view(store, graph, access: frozenset[str] | None, f, cache: dict):
     """The caller's visible subgraph of `graph` under the filters `f`: the documents of the
     caller's `access` (None: every document) that the applicability overlay admits under `f`
@@ -694,7 +731,7 @@ class PprSystem:
         """(node id, its pieces) in rank order, cut as the module docstring says: no character
         of a document is given twice (`uncovered`)."""
         view = self.view(item)
-        given: dict[str, list[tuple[int, int]]] = {}
+        given: dict[str, Covered] = {}
         out: list[tuple[str, list[Piece]]] = []
         tokens = 0
         for nid, _ in self.nodes(item):
@@ -702,13 +739,13 @@ class PprSystem:
                 break
             pieces = []
             for p in self._pieces(view.nodes[nid]):
-                spans = given.setdefault(p.doc_id, [])
-                for a, b in uncovered(p.char_start, p.char_end, spans):
+                spans = given.setdefault(p.doc_id, Covered())
+                for a, b in spans.uncovered(p.char_start, p.char_end):
                     part = p if (a, b) == (p.char_start, p.char_end) else Piece(
                         p.doc_id, a, b, self.base.text(p.doc_id, a, b), p.source)
                     if n_tokens(part.text):
                         pieces.append(part)
-                spans.append((p.char_start, p.char_end))
+                spans.add(p.char_start, p.char_end)
             if pieces:
                 out.append((nid, pieces))
                 tokens += sum(n_tokens(p.text) for p in pieces)
