@@ -260,6 +260,69 @@ def test_find_normalises_rule_ids_and_entity_names_and_returns_all_matches(gov_s
     assert last["graph"] == read_graph_head(gov_store.path) and last["results"] == []
 
 
+def _in_force_section(store, number: str) -> str:
+    g = load_graph(store.path, read_graph_head(store.path))
+    (nid,) = [i for i, n in g.nodes.items() if n.kind == "section"
+              and n.labels[0].startswith(f"§ {number} ") and n.attrs["doc_id"] == DOC_117_NEW]
+    return nid
+
+
+def test_find_resolves_cfr_section_and_part_citations(gov_store):
+    """The CFR citation aliases (Task 15, from the citation grammar): a section node is found by
+    the rule id of its heading's "§ S" in every form a provision's rule id is ("T CFR S", "§ S",
+    "§S", and "section S" / "Sec. S" for both); a CFR part by "T CFR part N", "T CFR Part N"
+    and "part N" (the title from the part, as a bare rule id takes it), besides "T CFR N"."""
+    t = tools_as(gov_store)
+    sec = _in_force_section(gov_store, "117.40")
+    for text in ("33 CFR 117.40", "§ 117.40", "§117.40", "117.40", "section 117.40",
+                 "Sec. 117.40", "33 C.F.R. § 117.40"):
+        res = t.graph_find(text)
+        assert [(n.node_id, m) for n, m in zip(res.nodes, res.match, strict=True)] == [
+            (sec, "alias")], text
+        assert [n.node_id for n in t.graph_find(text, kinds=["provision"]).nodes] == []
+    # every version's section when superseded documents are admitted, in the usual order
+    both = t.graph_find("§ 117.40", include_superseded=True)
+    assert len(both.nodes) == 2 and sec in {n.node_id for n in both.nodes}
+    assert {n.labels[0] for n in both.nodes} == {"§ 117.40 Advance notice for drawbridge opening."}
+    # the heading itself stays an exact match; a paragraph stays a provision
+    assert t.graph_find("§ 117.40 Advance notice for drawbridge opening.").match == ["exact"]
+    assert {n.kind for n in t.graph_find("section 117.40(a)").nodes} == {"provision"}
+    part = node_by_label(gov_store, "33 CFR 117", "cfr_part")
+    for text in ("33 CFR part 117", "33 CFR Part 117", "33 C.F.R. part 117", "part 117",
+                 "Part 117"):
+        res = t.graph_find(text)
+        assert ([n.node_id for n in res.nodes], res.match) == ([part], ["alias"]), text
+    assert t.graph_find("33 CFR 117").match == ["exact"]
+    for text in ("part 999", "§ 117.9999", "section", "part", "§§ 117.4-117.5"):
+        assert t.graph_find(text).nodes == [], text
+    assert tg.cfr_part_alias("47 CFR part 73") == "47 CFR 73"
+    assert tg.cfr_part_alias("part 73") == "47 CFR 73"
+    assert tg.cfr_part_alias("part 12") is None           # no title for a bare part 12
+    assert tg.citation_rule_id("sec. 165.13") == "33 CFR 165.13"
+
+
+def test_a_hidden_nodes_citation_alias_finds_nothing_and_reveals_nothing(gov_store):
+    """A citation alias of a node the caller cannot see finds nothing, exactly as one of a node
+    that does not exist: no node, no truncation, the same rendered text; the hidden ids go to
+    the log only. globex-0 sees the IRM chapter only."""
+    from adr_eval import agent5
+
+    t = tools_as(gov_store, "user:globex-0")
+    assert tools_as(gov_store).graph_find("§ 117.40").nodes            # it exists
+    for hidden, absent in (("§ 117.40", "§ 117.9999"), ("33 CFR 117.40", "33 CFR 117.9999"),
+                           ("section 117.40", "section 117.9999"),
+                           ("33 CFR part 117", "33 CFR part 999"), ("part 117", "part 999")):
+        a, b = t.graph_find(hidden), t.graph_find(absent)
+        assert a.nodes == b.nodes == [] and a.match == b.match == []
+        assert a.truncated is b.truncated is False
+        assert agent5._render("graph_find", a) == agent5._render("graph_find", b)
+        last = log_lines(gov_store.path)[-1]
+        assert last["results"] == [] and last["not_visible"] == []    # the absent one
+    t.graph_find("§ 117.40")
+    last = log_lines(gov_store.path)[-1]
+    assert last["results"] == [] and _in_force_section(gov_store, "117.40") in last["not_visible"]
+
+
 def test_find_is_bounded(gov_store, monkeypatch):
     monkeypatch.setattr(tg, "FIND_LIMIT", 1)
     res = tools_as(gov_store).graph_find("Drawbridge Operation Regulation; Smith River, NC")

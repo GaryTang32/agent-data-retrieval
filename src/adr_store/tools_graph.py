@@ -8,7 +8,10 @@ graph, the caller's view, the filters and the handle, logs the call and calls th
   preferred label), `key` (a visible name has the text's Phase 3 base key, `lexicon_key`),
   `alias` (a concept's alternate label; the lexicon key of the text as a rule id,
   `normalise_rule_id`; the node of a Phase 3 entity the text names, `tables.entities.entity_key`
-  for agencies, CFR parts, dockets, venues, authors and waterways). Ranked by match type, then
+  for agencies, CFR parts, dockets, venues, authors and waterways; the CFR citation aliases of
+  `citation_rule_id` and `cfr_part_alias`: "section S" as "§ S", a section node by the rule id
+  of its heading's "§ S" ("T CFR S", "§ S", "§S" find it as they find a provision), and "T CFR
+  part N", "part N" as the CFR part "T CFR N"). Ranked by match type, then
   degree in the view, then id; at most `limit` (1 to `FIND_LIMIT`, its default; `truncated`
   beyond). Candidates come from
   the graph's lexicon and entity ids, then are judged on the labels the caller can see, so a
@@ -55,6 +58,7 @@ is `on` (Task 9: `graph.communities`, computed when first browsed).
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -343,20 +347,77 @@ def _entity_nodes(text: str) -> set[str]:
     return out
 
 
+# the CFR citation grammar of graph_find's aliases (module text): a section heading's leading
+# "§ <part>.<section>" (one section, not a "§§" range); "[<title> CFR] part <n>"; "section S"
+_SECTION_HEAD = re.compile(r"^\s*§\s*(\d+)\.([0-9A-Za-z]+(?:-[0-9A-Za-z]+)?)(?=[\s.,;:]|$)")
+_PART_CITE = re.compile(r"^\s*(?:(\d+)\s*C\.?\s?F\.?\s?R\.?\s*)?part\s+(\d+)\s*$",
+                        re.IGNORECASE)
+_SECTION_WORD = re.compile(r"^\s*(?:section|sec\.)\s+", re.IGNORECASE)
+
+
+def citation_rule_id(text: str) -> str | None:
+    """The rule id `text` cites (`units.ecfr.normalise_rule_id`: "T CFR S(...)", "§ S", "§S",
+    a bare number of a part whose title the grammar knows), also when it is written "section
+    S" or "sec. S"; else None."""
+    from adr_store.units.ecfr import normalise_rule_id
+
+    rid = normalise_rule_id(text)
+    if rid is None and (m := _SECTION_WORD.match(text)):
+        rid = normalise_rule_id("§ " + text[m.end():])
+    return rid
+
+
+def cfr_part_alias(text: str) -> str | None:
+    """"<title> CFR <n>" for a CFR part written "<title> CFR part <n>" (any case, "C.F.R."
+    too) or "part <n>" (the title from the part as `normalise_rule_id` takes it for a bare
+    number); else None."""
+    from adr_store.units.ecfr import _TITLE_OF_PART
+
+    m = _PART_CITE.match(text)
+    if m is None:
+        return None
+    title = m.group(1) or _TITLE_OF_PART.get(m.group(2))
+    return None if title is None else f"{int(title)} CFR {m.group(2)}"
+
+
+_SECTIONS: dict[str, dict[str, frozenset[str]]] = {}
+
+
+def section_aliases(g: Graph) -> dict[str, frozenset[str]]:
+    """The section nodes of `g` (hidden ones too: `find` judges visibility) by the lexicon key
+    of the rule id of a label's leading "§ S" (`citation_rule_id`); memoised by graph id."""
+    out = _SECTIONS.get(g.graph_id)
+    if out is None:
+        acc: dict[str, set[str]] = {}
+        for nid, n in g.nodes.items():
+            if n.kind != "section":
+                continue
+            for label in n.labels:
+                m = _SECTION_HEAD.match(label)
+                rid = m and citation_rule_id(f"§ {m.group(1)}.{m.group(2)}")
+                if rid:
+                    acc.setdefault(lexicon_key(rid), set()).add(nid)
+        out = {k: frozenset(v) for k, v in acc.items()}
+        _SECTIONS[g.graph_id] = out
+    return out
+
+
 def find(scope: Scope, text: str, kinds: tuple[str, ...] | None, limit: int | None = None
          ) -> tuple[list[tuple[Node, str]], bool, list[str]]:
     """(the matches, best first, at most `limit` (default `FIND_LIMIT`); whether more
     matched; the hidden nodes the text names, for the log)."""
     limit = FIND_LIMIT if limit is None else limit
-    from adr_store.units.ecfr import normalise_rule_id
-
     g, view = scope.graph, scope.view
     given = text.strip()
     key = lexicon_key(text)
-    rid = normalise_rule_id(text)
+    rid = citation_rule_id(text)
     rid_key = lexicon_key(rid) if rid else ""
-    entities = {i for i in _entity_nodes(text) if i in g.nodes}
-    candidates = set(g.lexicon.get(key, ())) | set(g.lexicon.get(rid_key, ())) | entities
+    part = cfr_part_alias(text)
+    entities = {i for i in _entity_nodes(text) | (_entity_nodes(part) if part else set())
+                if i in g.nodes}
+    sections = section_aliases(g).get(rid_key, frozenset()) if rid_key else frozenset()
+    candidates = (set(g.lexicon.get(key, ())) | set(g.lexicon.get(rid_key, ())) | entities
+                  | sections)
     found: dict[str, int] = {}
     for nid in candidates:
         n = view.nodes.get(nid)
@@ -370,7 +431,8 @@ def find(scope: Scope, text: str, kinds: tuple[str, ...] | None, limit: int | No
             best = 0
         elif key and key in keys[:len(names)]:
             best = 1
-        elif (key and key in keys) or (rid_key and rid_key in keys) or nid in entities:
+        elif ((key and key in keys) or (rid_key and rid_key in keys) or nid in entities
+              or nid in sections):
             best = 2
         if best is not None:
             found[nid] = best
