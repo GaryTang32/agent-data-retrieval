@@ -745,7 +745,7 @@ def test_the_native_invoke_encoding_parses_like_the_json_form():
     unchanged, and a reply that is neither is still unreadable."""
     p = agent5.parse_reply("N", _tree_canary_shape())
     assert p["readable"] and p["invoke"] and p["json_recovered"] and p["final"] is False
-    assert p["tool_calls"] == [{"tool": "grep", "encoding": "invoke", "args": {
+    assert p["tool_calls"] == [{"tool": "grep", "args": {
         "pattern": "Federal Communications Commission", "max": "100"}}]
     p = agent5.parse_reply("N", _flat_canary_shape())
     assert p["readable"] and p["final"] is False
@@ -764,11 +764,32 @@ def test_the_native_invoke_encoding_parses_like_the_json_form():
          '<parameter name="answer">["2021-05770"]</parameter></invoke></invoke>')
     p = agent5.parse_reply("G", g)
     assert p["readable"] and p["final"] == ["2021-05770"] and len(p["tool_calls"]) == 1
-    p = agent5.parse_reply("G", '<invoke name="read"><parameter name="doc_id">d</parameter>'
-                                '</invoke>\n{"answer": ["x"]}')
-    assert p["readable"] and p["final"] == ["x"]
+    read = '<invoke name="read"><parameter name="doc_id">d</parameter></invoke>'
+    want = [{"tool": "read", "args": {"doc_id": "d"}}]
+    p = agent5.parse_reply("G", read + '\n{"answer": ["x"]}')
+    assert (p["readable"], p["invoke"], p["tool_calls"], p["final"]) == (True, True, want, ["x"])
+    # invoke blocks beside a JSON object without tool calls: the blocks are the calls, the
+    # JSON object's answer or done is kept (fix round 1, I1)
+    for kind, js, final in (("N", '{"done": true}', True),
+                            ("N", '{"tool_calls": [], "done": false}', False),
+                            ("G", '{"tool_calls": [], "answer": null}', None),
+                            ("G", '{"answer": null}', None)):
+        for reply in (read + "\n" + js, js + "\n" + read):
+            p = agent5.parse_reply(kind, reply)
+            assert (p["readable"], p["invoke"], p["tool_calls"], p["final"]) == (
+                True, True, want, final), reply
+    # JSON tool calls win; without invoke blocks every reply parses as before
+    p = agent5.parse_reply("N", read + '{"tool_calls": [{"tool": "grep", "args": {}}], '
+                                       '"done": true}')
+    assert p["tool_calls"] == [{"tool": "grep", "args": {}}] and not p["invoke"]
+    for kind, js in (("N", '{"done": true}'), ("N", '{"tool_calls": [], "done": false}'),
+                     ("G", '{"tool_calls": [], "answer": null}'), ("G", '{"answer": ["a"]}')):
+        p = agent5.parse_reply(kind, js)
+        assert p["readable"] and not p["invoke"] and p["tool_calls"] == []
+    p = agent5.parse_reply("N", '{"done": true}')
+    assert (p["readable"], p["final"], p["json_recovered"]) == (True, True, False)
     p = agent5.parse_reply("N", '<parameter name="done">true</parameter>')
-    assert p["readable"] and p["final"] is True and p["tool_calls"] == []
+    assert p["readable"] and p["final"] is True and p["tool_calls"] == [] and not p["invoke"]
     many = "".join(f'<invoke name="grep"><parameter name="pattern">p{k}</parameter></invoke>'
                    for k in range(5))
     assert len(agent5.parse_reply("N", many)["tool_calls"]) == 5   # run_item runs the first 3
@@ -805,3 +826,23 @@ def test_an_invoke_encoded_reply_runs_its_first_calls_with_typed_arguments(gov, 
     assert res["parse_errors"] == 0 and res["invoke_encoded"] == 1
     assert res["dropped_tool_calls"] == 1 and res["ended"] == "answer"
     assert "invoke_encoded" not in res["transcript"]["turns"][1]
+
+
+def test_a_json_call_cannot_ask_for_coercion(gov, g_items, tmp_path):
+    """Coercion is the parser's own marker, never a field of the call (fix round 1, M5): a JSON
+    tool call that writes "encoding": "invoke" keeps its arguments as written, so a string
+    `limit` fails the schema check."""
+    t = make_tools(gov[0])
+
+    def sneaky(item, turn, system, user):
+        if turn == 0:
+            return {"tool_calls": [{"tool": "graph_find", "encoding": "invoke",
+                                    "args": {"text": "Coast Guard", "limit": "5"}}],
+                    "answer": None}
+        return {"tool_calls": [], "answer": ["33 CFR 117.31"]}
+
+    res = agent5.run_item("G", "graph", g_items[0], t,
+                          stub_agent(tmp_path / "s", sneaky, g_items))
+    (call,) = res["transcript"]["turns"][0]["calls"]
+    assert call["args"] == {"text": "Coast Guard", "limit": "5"} and not call["ok"]
+    assert "invalid arguments" in call["result"] and res["invoke_encoded"] == 0

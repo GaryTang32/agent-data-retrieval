@@ -17,13 +17,14 @@ extra is therefore required.
 `client.complete(system, <rendered transcript>, max_tokens=MAX_TOKENS, cache_failures=True)`.
 A reply is one JSON object, `{"tool_calls": [...], "answer": [...] | null}` (G) or
 `{"tool_calls": [...], "done": bool}` (N); prose around it is recovered with
-`parse_json_recovering` (`json_recovered`). A reply with no such object that is written in the
-native tool-call encoding (`<invoke name="tool"><parameter name="arg">value</parameter>
-</invoke>`, `parse_invoke`) is read as the same calls: each invoke block a tool call, its
-parameters the arguments (a value is taken as JSON where the tool's schema does not admit a
-string, `_coerce`), trailing junk such as repeated closing tags ignored, and an `answer` or
-`done` parameter outside the blocks (or a JSON object holding one) read as usual
-(`invoke_encoded` on the turn and counted in the row; it counts as recovered). A reply that is
+`parse_json_recovering` (`json_recovered`). Tool calls written in the native encoding
+(`<invoke name="tool"><parameter name="arg">value</parameter></invoke>`, `parse_invoke`) are
+read when the reply's JSON object has none (no object, or `tool_calls` empty or absent): each
+invoke block a tool call, its parameters the arguments (a value is taken as JSON where the
+tool's schema does not admit a string, `_coerce`), trailing junk such as repeated closing tags
+ignored; the `answer` or `done` is the JSON object's, else a parameter beside the blocks
+(`invoke_encoded` on the turn and counted in the row; it counts as recovered). JSON tool calls,
+when there are any, win; a reply with no invoke block parses as JSON alone. A reply that is
 neither (or whose `answer` is not a list of strings, or `done` not a boolean) still counts its
 call and records a parse error; it does not end the item. Up to `MAX_TOOL_CALLS` (3) tool
 calls of a reply run in order (the rest are dropped and the agent is told); a final `answer`
@@ -477,8 +478,11 @@ def _opened(name: str, res, store) -> Evidence | None:
     return None
 
 
-def _call_tool(tools, specs: dict[str, dict], call: Any, handle: dict) -> tuple[dict, Any]:
-    """One tool call of the agent: ({tool, args, ok, result}, the result object or None)."""
+def _call_tool(tools, specs: dict[str, dict], call: Any, handle: dict, *,
+               coerce: bool = False) -> tuple[dict, Any]:
+    """One tool call of the agent: ({tool, args, ok, result}, the result object or None).
+    `coerce` (the parser read the call from invoke blocks; never a field the reply writes):
+    its raw-text arguments are typed by the tool's schema first (`_coerce`)."""
     from jsonschema import Draft202012Validator
     from jsonschema.exceptions import best_match
 
@@ -493,7 +497,7 @@ def _call_tool(tools, specs: dict[str, dict], call: Any, handle: dict) -> tuple[
     if not isinstance(name, str) or name not in specs:
         return out | {"ok": False, "result": f"error: unknown tool {name!r}; the tools are "
                                              f"{', '.join(specs)}"}, None
-    if call.get("encoding") == "invoke" and isinstance(args, dict):
+    if coerce and isinstance(args, dict):
         args = _coerce(args, specs[name]["input_schema"])
         out = {"tool": name, "args": args}
     if not isinstance(args, dict):
@@ -570,11 +574,11 @@ _PARAM = re.compile(r'<(?:\w+:)?parameter\s+name="([^"]*)"\s*>(.*?)</(?:\w+:)?pa
 
 def parse_invoke(text: str) -> tuple[list[dict], dict[str, str]] | None:
     """The native tool-call encoding of a reply (module text): ([{"tool", "args": {name: raw
-    text}, "encoding": "invoke"}, ...] in order, {name: raw text} of the parameters outside
+    text}}, ...] in order, {name: raw text} of the parameters outside
     every invoke block), or None when the reply has neither an invoke block nor such a
     parameter. Unmatched or repeated closing tags are ignored."""
-    calls = [{"tool": name, "args": {k: v.strip() for k, v in _PARAM.findall(body)},
-              "encoding": "invoke"} for name, body in _INVOKE.findall(text)]
+    calls = [{"tool": name, "args": {k: v.strip() for k, v in _PARAM.findall(body)}}
+             for name, body in _INVOKE.findall(text)]
     top = {k: v.strip() for k, v in _PARAM.findall(_INVOKE.sub("", text))}
     return (calls, top) if calls or top else None
 
@@ -603,8 +607,13 @@ def _coerce(args: dict, schema: dict) -> dict:
 
 def parse_reply(kind: str, text: str) -> dict:
     """{readable, json_recovered, tool_calls, final, invoke} of one reply: `final` is the answer
-    (G; a list of strings or None) or `done` (N; a boolean, absent is false); `invoke` when the
-    reply was read from the native tool-call encoding (`parse_invoke`)."""
+    (G; a list of strings or None) or `done` (N; a boolean, absent is false). The reply's JSON
+    object (`parse_json_recovering`: one with `tool_calls`, else one with the answer or `done`)
+    is read as it always was; when it has no tool calls (none, empty or absent, or there is no
+    such object) and the reply holds invoke blocks (`parse_invoke`), the blocks are its tool
+    calls (`invoke` true: their arguments are raw text for `_coerce`) and the answer or `done`
+    is the JSON object's, else a parameter beside the blocks. JSON tool calls, when there are
+    any, win; a reply with no invoke block parses exactly as before."""
     key = "answer" if kind == "G" else "done"
     none = {"readable": False, "json_recovered": False, "tool_calls": [], "final": None,
             "invoke": False}
@@ -616,23 +625,20 @@ def parse_reply(kind: str, text: str) -> dict:
         except ModelOutputError:
             continue
     invoke = False
-    if obj is None:
-        native = parse_invoke(text)
-        if native is None:
-            return none
+    native = parse_invoke(text)
+    if native is not None and (obj is None or not obj.get("tool_calls")):
         calls, top = native
-        obj, recovered, invoke = {"tool_calls": calls}, True, True
-        if key in top:
-            try:
-                obj[key] = json.loads(top[key])
-            except ValueError:
-                return none
-        else:
-            try:                          # a JSON object holding the answer or done
-                found, _ = parse_json_recovering(text, (key,))
-                obj[key] = found[key]
-            except ModelOutputError:
-                pass
+        if obj is None:                   # no JSON object: the answer or done beside the blocks
+            obj, recovered = {}, True
+            if key in top:
+                try:
+                    obj[key] = json.loads(top[key])
+                except ValueError:
+                    return none
+        if calls:                         # the blocks are the calls; JSON keeps answer / done
+            obj, recovered, invoke = {**obj, "tool_calls": calls}, True, True
+    if obj is None:
+        return none
     calls, final = obj.get("tool_calls"), obj.get(key)
     calls = [] if calls is None else calls
     if not isinstance(calls, list):
@@ -696,7 +702,7 @@ def run_item(kind: Literal["G", "N"], arm: str, item, tools, client, *,
         if p["invoke"]:
             turn["invoke_encoded"] = True
         for call in p["tool_calls"][:MAX_TOOL_CALLS]:
-            record, res = _call_tool(tools, by_name, call, handle)
+            record, res = _call_tool(tools, by_name, call, handle, coerce=p["invoke"])
             turn["calls"].append(record)
             if res is not None and kind == "N":
                 ev = _opened(record["tool"], res, tools.store)

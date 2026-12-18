@@ -284,6 +284,12 @@ def test_find_resolves_cfr_section_and_part_citations(gov_store):
     both = t.graph_find("§ 117.40", include_superseded=True)
     assert len(both.nodes) == 2 and sec in {n.node_id for n in both.nodes}
     assert {n.labels[0] for n in both.nodes} == {"§ 117.40 Advance notice for drawbridge opening."}
+    assert both.match == ["alias", "alias"]            # one match type: degree, then id
+    deg = {n.node_id: len(t.graph_neighbors(n.node_id, direction="both",
+                                            include_superseded=True).edges)
+           for n in both.nodes}
+    assert all(d < tg.NEIGHBOR_PAGE for d in deg.values())     # one page holds every edge
+    assert [n.node_id for n in both.nodes] == sorted(deg, key=lambda i: (-deg[i], i))
     # the heading itself stays an exact match; a paragraph stays a provision
     assert t.graph_find("§ 117.40 Advance notice for drawbridge opening.").match == ["exact"]
     assert {n.kind for n in t.graph_find("section 117.40(a)").nodes} == {"provision"}
