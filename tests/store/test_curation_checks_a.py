@@ -117,12 +117,43 @@ def test_a_planted_store_is_consistent_and_holds_what_a_build_could_write(corpus
             links += [x["target_unit"] for x in u.body["cross_refs"]]
             cited = [x["target_ref"] for x in u.body["cross_refs"]
                      if x["resolution"] == "resolved"]
-            assert all(any(e["ref"] == t or e["ref"].startswith(t + "(") for t in cited)
+            assert all(any(cf._under(e["ref"], t) for t in cited)
                        for e in u.body["closure"] if e["relation"] == "cites")
         assert {i for i in links if i is not None} <= known
+    # a document resolves a target for all its cards or for none, and with it all that is under it
+    said: dict[str, dict[str, set[str]]] = {}
+    for u in units:
+        for x in u.body["cross_refs"] if u.type == "rule_card" else []:
+            said.setdefault(u.doc_id, {}).setdefault(x["target_ref"], set()).add(x["resolution"])
+    for by_target in said.values():
+        assert all(len(r) == 1 for r in by_target.values())
+        dead = [t for t, r in by_target.items() if r == {"dangling"}]
+        assert not [t for t, r in by_target.items() if r == {"resolved"}
+                    and any(cf._under(t, d) for d in dead)]
+    # every chain is linked as the deriver links one
+    fields = {d: e.model_dump() for d, e in overlay.records.items()}
+    linked = {d: f | {"superseded_by": None, "supersedes": None} for d, f in fields.items()}
+    ap._link_chains(linked, {d: [] for d in fields})
+    assert linked == fields
+    for u in units:
+        assert u.applicability.chain == overlay.records[u.doc_id].chain_id
     reports = unit_reports(path, ids.units)
     assert {f.type: (f.sha256, f.units) for f in m.units} == {
         t: (r["sha256"], r["units"]) for t, r in reports.items()}
+
+
+@pytest.mark.parametrize("gone", [{cx.DOC_OLD}, {cx.DOC_OLDEST}, {cx.DOC_OLD, cx.DOC_OLDEST}])
+def test_an_unlinked_version_leaves_a_linked_chain(gone, gov_store):
+    """Whichever version goes, the others are linked and dated as the deriver does it."""
+    old = ap.load_overlay(gov_store.path, gov_store.snapshot_id).records
+    new = cf._unlinked(old, gone, None)
+    fields = {d: e.model_dump() for d, e in new.items()}
+    linked = {d: f | {"superseded_by": None, "supersedes": None} for d, f in fields.items()}
+    ap._link_chains(linked, {d: [] for d in fields})
+    assert linked == fields
+    for d in gone:
+        assert new[d].chain_id not in {e.chain_id for k, e in new.items() if k != d}
+        assert (new[d].valid_to, new[d].supersedes, new[d].superseded_by) == (None, None, None)
 
 
 def test_planting_is_seeded(audited_stores, tmp_path):
@@ -131,22 +162,76 @@ def test_planting_is_seeded(audited_stores, tmp_path):
 
     def run(name: str, seed: int):
         path = tmp_path / name
-        shutil.copytree(source, path)
+        cf.scratch_copy(source, path)
         return ([cf.plant(path, c, 2, seed) for c in CHECKS_A], serving(path))
 
     assert run("a", SEED) == run("b", SEED) != run("c", SEED + 1)
     assert tree(source) == before
 
 
-def test_a_hard_linked_copy_leaves_the_source_as_it_was(audited_stores, tmp_path):
+def test_planting_in_a_scratch_copy_leaves_its_source_as_it_was(audited_stores, tmp_path):
     source = audited_stores("gov").path
     before = tree(source)
-    path = tmp_path / "linked"
-    shutil.copytree(source, path, copy_function=os.link)
+    path = cf.scratch_copy(source, tmp_path / "copy")
+    assert path == tmp_path / "copy"
+    copied = tree(path)
+    assert {k: v for k, v in copied.items() if k != cf.MARKER} == before
+    assert json.loads((path / cf.MARKER).read_bytes()) == {"scratch_copy_of": str(source)}
+    # existing files are replaced, never written into: not even hard links carry a change over
+    linked = shutil.copytree(path, tmp_path / "linked", copy_function=os.link)
     for c in CHECKS_A:
-        cf.plant(path, c, 2, SEED)
-        cf.near_misses(path, c, 2, SEED)
+        cf.plant(linked, c, 1, SEED)
+        cf.near_misses(linked, c, 1, SEED)
+    assert tree(linked) != copied == tree(path)
     assert tree(source) == before
+
+
+def test_a_scratch_copy_follows_links_and_replaces_nothing(audited_stores, tmp_path):
+    source = audited_stores("gov").path
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    for part in source.iterdir():
+        (linked / part.name).symlink_to(part)
+    path = cf.scratch_copy(linked, tmp_path / "copy")
+    assert not [p for p in path.rglob("*") if p.is_symlink()]
+    assert len(cf.plant(path, "review_overdue", 1, SEED)) == 1
+    before = tree(path)
+    with pytest.raises(FileExistsError):
+        cf.scratch_copy(source, path)
+    for inside in (source / "copy", source):
+        with pytest.raises((ValueError, FileExistsError)):
+            cf.scratch_copy(source, inside)
+    assert tree(path) == before and not (source / "copy").exists()
+
+
+WRITERS = {"plant": lambda p: cf.plant(p, "review_overdue", 1, SEED),
+           "near_misses": lambda p: cf.near_misses(p, "review_overdue", 1, SEED),
+           "repoint": lambda p: cf.repoint(p, units=[])}
+
+
+@pytest.mark.parametrize("writer", WRITERS)
+def test_a_store_that_is_not_a_scratch_copy_is_refused(writer, gov_store_copy):
+    (gov_store_copy / cf.MARKER).unlink()
+    before = tree(gov_store_copy)
+    with pytest.raises(ValueError, match="not a scratch copy"):
+        WRITERS[writer](gov_store_copy)
+    assert tree(gov_store_copy) == before
+
+
+@pytest.mark.parametrize("part", ["units", "graph/HEAD", "docs"])
+@pytest.mark.parametrize("writer", WRITERS)
+def test_a_copy_with_a_part_outside_it_is_refused(writer, part, store_copy, tmp_path):
+    path = store_copy("gov")
+    other = cf.scratch_copy(path, tmp_path / "other")
+    if (path / part).is_dir():
+        shutil.rmtree(path / part)
+    else:
+        (path / part).unlink()
+    (path / part).symlink_to(other / part)
+    before = tree(other)
+    with pytest.raises(ValueError, match="outside the copy"):
+        WRITERS[writer](path)
+    assert tree(other) == before
 
 
 def test_all_faults_planted_in_one_copy_are_found(gov_store_copy):
@@ -158,8 +243,8 @@ def test_all_faults_planted_in_one_copy_are_found(gov_store_copy):
     assert all(sum(names(f, p) for f in new) == 1 for p in planted)
 
 
-def test_units_relinked_under_the_same_envelopes_keep_their_bytes(gov_store):
-    c = cf._read(gov_store.path)
+def test_units_relinked_under_the_same_envelopes_keep_their_bytes(gov_store_copy):
+    c = cf._read(gov_store_copy)
     assert [canonical_json(u) for u in cf._relinked(c.units, c, c.envelopes)] == [
         canonical_json(u) for u in c.units]
 
@@ -172,14 +257,15 @@ def test_overlapping_versions_leave_no_drawbridge_row_of_the_older_one(tmp_path)
     from adr_store.tables.gate import gate
     from tests.store.tables_fixtures import ecfr_doc, fixture_reply
 
-    path = tmp_path / "s"
+    source = tmp_path / "s"
     docs = [ecfr_doc(ECFR_OLD), ecfr_doc(ECFR_NEW)]
-    store = make_tables_store(path, docs)
+    store = make_tables_store(source, docs)
     stub = CachedStubClient("stub", Cache(tmp_path / "llm"), fixture_reply)
-    built = build_tables(path, "gov", with_extraction=True, client=stub,
+    built = build_tables(source, "gov", with_extraction=True, client=stub,
                          max_calls=len(ex.units(store)))
-    assert gate(path, built.tables_id, [], 0).promoted
-    uf.promote_units(path)
+    assert gate(source, built.tables_id, [], 0).promoted
+    uf.promote_units(source)
+    path = cf.scratch_copy(source, tmp_path / "copy")
     old, new = (d.doc_id for d, _ in docs)
 
     def rows(table: str) -> set[str]:
@@ -203,9 +289,10 @@ def test_asking_for_more_than_there_is_changes_nothing(check, gov_store_copy):
 
 
 def test_targets_that_would_be_another_fault_are_not_drawn(gov_store_copy):
-    # a target cited twice by its provision, whose references the build resolves alike
-    with pytest.raises(ValueError, match="holds 3 resolved references"):
-        cf.plant(gov_store_copy, "dead_reference", 4, SEED)
+    # the build resolves a target alike for a whole document, and what is under it too: a target
+    # cited again, by its provision or by another, is left out (`curation_fixtures.REFERENCES`)
+    with pytest.raises(ValueError, match="holds 4 resolved references"):
+        cf.plant(gov_store_copy, "dead_reference", 5, SEED)
     # the older texts that cite the absent § 117.999
     with pytest.raises(ValueError, match="holds 6 provisions"):
         cf.plant(gov_store_copy, "version_overlap", 7, SEED)
@@ -318,6 +405,36 @@ def test_given_ids_are_read_and_not_those_in_force(gov_store_copy):
     assert opened in audit(gov_store_copy, ids=old)
 
 
+@pytest.mark.parametrize("fault", ["missing", "other"])
+def test_an_overlay_other_than_the_one_the_units_name_is_refused(fault, gov_store_copy):
+    path = ap.overlay_path(gov_store_copy, Store.open(gov_store_copy).snapshot_id)
+    data = path.read_bytes()
+    path.unlink()
+    if fault == "other":        # a valid overlay of the snapshot, in which no rule has an end
+        o = ap.ApplicabilityOverlay.model_validate_json(data)
+        path.write_bytes(canonical_json(o.model_copy(update={"records": {
+            d: e.model_copy(update={"valid_to": None}) for d, e in o.records.items()}})))
+    with pytest.raises(StoreError) as e:
+        load_audit_ctx(gov_store_copy, docs=None, as_of=cf.AS_OF)
+    assert str(path) in str(e.value)
+    assert f"adr applicability derive --store {gov_store_copy}" in str(e.value)
+    with pytest.raises(StoreError):
+        cf.plant(gov_store_copy, "review_overdue", 1, SEED)
+    path.unlink(missing_ok=True)
+    path.write_bytes(data)
+    assert load_audit_ctx(gov_store_copy, docs=None, as_of=cf.AS_OF).envelopes
+
+
+def test_a_missing_curated_overlay_is_refused_by_name(gov_store_copy):
+    store, old = Store.open(gov_store_copy), serving(gov_store_copy)
+    new = cx.curate(store, old, cx.DOC_OPEN, "2026-06-01")
+    path = cx.curated_overlay_path(gov_store_copy, store.snapshot_id, new.curation)
+    path.unlink()
+    with pytest.raises(StoreError) as e:
+        load_audit_ctx(gov_store_copy, docs=None, as_of=cf.AS_OF, ids=new)
+    assert str(path) in str(e.value) and "adr curate apply" in str(e.value)
+
+
 def test_a_store_without_units_is_refused(gov_store):
     with pytest.raises(StoreError, match="no units/HEAD"):
         load_audit_ctx(gov_store.path, docs=None, as_of=cf.AS_OF, ids=Ids(None, None, None))
@@ -337,8 +454,8 @@ def envelope(doc_id: str, start=None, end=None, *, status="codified", newer=None
         jurisdiction=None, issuer=None, authority_tier=None, provenance=[])
 
 
-def context(units, *envelopes, as_of=DAY, include_superseded=False) -> AuditCtx:
-    return AuditCtx(store=SimpleNamespace(text=lambda doc_id: TEXT), corpus="gov", units=units,
+def context(units, *envelopes, as_of=DAY, include_superseded=False, text=TEXT) -> AuditCtx:
+    return AuditCtx(store=SimpleNamespace(text=lambda doc_id: text), corpus="gov", units=units,
                     envelopes={e.doc_id: e for e in envelopes}, docs=None, as_of=as_of,
                     include_superseded=include_superseded, tables={})
 
@@ -399,6 +516,20 @@ def test_one_text_in_two_documents_is_no_version_overlap():
     assert CHECKS["version_overlap"](context([card(A), card(B)])) == []
 
 
+def test_only_rule_cards_have_versions():
+    """Two definitions under one ref are `definition_conflict`'s, not two texts of a provision."""
+    units = [uf.sample_unit("concept", ref="concept:draw", doc_id=d, text=t)
+             for d, t in ((A, "One text."), (B, "Another."))]
+    assert CHECKS["version_overlap"](context(units)) == []
+
+
+def test_two_texts_in_one_document_are_no_versions():
+    one = [card(A), card(A, text="The other (a) of this section.")]
+    assert CHECKS["version_overlap"](context(one)) == []
+    (f,) = CHECKS["version_overlap"](context([*one, card(B, text="A third.")]))
+    assert len(f.subject["texts"]) == 3
+
+
 def test_a_text_that_overlaps_no_other_is_left_out():
     units = [card(A), card(B, text="Second."), card("c" * 64, text="First.")]
     envs = [envelope(A, DAY), envelope(B, date(2026, 1, 1), date(2026, 7, 1), newer=A),
@@ -408,9 +539,15 @@ def test_a_text_that_overlaps_no_other_is_left_out():
 
 
 def test_a_temporary_rule_without_dates_is_reported_without_evidence():
-    env = envelope(A, date(2027, 1, 1), status="temporary_rule")
-    (f,) = CHECKS["open_ended"](context([], env))                       # it has not begun
-    assert f.evidence == [] and "states no dates" in f.detail
+    env = envelope(A, date(2027, 1, 1), status="temporary_rule")        # it has not begun
+    for text in ('{\n  "dates": null\n}', '{\n  "dates": ""\n}', '{\n  "title": "x"\n}'):
+        (f,) = CHECKS["open_ended"](context([], env, text=text))
+        assert f.evidence == [] and "states no dates" in f.detail
+    # dates it does state, but not where the stored form of the document has them
+    for text in ('{"dates": "Effective May 1."}', "not JSON"):
+        (f,) = CHECKS["open_ended"](context([], env, text=text))
+        assert f.evidence == [] and "could not be located" in f.detail
+        assert "states no dates" not in f.detail
     gone = envelope(A, status="temporary_rule", newer=B)
     assert CHECKS["open_ended"](context([], gone)) == []
     assert len(CHECKS["open_ended"](context([], gone, include_superseded=True))) == 1

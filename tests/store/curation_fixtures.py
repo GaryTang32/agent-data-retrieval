@@ -28,6 +28,7 @@ import pytest
 from adr_eval.cache import Cache
 from adr_eval.corpora.gov import ecfr_url, fr_document_url
 from adr_eval.llm import CachedStubClient
+from adr_eval.probes.curation_faults import scratch_copy
 from adr_store import applicability as ap
 from adr_store.curation import model as cm
 from adr_store.curation.state import Base, Ids, curated_overlay_path, move, write_set
@@ -108,9 +109,15 @@ WORDINGS = [
     ("from 6:30 a.m. to 8:30 a.m.", "from 6 a.m. to 8 a.m.", "from 5 a.m. to 8 a.m."),
     ("maintain the clearance", "keep the clearance", "show the clearance"),     # cites § 117.999
 ]
-# two more references, in every version: one to § 117.5, and one its provision has made already
-REFERENCES = [("emergency vehicle arrives", ", as § 117.5 requires"),
-              ("visible to approaching vessels", ", as paragraph (b) of this section requires")]
+# more references, in every version. With those of the excerpt, § 117.5, § 117.31, § 117.40(a) and
+# § 117.821(b) are each cited once by a card in force; § 117.901(b) twice by one card, § 117.901(a)
+# by two, and § 117.821 while its paragraph (b) is cited too.
+REFERENCES = [("emergency vehicle arrives", ", as § 117.40(a) requires"),
+              ("visible to approaching vessels", ", as paragraph (b) of this section requires"),
+              ("after receiving the advance notice", " that § 117.901(a) describes"),
+              ("notice is given.</P>\n<P>(c) The Main", " under § 117.901(a)"),
+              ("except Federal holidays", ", or as § 117.821(b) provides"),
+              ("regardless of the operating schedule of the draw", " in § 117.821")]
 
 
 def ecfr_117_version(date: str):
@@ -122,7 +129,8 @@ def ecfr_117_version(date: str):
         raw = raw.replace(wording[0].encode(), wording[k].encode())
     for place, more in REFERENCES:
         assert raw.count(place.encode()) == 1
-        raw = raw.replace(place.encode(), (place + more).encode())
+        first, *rest = place.split(".", 1)
+        raw = raw.replace(place.encode(), ".".join([first + more, *rest]).encode())
     return _doc(raw, "xml", date, ecfr_url(33, "117", date))
 
 
@@ -213,8 +221,8 @@ def gov_store(audited_stores) -> Store:
 
 @pytest.fixture
 def store_copy(audited_stores, tmp_path):
-    """`store_copy(corpus)`: the path of a fresh copy of that store."""
-    return lambda corpus: Path(shutil.copytree(audited_stores(corpus).path, tmp_path / corpus))
+    """`store_copy(corpus)`: the path of a fresh scratch copy of that store."""
+    return lambda corpus: scratch_copy(audited_stores(corpus).path, tmp_path / corpus)
 
 
 @pytest.fixture

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from adr_store import applicability as ap
-from adr_store.applicability import Envelope
+from adr_store.applicability import Applicability, Envelope
 from adr_store.curation.model import (
     SEVERITY,
     Check,
@@ -20,11 +20,12 @@ from adr_store.curation.model import (
     finding_id,
     set_of,
 )
-from adr_store.curation.state import Ids, serving
+from adr_store.curation.state import Ids, curated_overlay_path, load_set, serving
 from adr_store.store import Store, StoreError
 from adr_store.tables import overlay as tables_overlay
 from adr_store.units import overlay as units_overlay
 from adr_store.units.envelope import Unit
+from adr_store.units.overlay import UnitsManifest
 
 
 @dataclass
@@ -51,8 +52,10 @@ CHECKS: dict[Check, CheckFn] = {}      # filled by each check module
 def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date,
                    include_superseded: bool = False, ids: Ids | None = None) -> AuditCtx:
     """The data of an audit of `ids` (default: what the store serves), as of `as_of`. Validity is
-    the overlay of the decision set the units are a build of. `docs` None means every document.
-    Refuses (StoreError) a store without units, and a units build that does not load.
+    the overlay the units build names, which was the derived one or that of its decision set.
+    `docs` None means every document. Refuses (StoreError) a store without units, a units build
+    that does not load, and one whose overlay is missing or another: the dates of the units and of
+    the documents would then disagree, and most findings would be false.
 
     A version's envelope names its neighbours in the chain whether or not `docs` holds them;
     access is given by chain (`acl.assign`), so a caller's documents hold a chain's versions all
@@ -62,7 +65,7 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
         raise StoreError(f"{store_path} has no units/HEAD; build and promote units first (`adr "
                          f"units build`, `adr units gate`)")
     m = units_overlay.load_units_manifest(store_path, ids.units)
-    overlay = ap.load_overlay(store_path, m.snapshot, curation=set_of(m))
+    overlay = _overlay_of(Path(store_path), m)
     tables: dict[str, list] = {}
     if (tables_id := tables_overlay.read_head(store_path)) is not None:
         tm = tables_overlay.load_manifest(store_path, tables_id)
@@ -75,6 +78,30 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
         envelopes={d: e for d, e in ({} if overlay is None else overlay.records).items()
                    if docs is None or d in docs},
         docs=docs, as_of=as_of, include_superseded=include_superseded, tables=tables)
+
+
+def _overlay_of(store_path: Path, m: UnitsManifest) -> Applicability | None:
+    """The applicability overlay the units manifest names (for one that names none, the one there
+    is)."""
+    curation = set_of(m)
+    try:
+        overlay = ap.load_overlay(store_path, m.snapshot, m.applicability, curation=curation)
+        if overlay is not None or m.applicability is None:
+            return overlay
+        problem = "it is missing"
+    except StoreError as e:
+        problem = str(e)
+    # only a set that ends a document has an overlay of its own
+    if curation is not None and any(p.kind == "set_end"
+                                    for p in load_set(store_path, curation).proposals):
+        path = curated_overlay_path(store_path, m.snapshot, curation)
+        command = "adr curate apply"
+    else:
+        path = ap.overlay_path(store_path, m.snapshot)
+        command = f"adr applicability derive --store {store_path}"
+    raise StoreError(f"{path} is not the applicability overlay {m.applicability[:12]} that the "
+                     f"units in use were built with ({problem}); move the file away if it is "
+                     f"there and restore it with `{command}`")
 
 
 def in_force(env: Envelope | None, as_of: date) -> bool:

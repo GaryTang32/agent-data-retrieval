@@ -19,15 +19,18 @@ from adr_store.curation.model import Finding, Span
 from adr_store.units.envelope import Unit
 
 
-def _dates_text(ctx: AuditCtx, doc_id: str) -> list[Span]:
-    """The `dates` value of a Federal Register document, as its stored text writes it; none when
-    the document gives no such value."""
+def _dates_text(ctx: AuditCtx, doc_id: str) -> tuple[list[Span], str]:
+    """The `dates` value of a Federal Register document as its stored text writes it, when there is
+    one and it is found; and what to say of it."""
     text = ctx.store.text(doc_id)
     try:
         dates = json.loads(text).get("dates")
-        return [reslice(ctx, doc_id, *_dates_range(text, dates, 0, len(dates)))] if dates else []
-    except ValueError:
-        return []
+        if not dates:
+            return [], "it states no dates"
+        span = _dates_range(text, dates, 0, len(dates))
+    except ValueError:      # no JSON, or the value is not where the stored form has it
+        return [], "its dates could not be located in its stored text"
+    return [reslice(ctx, doc_id, *span)], "none was read from its dates"
 
 
 def open_ended(ctx: AuditCtx) -> list[Finding]:
@@ -37,12 +40,11 @@ def open_ended(ctx: AuditCtx) -> list[Finding]:
         if env.status != "temporary_rule" or env.valid_to is not None or (
                 env.superseded_by is not None and not ctx.include_superseded):
             continue
-        evidence = _dates_text(ctx, doc_id)
+        evidence, why = _dates_text(ctx, doc_id)
         out.append(finding(
             "open_ended", {"doc_id": doc_id}, also={"version_label": env.version_label},
             evidence=evidence,
-            detail=f"temporary rule {env.version_label} has no end date: "
-                   + ("none was read from its dates" if evidence else "it states no dates"),
+            detail=f"temporary rule {env.version_label} has no end date: {why}",
             repair=["set_end", "waive"]))
     return by_id(out)
 
@@ -59,17 +61,18 @@ def _overlap(a: Envelope | None, b: Envelope | None) -> bool:
 
 
 def version_overlap(ctx: AuditCtx) -> list[Finding]:
-    """One finding per provision (one `canonical_ref` of one unit type) with different texts valid
-    on one day, naming every such text."""
-    groups: dict[tuple[str, str], list[Unit]] = {}
+    """One finding per provision (one `canonical_ref` of rule cards) with different texts, in
+    different documents, valid on one day; it names every such text. Two texts of one ref in one
+    document are a marker repeated in the source, not versions."""
+    groups: dict[str, list[Unit]] = {}
     for u in ctx.units:
-        if audited(ctx, u.doc_id):
-            groups.setdefault((u.type, u.canonical_ref), []).append(u)
+        if u.type == "rule_card" and audited(ctx, u.doc_id):
+            groups.setdefault(u.canonical_ref, []).append(u)
     out = []
-    for (_, ref), units in groups.items():
+    for ref, units in groups.items():
         units.sort(key=lambda u: (u.hashes["text"], u.unit_id))
         hit = [u for u in units if any(
-            v.hashes["text"] != u.hashes["text"]
+            v.hashes["text"] != u.hashes["text"] and v.doc_id != u.doc_id
             and _overlap(ctx.envelopes.get(u.doc_id), ctx.envelopes.get(v.doc_id))
             for v in units)]
         if not hit:

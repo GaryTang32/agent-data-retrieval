@@ -1,11 +1,12 @@
 """Planted faults and near misses for the curation audit (Phase 6 spec §11, A1 and A2):
 deterministic, no model calls.
 
-`plant` puts `n` faults of one check into a scratch copy of a store; `near_misses` names `n` things
-of the copy that look like the fault and are not, making them where the store has none. Each is a
-`Planted`: every item of its `key` is in the subject of the finding that must name it (or, for a
-near miss, that must not exist). This module imports no check, so that a check is never tested
-against its own reading of the rules; `_in_force` is written out again here for the same reason.
+`scratch_copy` copies a store. `plant` puts `n` faults of one check into the copy; `near_misses`
+names `n` things of the copy that look like the fault and are not, making them where the store has
+none. Each is a `Planted`: every item of its `key` is in the subject of the finding that must name
+it (or, for a near miss, that must not exist). This module imports no check, so that a check is
+never tested against its own reading of the rules; `_in_force` is written out again here for the
+same reason.
 
 **What is planted** is a state the build writes when it misreads one thing: a real unit or document
 of the copy with one fact changed, its unit still valid under its contract and every span still
@@ -13,7 +14,11 @@ re-slicing. Both functions edit files under the copy, with plain file writes and
 and leave it consistent (`repoint`), so that nothing but the planted fault is new to an audit. The
 reports written beside the files (the derive report, the unit reports' own counts) and the edges in
 the graph's shards keep describing the store the copy was made from. Existing files are replaced,
-never written into, so a copy made of hard links is safe.
+never written into.
+
+**Only a scratch copy is written to.** `scratch_copy` marks what it makes with a file `MARKER` that
+names the source; every function that writes refuses a store without it, and one with a link that
+leads out of it.
 
 **Draws** are seeded, and no target is drawn twice in one call. A target at fault is never drawn
 again, neither by a second `plant` nor by `near_misses`; so on one copy call `plant` first.
@@ -25,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 import shutil
 from collections import Counter
@@ -42,13 +48,14 @@ from adr_store.curation.model import Check
 from adr_store.curation.state import serving
 from adr_store.graph.overlay import _manifest_bytes, load_graph_manifest
 from adr_store.records import canonical_json
-from adr_store.store import write_atomic
+from adr_store.store import StoreError, write_atomic
 from adr_store.tables import overlay as tables_overlay
 from adr_store.tables.provenance import RowRecord
 from adr_store.units import overlay as units_overlay
 from adr_store.units.envelope import Unit, _rehashed, link_versions
 
 AS_OF = date(2026, 12, 28)
+MARKER = "scratch-copy.json"        # in the root of a scratch copy: the store it was made from
 
 _CORPORA: dict[Check, tuple[str, ...]] = {
     "dead_reference": ("gov",),
@@ -77,6 +84,40 @@ def can_hold(corpus: str, check: Check) -> bool:
     - `unverified_field` on research: no model writes any field of its concepts and table records.
     Every unit has a review date field, so every corpus can hold `review_overdue`."""
     return corpus in _CORPORA[check]
+
+
+# -- a scratch copy ----------------------------------------------------------------------------
+
+def scratch_copy(src: Path, dst: Path) -> Path:
+    """Copy the store `src` to `dst`, which must not exist, and mark it as a scratch copy. Links
+    are followed, so the copy shares nothing with its source. The marker is written last: a copy
+    that was cut short is refused like any other store."""
+    src, dst = Path(src), Path(dst)
+    if dst.resolve().is_relative_to(src.resolve()):
+        raise ValueError(f"{dst} is inside the store it would be a copy of")
+    shutil.copytree(src, dst)
+    write_atomic(dst / MARKER, (json.dumps({"scratch_copy_of": str(src.resolve())})
+                                + "\n").encode("utf-8"))
+    return dst
+
+
+def _scratch(path: Path) -> Path:
+    """`path`, refused (ValueError) unless it is a scratch copy with nothing outside it and no
+    decision set in force."""
+    path = Path(path)
+    if not (path / MARKER).is_file():
+        raise ValueError(f"{path} is not a scratch copy (it has no {MARKER}); faults are planted "
+                         f"only in one made by `scratch_copy`")
+    root = path.resolve()
+    for directory, dirs, files in os.walk(root):
+        for name in (*dirs, *files):
+            p = Path(directory, name)
+            if p.is_symlink() and not p.resolve().is_relative_to(root):
+                raise ValueError(f"{p} leads to {p.resolve()}, outside the copy; nothing is "
+                                 f"planted")
+    if serving(path).curation is not None:
+        raise ValueError(f"{path}: faults are planted in a copy without decisions in force")
+    return path
 
 
 # -- a consistent copy -------------------------------------------------------------------------
@@ -116,11 +157,9 @@ def repoint(copy: Path, *, units: list[Unit] | None = None,
     manifest names the units and the tables. Each HEAD then names its new manifest. The graph is
     not built again: its build directory is copied under the new id. A part the store does not
     have, or whose content stays the same, is left alone. Bindings are not re-pointed: no audit
-    check reads them. ValueError for a copy with a decision set in force."""
-    copy = Path(copy)
+    check reads them. ValueError for a store that `_scratch` refuses."""
+    copy = _scratch(copy)
     ids = serving(copy)
-    if ids.curation is not None:
-        raise ValueError(f"{copy}: faults are planted in a copy without decisions in force")
     m = units_overlay.load_units_manifest(copy, ids.units)
     moved: dict[str | None, str] = {}       # old id -> new id
 
@@ -196,9 +235,12 @@ class _Copy:
 
 
 def _read(path: Path) -> _Copy:
+    path = _scratch(path)
     m = units_overlay.load_units_manifest(path, serving(path).units)
-    overlay = ap.load_overlay(path, m.snapshot)
-    return _Copy(Path(path), m.corpus, m.snapshot, units_overlay.load_units(path, m),
+    overlay = ap.load_overlay(path, m.snapshot, m.applicability)
+    if overlay is None and m.applicability is not None:
+        raise StoreError(f"{ap.overlay_path(path, m.snapshot)} is missing")
+    return _Copy(path, m.corpus, m.snapshot, units_overlay.load_units(path, m),
                  {} if overlay is None else overlay.records)
 
 
@@ -233,7 +275,7 @@ def _relinked(units: list[Unit], c: _Copy, envelopes: dict[str, Envelope]) -> li
         out.append(_rehashed(u.model_copy(update={"applicability": u.applicability.model_copy(
             update={"status": "superseded" if e.superseded_by else "validated",
                     "effective_from": e.valid_from, "effective_to": e.valid_to,
-                    "supersedes": None, "superseded_by": None})})))
+                    "supersedes": None, "superseded_by": None, "chain": e.chain_id})})))
     return link_versions(out, Applicability("", c.snapshot, envelopes))
 
 
@@ -265,6 +307,11 @@ def _reference_key(u: Unit, k: int, x: dict) -> dict:
             "target_ref": x["target_ref"], "k": k}
 
 
+def _under(ref: str, target: str) -> bool:
+    """Whether `ref` is `target` or a paragraph of it."""
+    return ref == target or ref.startswith(f"{target}(")
+
+
 def _dangling(u: Unit, target: str) -> Unit:
     """The card as the build writes it when `target` is not in its document: the reference
     dangles, and the closure loses the `cites` entries that no other resolved reference gives."""
@@ -273,18 +320,26 @@ def _dangling(u: Unit, target: str) -> Unit:
     live = [x["target_ref"] for x in refs
             if x["resolution"] == "resolved" and " CFR part " not in x["target_ref"]]
     closure = [e for e in u.body["closure"] if e["relation"] != "cites" or any(
-        e["ref"] == t or e["ref"].startswith(f"{t}(") for t in live)]
+        _under(e["ref"], t) for t in live)]
     return u.model_copy(update={"body": u.body | {"cross_refs": refs, "closure": closure}})
 
 
 def _plant_dead_reference(c: _Copy, rng: random.Random, n: int) -> list[dict]:
-    """Resolved references of in-force cards to a provision, made dangling; only a target that
-    its provision names once, since the build resolves all its references to a target alike."""
-    refs = _references(c)
-    times = Counter((u.unit_id, x["target_ref"]) for u, _, x in refs)
-    pool = [r for r in refs if _in_force(c, r[0].doc_id) and r[2]["resolution"] == "resolved"
-            and " CFR part " not in r[2]["target_ref"]
-            and times[r[0].unit_id, r[2]["target_ref"]] == 1]
+    """Resolved references of in-force cards to a provision, made dangling. The build looks a
+    target up once for a whole document, so only a target is drawn that its document cites once,
+    counting citations of the paragraphs under it.
+
+    The cited provision itself stays in the store: taking it out would be a change of the text. So
+    this fault tests that the check reads the resolution the build recorded, not that the build
+    recorded the right one."""
+    refs = [r for r in _references(c) if _in_force(c, r[0].doc_id)
+            and r[2]["resolution"] == "resolved" and " CFR part " not in r[2]["target_ref"]]
+    # how often a document cites each target, or something under it
+    times: Counter[tuple[str, str]] = Counter()
+    for u, _, x in refs:
+        marks = x["target_ref"].split("(")
+        times.update((u.doc_id, "(".join(marks[:i + 1])) for i in range(len(marks)))
+    pool = [r for r in refs if times[r[0].doc_id, r[2]["target_ref"]] == 1]
     drawn = _draw(rng, n, "resolved references", pool)
     new: dict[str, Unit] = {}
     for u, _, x in drawn:
@@ -378,13 +433,18 @@ def _overlap_key(old: Unit, new: Unit) -> dict:
 
 def _unlinked(envelopes: dict[str, Envelope], docs: set[str], end: date | None
               ) -> dict[str, Envelope]:
-    """The envelopes when the documents `docs` were not linked to their successors: they end on
-    `end`, not when the successor begins."""
+    """The envelopes when the documents `docs` had not been recognised as versions of their chain:
+    each is a chain of its own and ends on `end`, and its neighbours follow one another."""
     out = dict(envelopes)
     for d in sorted(docs):
-        newer = out[d].superseded_by
-        out[d] = _changed(out[d], superseded_by=None, valid_to=end)
-        out[newer] = _changed(out[newer], supersedes=None)
+        e = out[d]
+        older, newer = e.supersedes, e.superseded_by
+        out[d] = _changed(e, chain_id=f"{e.chain_id}:{e.version_label}", supersedes=None,
+                          superseded_by=None, valid_to=end)
+        out[newer] = _changed(out[newer], supersedes=older)
+        if older is not None:
+            out[older] = _changed(out[older], superseded_by=newer,
+                                  valid_to=out[newer].valid_from)
     return out
 
 
@@ -400,7 +460,7 @@ def _without(u: Unit, gone: set[str]) -> Unit:
 
 
 def _plant_version_overlap(c: _Copy, rng: random.Random, n: int) -> list[dict]:
-    """Older versions that never ended, as if their successor had not been recognised. Of such a
+    """Older versions that never ended, as if they had not been recognised as versions. Of such a
     document only the drawn cards stay, in the units and in the drawbridge tables: its other units
     would repeat the in-force texts, which is another fault."""
     pairs = _older_texts(c, rng, n)
@@ -530,7 +590,8 @@ def _make(makers: dict[Check, _Maker], kind: str, store_copy: Path, check: Check
 
 def plant(store_copy: Path, check: Check, n: int, seed: int) -> list[Planted]:
     """Plant `n` faults of `check` in the scratch copy (module docstring). ValueError, with
-    nothing changed, when its corpus cannot hold the fault or it has fewer than `n` targets."""
+    nothing changed, when it is no scratch copy, when its corpus cannot hold the fault, and when
+    it has fewer than `n` targets."""
     return _make(_PLANT, "fault", store_copy, check, n, seed)
 
 
