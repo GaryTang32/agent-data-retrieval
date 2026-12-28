@@ -3,19 +3,29 @@ propose, what a steward decides, and the decision set a build applies.
 
 Every record is stored as its canonical JSON (`canonical`). A proposal's id and a decision set's
 id (the **curation id**) are the SHA-256 of those bytes. A finding's id is the hash of its check
-and a stable key only, so the finding, and a waiver of it, survives a rebuild. This module
-imports only `adr_store.records`: `state.py`, and through it the readers and builds, import it.
+and a stable key only, so the finding, and a waiver of it, survives a rebuild. `state.py`, and
+through it the readers, `acl.py` and the builds, import this module, so it imports only
+`adr_store.records` and `adr_store.store` at its top.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from adr_store.records import _HEX64, canonical_json
+from adr_store.store import StoreError
 
 Check = Literal["dead_reference", "open_ended", "version_overlap", "definition_conflict",
                 "value_conflict", "stale_part", "unverified_field", "review_overdue",
@@ -122,6 +132,38 @@ class DecisionSet(_Record):
         if len(by_id) != len(proposals):
             raise ValueError("a proposal is in the set twice")
         return [by_id[i] for i in sorted(by_id)]
+
+
+class Stewards(_Record):
+    """`<store>/curation/stewards.json`: who decides on proposals and sees what only stewards do.
+    A steward is a person, named as the ACL names one (`user:<id>`): an agent, a system or a group
+    never is."""
+
+    stewards: list[str]
+    allow_self_approval: bool = False
+
+    @field_validator("stewards")
+    @classmethod
+    def _users(cls, stewards: list[str]) -> list[str]:
+        from adr_store.acl import USER  # it imports this module, through applicability
+
+        if bad := [s for s in stewards if USER.fullmatch(s) is None]:
+            raise ValueError(f"not a user principal (user:<id>): {', '.join(map(repr, bad))}")
+        return stewards
+
+
+def read_stewards(store_path: Path) -> Stewards:
+    """The stewards of the store, none when it names none; a file that is damaged or names
+    anything but users is refused (StoreError)."""
+    path = Path(store_path) / "curation" / "stewards.json"
+    try:
+        return Stewards.model_validate_json(path.read_bytes())
+    except FileNotFoundError:
+        return Stewards(stewards=[])
+    except ValidationError as e:
+        raise StoreError(f"{path} is not a list of stewards: {e.errors()[0]['msg']}") from e
+    except OSError as e:
+        raise StoreError(f"{path} is unreadable: {e}") from e
 
 
 def _json(obj: Any) -> bytes:

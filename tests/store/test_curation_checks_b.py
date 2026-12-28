@@ -1090,12 +1090,11 @@ def test_the_named_repairs_after_an_ingest_make_the_store_whole(corpus, store_co
     assert load_audit_ctx(path, docs=None, as_of=cf.AS_OF).envelopes
 
 
-@pytest.mark.parametrize("corpus", CORPORA)
-@pytest.mark.parametrize("kind", cf.STALE)
+# not the tables of gov, whose gate reads an overlay that `make_stale` makes up; bench has none
+@pytest.mark.parametrize("kind,corpus", [(k, c) for k in cf.STALE for c in CORPORA
+                                         if k != "tables-snapshot" or c == "research"])
 def test_the_named_repair_of_a_stale_part_repairs_it(kind, corpus, store_copy, procedures, capsys,
                                                      tmp_path):
-    if (kind, corpus) in {("tables-snapshot", "gov"), ("tables-snapshot", "bench")}:
-        return      # its gate reads an overlay that `make_stale` makes up; bench has no tables
     path = store_copy(corpus)
     cf.make_stale(path, [kind], SEED)
     not_compared = {

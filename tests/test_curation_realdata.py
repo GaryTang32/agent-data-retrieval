@@ -1,0 +1,72 @@
+"""`adr audit` on the real corpora's scratch stores (`.cache/store-p2/<corpus>`; Phase 6 spec §11,
+criteria A3 and T1). The stores are only read: each test checks that no file of one was added,
+removed or written. Skipped where a store is absent."""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.realdata
+
+REPO = Path(__file__).parents[1]
+CORPORA = ("gov", "research", "bench")
+LIMIT_S = 60
+
+
+def listing(path: Path) -> dict[str, tuple[int, int]]:
+    """Every file and directory of the store: name -> (size, mtime)."""
+    return {str(p.relative_to(path)): (p.lstat().st_size, p.lstat().st_mtime_ns)
+            for p in path.rglob("*")}
+
+
+@pytest.fixture(scope="module")
+def audits():
+    """`audits(corpus)`: [(seconds, bytes)] of `adr audit --json` in two fresh processes, each with
+    its own hash seed."""
+    done: dict[str, list[tuple[float, bytes]]] = {}
+
+    def run(corpus: str) -> list[tuple[float, bytes]]:
+        path = REPO / ".cache" / "store-p2" / corpus
+        if not (path / "units" / "HEAD").is_file():
+            pytest.skip(f"no scratch store with units at {path}")
+        if corpus not in done:
+            before, runs = listing(path), []
+            for _ in range(2):
+                start = time.perf_counter()
+                out = subprocess.run(
+                    [sys.executable, "-m", "adr_store.cli", "audit", "--store", str(path),
+                     "--as-of", "2026-12-28", "--json"], capture_output=True, check=True, cwd=REPO,
+                    env={**os.environ, "PYTHONHASHSEED": "random", "HF_HUB_OFFLINE": "1"}).stdout
+                runs.append((time.perf_counter() - start, out))
+            assert listing(path) == before
+            done[corpus] = runs
+        return done[corpus]
+
+    return run
+
+
+def test_known_gov_faults_are_listed(audits):
+    """A3: the 15 references and 11 missing end dates of the survey, and no other error."""
+    report = json.loads(audits("gov")[0][1])
+    n = Counter(f["check"] for f in report["findings"])
+    assert n["dead_reference"] == 15 and n["open_ended"] == 11
+    assert sum(f["severity"] == "error" for f in report["findings"]) == 26
+
+
+@pytest.mark.parametrize("corpus", CORPORA)
+def test_audit_of_each_store_takes_under_60_seconds(corpus, audits):
+    assert max(seconds for seconds, _ in audits(corpus)) < LIMIT_S
+
+
+@pytest.mark.parametrize("corpus", CORPORA)
+def test_two_processes_give_the_same_report(corpus, audits):
+    first, second = (out for _, out in audits(corpus))
+    assert first == second
+    report = json.loads(first)
+    assert report["corpus"] == corpus and report["coverage"]["units"] > 0

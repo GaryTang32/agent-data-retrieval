@@ -71,7 +71,10 @@ debugging, the graph tools `adr graph find TEXT [--kind K]`, `adr graph neighbor
 [--as USER]` (F1: each candidate facet's coherence in the view); and the four unit tools
 (Phase 4 spec §11.2, code in `adr_store.tools`): `adr units define TERM`, `adr units rules
 [QUERY] [--rule-id ID]`, `adr units procedures [TASK] [--id ID --view V]` and `adr units search
-QUERY [--type T]`, each with `--store`, `--as-of`, `--as USER` and `--json`. `adr`
+QUERY [--type T]`, each with `--store`, `--as-of`, `--as USER` and `--json`; and the curation
+command (Phase 6 spec §5, code in `adr_store.cli_curation`): `adr audit --store S [--as USER]
+[--check NAME ...] [--as-of DATE] [--include-superseded] [--save] [--json]` (the store's faults;
+it writes nothing without `--save` and exits 0 whatever it finds). `adr`
 is not a security boundary (Phase 2 spec §7.1): whoever can run it
 can read the store directory.
 
@@ -139,7 +142,16 @@ from adr_eval.corpora.extract import extract_text
 from adr_eval.corpora.registry import NAMES, LocalFilesMissing, check_local_files
 from adr_eval.corpora.toolret import ToolRetMissing
 from adr_eval.runner import RunError, load_checked_corpus
-from adr_store import acl, applicability, dedup, mcp_server, tool_catalog, tool_records, tools
+from adr_store import (
+    acl,
+    applicability,
+    cli_curation,
+    dedup,
+    mcp_server,
+    tool_catalog,
+    tool_records,
+    tools,
+)
 from adr_store import tools_graph as tg_mod
 from adr_store.gate import server as gate_server
 from adr_store.graph import build as graph_build
@@ -2764,6 +2776,7 @@ def _parser() -> argparse.ArgumentParser:
                          "cores); the vectors do not depend on it")
     tx.add_argument("--json", action="store_true", help="print the result as JSON")
     tx.set_defaults(fn=_tools_index)
+    cli_curation.register(sub)
     return ap
 
 
