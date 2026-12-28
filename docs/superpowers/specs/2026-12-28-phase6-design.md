@@ -247,7 +247,7 @@ units and graph builds that pass the gates for the new snapshot become the base.
 What this needs from the existing code:
 - **The gates are split into evaluate and move.** Today each moves its own HEAD, and the graph gate
   requires `units/HEAD` to have moved already. The commands `adr units promote` and `adr graph
-  gate` behave as before. Builds and gates take the applicability overlay and the units id as
+  promote` behave as before. Builds and gates take the applicability overlay and the units id as
   arguments instead of reading only the fixed paths.
 - **A corpus with no gold set** (research units, bench graph) passes on build checks alone, and the
   result says so.
