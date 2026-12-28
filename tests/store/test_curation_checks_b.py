@@ -636,38 +636,99 @@ def test_a_path_without_a_store_is_refused(tmp_path):
 
 # -- stale_golden ----------------------------------------------------------------------------------
 
-def golden_context(items, *envelopes, known=(A, B, C), docs=None) -> AuditCtx:
+OLD, NEW = "The rate is\n 40 percent. " * 30, "The rate is 55 percent. The term is one year."
+
+
+def golden_context(items, *envelopes, texts=None, docs=None) -> AuditCtx:
+    """A context of golden items on the documents of `texts` (default: A and B hold `OLD`, C
+    `NEW`)."""
+    texts = {A: OLD, B: OLD, C: NEW} if texts is None else texts
     ctx = context([], *envelopes, docs=docs, golden=items)
-    ctx.store.doc_ids = lambda: list(known)
+    ctx.store.doc_ids, ctx.store.text = lambda: list(texts), texts.__getitem__
     return ctx
 
 
-def item(id_: str, *docs: str) -> dict:
-    return {"id": id_, "evidence": [{"doc_id": d, "char_start": 0, "char_end": 900, "quote": "x"}
-                                    for d in docs]}
+def said(doc_id: str, quote: str = "The rate is 40 percent.", end: int = 23) -> dict:
+    return {"doc_id": doc_id, "char_start": 0, "char_end": end, "quote": quote}
 
 
-def test_an_item_is_stale_when_all_its_evidence_is_superseded_or_some_is_absent():
-    old = [envelope(A, None, DAY, newer=C), envelope(B, None, DAY, newer=C), envelope(C, DAY)]
-    items = [item("all old", A, B), item("one old", A, C), item("one absent", C, "d" * 64),
-             item("none"), item("new", C)]
-    found = {f.subject["item_id"]: f for f in run("stale_golden", golden_context(items, *old))}
-    assert set(found) == {"all old", "one absent"}
-    f = found["all old"]
-    assert f.finding_id == cm.finding_id("stale_golden", ["all old"])
+def item(id_: str, *evidence: str | dict, as_of: str | None = None) -> dict:
+    return {"id": id_, "as_of": as_of,
+            "evidence": [said(e) if isinstance(e, str) else e for e in evidence]}
+
+
+def stale_items(items, *envelopes, **kw) -> dict[str, cm.Finding]:
+    return {f.subject["item_id"]: f
+            for f in run("stale_golden", golden_context(items, *envelopes, **kw))}
+
+
+# A and B are older versions of C
+CHAIN = [envelope(A, None, DAY, newer=C), envelope(B, None, DAY, newer=C), envelope(C, DAY)]
+
+
+def test_an_item_whose_text_is_gone_from_the_newest_version_is_stale():
+    items = [item("gone", said(A, end=700), B), item("one current", A, C), item("current", C),
+             item("no evidence")]
+    found = stale_items(items, *CHAIN)
+    assert set(found) == {"gone"}
+    f = found["gone"]
+    assert f.finding_id == cm.finding_id("stale_golden", ["gone"])
     assert (f.severity, f.repair) == ("warning", ["waive"])
-    assert f.subject["superseded"] == [A, B] and f.subject["absent"] == []
-    assert [(s.doc_id, s.start, s.end) for s in f.evidence] == [(A, 0, 400), (B, 0, 400)]
-    f = found["one absent"]
-    assert f.subject["absent"] == ["d" * 64] and f.evidence == []
+    assert (f.subject["superseded"], f.subject["absent"], f.subject["newest"]) == ([A, B], [], [C])
+    assert [(s.doc_id, s.start, s.end) for s in f.evidence] == [(A, 0, 400), (B, 0, 23)]
+    assert "newest version" in f.detail and C in f.detail and "not in the store" not in f.detail
+
+
+def test_an_item_with_an_absent_document_is_stale():
+    absent = said("d" * 64)
+    items = [item("absent", C, absent), item("absent, as of", A, absent, as_of="2020-01-01"),
+             item("absent, unchanged", said(A, "The term is one year."), absent)]
+    found = stale_items(items, *CHAIN)
+    assert set(found) == {i["id"] for i in items}
+    for f in found.values():
+        assert (f.subject["absent"], f.subject["newest"]) == (["d" * 64], [])
+        assert "not in the store" in f.detail and "d" * 64 in f.detail
+        assert "newest version" not in f.detail
+
+
+def test_an_item_that_the_text_can_still_answer_is_not_stale():
+    kept = "The rate  is\n55 percent."            # stands in C, but for its whitespace
+    items = [item("asks about the old version", A, as_of="2020-01-01"),
+             item("unchanged", said(A, kept)), item("one of two unchanged", A, said(B, kept))]
+    assert stale_items(items, *CHAIN) == {}
+    # a quote of nothing stands nowhere
+    assert set(stale_items([item("blank", said(A, " "))], *CHAIN)) == {"blank"}
+
+
+def test_the_newest_version_is_the_end_of_the_chain():
+    chain = [envelope(A, newer=B), envelope(B, newer=C), envelope(C)]
+    middle = {A: "One.", B: "Two.", C: "Three."}
+    found = stale_items([item("in the middle one", said(A, "Two.")),
+                         item("in the last", said(A, "Three."))], *chain, texts=middle)
+    assert set(found) == {"in the middle one"}
+    assert found["in the middle one"].subject["newest"] == [C]
+
+
+@pytest.mark.parametrize("missing", [B, C])
+def test_a_chain_that_leaves_the_store_has_no_newest_text(missing):
+    """Missing or hidden: the same finding, which does not name the document."""
+    chain = [envelope(A, newer=B), envelope(B, newer=C), envelope(C)]
+    texts = {d: "Two." for d in (A, B, C)}
+    items = [item("x", said(A, "Two."))]
+    gone = stale_items(items, *(e for e in chain if e.doc_id != missing),
+                       texts={d: t for d, t in texts.items() if d != missing})
+    hidden = stale_items(items, *chain, texts=texts, docs=frozenset(texts) - {missing})
+    assert gone == hidden and set(gone) == {"x"}
+    f = gone["x"]
+    assert f.subject["newest"] == [] and f.subject["absent"] == []
+    assert "newest version" in f.detail and missing not in f.model_dump_json()
 
 
 def test_a_hidden_document_is_absent():
     """As in a store that does not hold it: the finding must not say which it is."""
     items = [item("x", A, B)]
-    hidden = run("stale_golden", golden_context(items, envelope(A), docs=frozenset({A})))
-    gone = run("stale_golden", golden_context(items, envelope(A), known=(A,)))
-    assert hidden == gone and len(gone) == 1
+    hidden = stale_items(items, envelope(A), docs=frozenset({A}))
+    assert hidden == stale_items(items, envelope(A), texts={A: OLD}) and set(hidden) == {"x"}
 
 
 def test_missing_golden_file_is_reported_not_raised(research_store):
@@ -692,7 +753,11 @@ def test_the_golden_file_of_the_corpus_is_read(gov_store, monkeypatch, tmp_path)
 
 @pytest.mark.parametrize("line", ["{", "[]", '{"evidence": []}', '{"id": "a", "evidence": [1]}',
                                   '{"id": "a"}', json.dumps({"id": "a", "evidence": [
-                                      {"doc_id": A, "char_start": 5, "char_end": 1}]}),
+                                      {"doc_id": A, "char_start": 5, "char_end": 1,
+                                       "quote": "x"}]}),
+                                  json.dumps({"id": "a", "evidence": [
+                                      {"doc_id": A, "char_start": 0, "char_end": 1}]}),
+                                  json.dumps(item("a", said(A, None))),
                                   json.dumps(item("ok"))])
 def test_a_damaged_golden_file_is_refused_by_line(line, gov_store, tmp_path):
     path = tmp_path / "items.jsonl"
@@ -714,3 +779,29 @@ def test_planted_golden_items_are_items(store_copy):
         for e in i.evidence:
             if e.doc_id in store.doc_ids():
                 assert store.text(e.doc_id)[e.char_start:e.char_end] == e.quote
+
+
+def test_golden_items_of_every_kind_are_planted(store_copy):
+    """Both faults; and, as near misses, the two older quotes that are no fault."""
+    path = store_copy("gov")
+    planted = {p.key["item_id"] for p in cf.plant(path, "stale_golden", 4, SEED)}
+    near = {p.key["item_id"] for p in cf.near_misses(path, "stale_golden", 5, SEED)}
+    ctx = load_audit_ctx(path, docs=None, as_of=cf.AS_OF, golden=path / cf.GOLDEN)
+    found = {f.subject["item_id"]: f for f in run("stale_golden", ctx)}
+    assert set(found) == planted
+    assert {bool(f.subject["absent"]) for f in found.values()} == {True, False}
+    assert all(f.subject["absent"] or f.subject["newest"] for f in found.values())
+
+    def words(text: str) -> str:
+        return " ".join(text.split())
+
+    kinds = set()
+    for i in load_items(path / cf.GOLDEN):
+        newer = [ctx.envelopes[e.doc_id].superseded_by for e in i.evidence
+                 if e.doc_id in ctx.envelopes]
+        if i.id in near and i.evidence and all(newer):
+            stands = [words(e.quote) in words(ctx.store.text(cf._newest(ctx.envelopes, e.doc_id)))
+                      for e in i.evidence]
+            kinds.add((i.as_of is not None, any(stands)))
+    # asked of the old version, whose text is gone; asked of today, of text that still stands
+    assert kinds == {(True, False), (False, True)}

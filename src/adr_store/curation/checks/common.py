@@ -129,7 +129,7 @@ def _duplicate_keys(store_path: Path, m: Manifest, docs: frozenset[str] | None
 
 def _golden_items(corpus: str, path: Path | None) -> list[dict] | None:
     """The items of a golden file (None: that of the corpus), or None when there is no such file.
-    Each has an `id` of its own and `evidence`, spans of documents."""
+    Each has an `id` of its own and `evidence`, quoted spans of documents."""
     if path is None:
         name = config.curation_config().golden.get(corpus)
         if name is None:
@@ -147,9 +147,11 @@ def _golden_items(corpus: str, path: Path | None) -> list[dict] | None:
             continue
         try:
             item = json.loads(line)
-            spans = [(e["doc_id"], e["char_start"], e["char_end"]) for e in item["evidence"]]
+            spans = [(e["doc_id"], e["char_start"], e["char_end"], e["quote"])
+                     for e in item["evidence"]]
             if not isinstance(item["id"], str) or item["id"] in out or not all(
-                    isinstance(d, str) and 0 <= start <= end for d, start, end in spans):
+                    isinstance(d, str) and isinstance(quote, str) and 0 <= start <= end
+                    for d, start, end, quote in spans):
                 raise ValueError("its id is not its own, or a span of its evidence is none")
         except (ValueError, KeyError, TypeError) as e:
             raise StoreError(f"{path}:{n}: not a golden item ({type(e).__name__}: {e})") from e
