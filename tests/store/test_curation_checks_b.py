@@ -31,6 +31,7 @@ from adr_store.curation.checks import CHECKS, STEWARD_ONLY, AuditCtx, load_audit
 from adr_store.curation.checks.parts import stale_parts
 from adr_store.curation.state import serving
 from adr_store.graph.overlay import load_graph_manifest
+from adr_store.records import canonical_json
 from adr_store.store import Store, StoreError, write_atomic
 from adr_store.tables import extract
 from adr_store.tables import overlay as to
@@ -462,6 +463,54 @@ def test_the_repeated_keys_of_the_tables_report_are_read(store_copy):
     _reject(path, "drawbridge_sections", {"doc_id": uf.DOC_117_NEW, "key": {
         "section": "117.901", "version": uf.ECFR_NEW}, "problems": ["heading: expected text"]})
     assert len(run("value_conflict", load_audit_ctx(path, docs=None, as_of=cf.AS_OF))) == 1
+
+
+def _put_rows(path, table: str, rows: list[RowRecord]) -> None:
+    """Put a tables build in force whose `table` holds `rows`, whatever they are."""
+    m = to.load_manifest(path, to.read_head(path))
+    old = next(t for t in m.tables if t.table == table)
+    data = b"".join(canonical_json(r) for r in rows)
+    sha = hashlib.sha256(data).hexdigest()
+    new = old.model_copy(update={"sha256": sha, "rows": len(rows), "rejected": 0,
+                                 "file": f"{table}-v{old.contract_version}-{sha[:16]}.jsonl"})
+    file = path / "tables" / m.snapshot / new.file
+    file.write_bytes(data)
+    file.with_suffix(".report.json").write_text('{"rejected": []}')
+    tables_id, _ = to.write_manifest(path, m.model_copy(update={
+        "tables": [new if t is old else t for t in m.tables]}))
+    to._set_head(path, tables_id)
+
+
+def _bridges(path) -> list[RowRecord]:
+    return to.load_rows(path, to.load_manifest(path, to.read_head(path)), BRIDGES)
+
+
+def test_rows_of_documents_that_the_units_snapshot_lacks_are_left_out(store_copy):
+    """After an ingest the tables can be built before the units: their rows of a new document have
+    no text and no dates in the snapshot that is audited (`stale_part` tells of the tables)."""
+    path = store_copy("drawbridge")
+    rows, new = _bridges(path), "f" * 64
+    row = next(r for r in rows if r.doc_id == uf.DOC_117_NEW)
+    _put_rows(path, BRIDGES, [*rows, RowRecord(
+        doc_id=new, row=row.row | {"version": "2099-01-01", "bridge": "another"},
+        prov={c: p.model_copy(update={"doc_id": new}) for c, p in row.prov.items()
+              if not isinstance(p, list)})])
+    _reject(path, BRIDGES, {"doc_id": new, "problems": ["duplicate key"], "key": {
+        k: row.row[k] for k in load_contracts()[BRIDGES].key}})
+    ctx = load_audit_ctx(path, docs=None, as_of=cf.AS_OF)
+    assert run("value_conflict", ctx) == []
+    assert ctx.tables[BRIDGES] == rows and ctx.duplicate_keys == {}
+
+
+@pytest.mark.parametrize("change", [{}, {"draw": None}, {"draw": "1"}])
+def test_rows_without_the_key_of_the_contract_are_refused(change, store_copy):
+    """A build made before the contract got its key: no hash tells of it."""
+    path = store_copy("drawbridge")
+    rows = _bridges(path)
+    first = {c: v for c, v in rows[0].row.items() if c != "draw"} | change
+    _put_rows(path, BRIDGES, [rows[0].model_copy(update={"row": first}), *rows[1:]])
+    with pytest.raises(StoreError, match=f"{BRIDGES}.*draw.*adr tables build"):
+        load_audit_ctx(path, docs=None, as_of=cf.AS_OF)
 
 
 @pytest.mark.parametrize("fault", ["missing", "damaged", "short"])
@@ -1339,7 +1388,14 @@ def test_the_golden_file_of_the_corpus_is_read(gov_store, monkeypatch, tmp_path)
                                   json.dumps({"id": "a", "evidence": [
                                       {"doc_id": A, "char_start": 0, "char_end": 1}]}),
                                   json.dumps(item("a", said(A, None))),
-                                  json.dumps(item("ok"))])
+                                  json.dumps(item("ok")),
+                                  *(json.dumps(item("a", said(A) | c)) for c in (
+                                      {"char_start": 0.5}, {"char_start": "0"},
+                                      {"char_start": -1}, {"char_start": True},
+                                      {"char_end": 23.0}, {"char_end": None},
+                                      {"doc_id": "\ud800"}, {"quote": "\ud800"})),
+                                  json.dumps(item("\ud800")),
+                                  *(json.dumps(item("a", as_of=d)) for d in ("\ud800", 5))])
 def test_a_damaged_golden_file_is_named_by_line_and_stops_nothing_else(line, gov_store, tmp_path):
     path = tmp_path / "items.jsonl"
     path.write_text(json.dumps(item("ok")) + "\n" + line + "\n")        # the last repeats the id

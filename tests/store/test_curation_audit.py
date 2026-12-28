@@ -26,6 +26,7 @@ from adr_store.tables.contracts import load_contracts
 from adr_store.units.overlay import load_units_manifest, write_units_manifest
 from tests.store import curation_fixtures as cx
 from tests.store import graph_fixtures as gf
+from tests.store import units_fixtures as uf
 from tests.store.test_curation_checks_a import tree
 from tests.store.test_curation_checks_b import BRIDGES, _reject, fr_doc
 
@@ -655,6 +656,47 @@ def test_a_check_that_cannot_read_a_text_does_not_stop_the_others(gov_store_copy
     assert "dead_reference" in {f.check for f in r.findings}
     code, out, err = adr(capsys, path, "--as", ANN)
     assert (code, out) == (2, "") and cx.DOC_OPEN[:12] not in err and str(path) not in err
+
+
+KEY = {"section": "117.901", "version": uf.ECFR_NEW, "draw": 1}
+
+
+@pytest.mark.parametrize("change", [
+    *({"key": k} for k in ({}, 5, None, "x", [], {k: v for k, v in KEY.items() if k != "draw"},
+                           KEY | {"draw": {"a": [1]}}, KEY | {"draw": None}, KEY | {"draw": True},
+                           KEY | {"draw": "1"}, KEY | {"section": 117}, KEY | {"other": 1},
+                           KEY | {"section": "\ud800"})),
+    *({"doc_id": d} for d in (5, None, ["x"], "\ud800"))], ids=lambda c: json.dumps(c)[:50])
+def test_a_rejected_row_of_another_shape_is_damage_and_not_a_bug(change, store_copy, capsys):
+    path = store_copy("drawbridge")
+    sync(path)
+    set_stewards(path, STEWARD)
+    _reject(path, BRIDGES, {"doc_id": uf.DOC_117_NEW, "key": KEY,
+                            "problems": ["duplicate key"]} | change)
+    for who in ((), ("--as", STEWARD)):
+        r = report(capsys, path, *who)
+        assert r.checks == ["stale_part"]
+        assert f"the report of table {BRIDGES} cannot be read" in r.not_run["value_conflict"]
+        assert adr(capsys, path, *who)[0] == 0
+    assert adr(capsys, path, "--as", ANN) == (2, "", f"error: {ca.REFUSED}\n")
+
+
+@pytest.mark.parametrize("change", [{"id": "\ud800"}, {"doc_id": "\ud800"}, {"char_start": "0"}])
+def test_a_golden_item_of_another_shape_is_damage_and_not_a_bug(change, gov_store_copy, capsys):
+    path = gov_store_copy
+    sync(path)
+    set_stewards(path, STEWARD)
+    mine = report(capsys, path, "--as", ANN)
+    span = {"doc_id": cx.DOC_OLD, "char_start": 0, "char_end": 9, "quote": "not there"}
+    golden = cc.GOLDEN_ROOT / cc.curation_config().golden["gov"]
+    golden.parent.mkdir(parents=True)
+    golden.write_text(json.dumps({"id": "q", "evidence": [
+        span | {k: v for k, v in change.items() if k in span}]} | {
+            k: v for k, v in change.items() if k not in span}))
+    for who in ((), ("--as", STEWARD)):
+        assert ":1: not a golden item" in report(capsys, path, *who).not_run["stale_golden"]
+        assert adr(capsys, path, *who)[0] == 0
+    assert report(capsys, path, "--as", ANN) == mine
 
 
 def test_a_text_that_is_not_utf_8_is_damage_and_not_a_bug(gov_store_copy, capsys):
