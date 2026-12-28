@@ -13,19 +13,20 @@ from pathlib import Path
 import pytest
 
 from adr_eval.probes import curation_faults as cf
-from adr_store import acl, cli, tools
+from adr_store import acl, cli, cli_curation, tools
 from adr_store.cli_curation import escaped
 from adr_store.curation import audit as ca
 from adr_store.curation import config as cc
 from adr_store.curation import model as cm
-from adr_store.curation.checks import CHECKS, STEWARD_ONLY, load_audit_ctx
+from adr_store.curation.checks import CHECKS, STEWARD_ONLY, in_force, load_audit_ctx
 from adr_store.curation.state import Base, Ids, move, serving, write_set
 from adr_store.store import Store, StoreError
-from adr_store.units.overlay import load_units_manifest
+from adr_store.tables.contracts import load_contracts
+from adr_store.units.overlay import load_units_manifest, write_units_manifest
 from tests.store import curation_fixtures as cx
 from tests.store import graph_fixtures as gf
 from tests.store.test_curation_checks_a import tree
-from tests.store.test_curation_checks_b import fr_doc
+from tests.store.test_curation_checks_b import BRIDGES, _reject, fr_doc
 
 audited_stores, gov_store = cx.audited_stores, cx.gov_store
 store_copy, gov_store_copy = cx.store_copy, cx.gov_store_copy
@@ -81,10 +82,11 @@ def comparable(r: ca.AuditReport) -> dict:
     return r.model_dump(mode="json", exclude={"snapshot"})
 
 
-def waive(f: cm.Finding) -> cm.Proposal:
+def waive(f: cm.Finding, evidence: list[cm.Span] | None = None) -> cm.Proposal:
     return cm.Proposal(format_version="0.1", kind="waive",
                        target={"finding_id": f.finding_id, "check": f.check},
-                       change={"reason": "accepted"}, evidence=f.evidence, answers=f.finding_id,
+                       change={"reason": "accepted"},
+                       evidence=f.evidence if evidence is None else evidence, answers=f.finding_id,
                        proposer="user:ann", via="cli", proposed_at="2026-12-28T10:00:00Z",
                        reason=None)
 
@@ -139,6 +141,13 @@ def test_include_superseded_adds_findings_and_no_coverage(gov_store, capsys):
     assert wide.coverage == default.coverage
 
 
+def test_the_report_says_whether_superseded_documents_are_in_it(gov_store, capsys):
+    for args, wide, said in (((), False, "without superseded"),
+                             (("--include-superseded",), True, "with superseded")):
+        assert report(capsys, gov_store.path, *args).include_superseded is wide
+        assert said in adr(capsys, gov_store.path, *args)[1].splitlines()[0]
+
+
 def test_the_default_date_is_today(gov_store, capsys):
     assert cli.main(["audit", "--store", str(gov_store.path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["as_of"] in {
@@ -160,16 +169,23 @@ def test_a_path_without_a_store_is_refused(tmp_path, capsys):
     assert not (tmp_path / "none").exists()
 
 
-def test_two_processes_give_identical_bytes(gov_store, tmp_path):
+@pytest.mark.parametrize("damage", [None, "units", "overlay"])
+def test_two_processes_give_identical_bytes(damage, gov_store_copy, capsys):
+    """However the store's path is written, also when the report tells of its files."""
+    path = gov_store_copy
+    if damage is not None:
+        {"units": _no_units, "overlay": _no_overlay}[damage](path)
+
     def run(store: str, cwd: Path) -> bytes:
         return subprocess.run(
             [sys.executable, "-m", "adr_store.cli", "audit", "--store", store, "--as-of",
              DAY.isoformat(), "--json"], capture_output=True, check=True, cwd=cwd,
             env={**os.environ, "PYTHONHASHSEED": "random"}).stdout
 
-    path = gov_store.path
-    first = run(str(path), tmp_path)
-    assert first == run(path.name, path.parent) and json.loads(first)["findings"]
+    first = run(str(path), path.parent)
+    assert json.loads(first)["findings"] and str(path).encode() not in first
+    for store, cwd in ((".", path), (path.name, path.parent), (f"{path}/", path.parent)):
+        assert run(store, cwd) == first, store
 
 
 # -- coverage --------------------------------------------------------------------------------------
@@ -299,6 +315,44 @@ def test_waivers_a_caller_cannot_see_do_not_count_for_them(corpus, name, full_co
     assert report(capsys, path).waived == sorted(f.finding_id for f in (seen[0], *other))
 
 
+@pytest.mark.parametrize("hide", [True, False])
+def test_a_waiver_without_evidence_does_not_hide_a_group_from_a_caller(hide, store_copy, tmp_path,
+                                                                       capsys):
+    """Three documents have a row of one key, and a finding of a rejected row has no quote: the
+    waiver cannot say which documents it was decided on, so it counts for stewards only, whether or
+    not the caller sees all three."""
+    path = store_copy("drawbridge")
+    ctx = load_audit_ctx(path, docs=None, as_of=DAY)
+    kept = next(r for r in ctx.tables[BRIDGES] if in_force(ctx.envelopes[r.doc_id], DAY))
+    others = [d for d in ctx.store.doc_ids() if d != kept.doc_id
+              and in_force(ctx.envelopes[d], DAY)][:2]
+    key = {k: kept.row[k] for k in load_contracts()[BRIDGES].key}
+    entry = {"key": key, "problems": ["duplicate key"]}
+    _reject(path, BRIDGES, {"doc_id": others[0]} | entry)
+    two = cf.scratch_copy(path, tmp_path / "two")       # as if the third did not have the row
+    _reject(path, BRIDGES, {"doc_id": others[1]} | entry)
+    for p in (path, two):
+        sync(p, others[1:] if hide else ())
+        set_stewards(p, STEWARD)
+        found, = report(capsys, p, "--check", "value_conflict").findings
+        assert found.evidence == [] and len(found.subject["rows"]) == (3 if p == path else 2)
+        put_in_force(p, [waive(found)])
+        assert report(capsys, p, "--as", STEWARD).waived == [found.finding_id]
+        mine = report(capsys, p, "--as", ANN)
+        assert found.finding_id in {f.finding_id for f in mine.findings} and mine.waived == []
+    if hide:
+        assert comparable(report(capsys, path, "--as", ANN)) == comparable(
+            report(capsys, two, "--as", ANN))
+
+
+def test_a_waiver_without_evidence_counts_when_the_finding_names_its_document(gov_store_copy,
+                                                                              capsys):
+    sync(gov_store_copy)
+    open_ = next(f for f in report(capsys, gov_store_copy).findings if f.check == "open_ended")
+    put_in_force(gov_store_copy, [waive(open_, [])])
+    assert report(capsys, gov_store_copy, "--as", ANN).waived == [open_.finding_id]
+
+
 def test_waived_findings_are_left_out_and_named(gov_store_copy, capsys):
     before = report(capsys, gov_store_copy)
     dead = next(f for f in before.findings if f.check == "dead_reference")
@@ -309,6 +363,15 @@ def test_waived_findings_are_left_out_and_named(gov_store_copy, capsys):
     assert after.findings == [f for f in before.findings if f != dead]
     assert after.ids["curation"] == serving(gov_store_copy).curation
     assert report(capsys, gov_store_copy, "--check", "open_ended").waived == []
+
+
+def test_a_waiver_of_another_shape_hides_nothing(gov_store_copy, capsys):
+    before = report(capsys, gov_store_copy)
+    p = waive(before.findings[0])
+    put_in_force(gov_store_copy, [p.model_copy(update={"target": t}) for t in (
+        {}, {"finding_id": [before.findings[0].finding_id]}, {"finding_id": None})])
+    after = report(capsys, gov_store_copy)
+    assert after.waived == [] and after.findings == before.findings
 
 
 def test_waivers_of_another_snapshot_are_not_in_force(gov_store_copy, capsys):
@@ -344,9 +407,15 @@ def test_non_steward_sees_no_stale_part_golden_or_ids(gov_store_copy, capsys):
     for check in STEWARD_ONLY:
         code, out, err = adr(capsys, path, "--as", ANN, "--check", "dead_reference", check)
         assert (code, out) == (2, "") and "steward" in err
-    # a golden file that cannot be read says nothing to them, and stops nothing of theirs
+    # a golden file that cannot be read says nothing to them, and stops nothing of anyone
     golden.write_text("{")
     assert report(capsys, path, "--as", ANN) == mine
+    for who in (("--as", STEWARD), ()):
+        r = report(capsys, path, *who)
+        assert list(r.not_run) == ["stale_golden"]
+        assert f"{cc.curation_config().golden['gov']}:1: " in r.not_run["stale_golden"]
+        assert str(cc.GOLDEN_ROOT) not in r.not_run["stale_golden"]
+        assert r.findings == [f for f in whole.findings if f.check != "stale_golden"]
 
 
 def test_orphans_of_the_units_in_use_are_for_stewards(gov_store_copy, capsys):
@@ -363,6 +432,74 @@ def test_orphans_of_the_units_in_use_are_for_stewards(gov_store_copy, capsys):
     assert report(capsys, path, "--as", STEWARD).orphaned == ["a" * 64, "b" * 64]
     assert report(capsys, path, "--as", ANN).orphaned == []
     assert "a" * 12 in adr(capsys, path)[1] and "a" * 12 not in adr(capsys, path, "--as", ANN)[1]
+
+
+@pytest.mark.parametrize("data", ["{", "{}", "5", "[1]", '[{"pid": 5}]', '[{"pid": null}]',
+                                  '[{"pid": "a\\u001b[2J"}]', '[{"pid": "%s\\n"}]' % ("a" * 64),
+                                  '[{"reason": "x"}]'])
+def test_a_damaged_list_of_orphans_is_named_and_stops_no_check(data, gov_store_copy, capsys):
+    path = gov_store_copy
+    sync(path)
+    before, mine = report(capsys, path), report(capsys, path, "--as", ANN)
+    file = path / "curation" / "reports" / f"{serving(path).units[:16]}.json"
+    file.parent.mkdir(parents=True)
+    file.write_text(data)
+    r = report(capsys, path)
+    assert "curation/reports/" in r.not_run["orphaned"] and str(path) not in r.not_run["orphaned"]
+    assert r.orphaned == [] and r.findings == before.findings and r.checks == before.checks
+    assert "\x1b" not in adr(capsys, path)[1]
+    assert report(capsys, path, "--as", ANN) == mine
+
+
+def test_a_move_while_the_store_is_read_is_read_again(gov_store_copy, monkeypatch, capsys):
+    """The stale parts and the checks are of one state: here a set comes into force between them."""
+    path = gov_store_copy
+    dead = next(f for f in report(capsys, path).findings if f.check == "dead_reference")
+    real, calls = ca.parts.stale_parts, []
+
+    def stale_parts(p):
+        found = real(p)
+        calls.append(1)
+        if len(calls) == 1:
+            put_in_force(path, [waive(dead)])
+            (path / "index" / "active.json").write_text("{}")
+        return found
+
+    monkeypatch.setattr(ca.parts, "stale_parts", stale_parts)
+    r = report(capsys, path)
+    assert len(calls) == 2 and r.waived == [dead.finding_id]
+    assert [f.subject["part"] for f in r.findings if f.check == "stale_part"] == ["index"]
+
+
+def test_a_head_that_a_gate_moves_while_the_store_is_read_is_read_again(gov_store_copy, monkeypatch,
+                                                                        capsys):
+    """The units gate moves its HEAD without a token."""
+    real, calls = ca.parts.stale_parts, []
+
+    def stale_parts(p):
+        found = real(p)
+        calls.append(1)
+        (gov_store_copy / "units" / "HEAD").unlink(missing_ok=True)
+        return found
+
+    monkeypatch.setattr(ca.parts, "stale_parts", stale_parts)
+    r = report(capsys, gov_store_copy)
+    assert len(calls) == 2 and "dead_reference" in r.not_run
+    assert [f.subject["part"] for f in r.findings] == ["graph"]     # its units are gone
+
+
+def test_a_store_that_never_stands_still_is_refused(gov_store_copy, monkeypatch, capsys):
+    real = ca.parts.stale_parts
+
+    def stale_parts(p):
+        found = real(p)
+        ids = serving(gov_store_copy)
+        move(gov_store_copy, ids, None)
+        return found
+
+    monkeypatch.setattr(ca.parts, "stale_parts", stale_parts)
+    code, out, err = adr(capsys, gov_store_copy)
+    assert (code, out) == (2, "") and "changed" in err
 
 
 # -- a store that cannot be audited ----------------------------------------------------------------
@@ -395,6 +532,7 @@ def test_a_store_that_does_not_load_gives_a_steward_the_reason_and_others_a_refu
         assert all(r.not_run.values()) and str(path) not in str(r.not_run)
         assert r.coverage == ca.Coverage(units=0, with_owner=0, with_tier=0, with_review_due=0,
                                          reviewed=0, expired_served=0)
+        assert report(capsys, path, *who, "--include-superseded").include_superseded is True
         one = report(capsys, path, *who, "--check", "dead_reference")
         assert list(one.not_run) == ["dead_reference"] and one.findings == r.findings
         text = adr(capsys, path, *who)[1]
@@ -417,6 +555,33 @@ def test_a_store_whose_snapshot_is_gone_is_reported_to_the_operator_only(gov_sto
         code, out, err = adr(capsys, path, "--as", who)
         assert (code, out) == (2, "") and str(path) not in err
         assert not re.search("[0-9a-f]{12}", err)
+
+
+@pytest.mark.parametrize("data", ["[]", "null", '{"documents":5}', '{"documents":[3]}'])
+def test_a_snapshot_of_another_shape_is_reported_like_a_damaged_one(data, gov_store_copy, capsys):
+    path, sid = gov_store_copy, hashlib.sha256(data.encode()).hexdigest()
+    sync(path)
+    set_stewards(path, STEWARD)
+    (path / "snapshots" / f"{sid}.json").write_text(data)
+    (path / "HEAD").write_text(sid)
+    r = report(capsys, path)
+    assert [f.subject["part"] for f in r.findings] == ["snapshot"]
+    assert set(r.not_run) == set(CHECKS) - {"stale_part"}
+    for who in (STEWARD, ANN):
+        assert adr(capsys, path, "--as", who) == (2, "", f"error: {ca.REFUSED}\n")
+    # and as the snapshot of the units in use, when the store's own is sound
+    (path / "HEAD").write_text(gov_snapshot := next(
+        p.stem for p in (path / "snapshots").glob("*.json") if p.stem != sid))
+    units = load_units_manifest(path, serving(path).units).model_copy(update={"snapshot": sid})
+    (path / "units" / sid).mkdir()
+    for f in units.units:
+        (path / "units" / sid / f.file).write_bytes(
+            (path / "units" / gov_snapshot / f.file).read_bytes())
+    (path / "units" / "HEAD").write_text(write_units_manifest(path, units)[0])
+    for who in ((), ("--as", STEWARD)):
+        r = report(capsys, path, *who)
+        assert r.checks == ["stale_part"] and "dead_reference" in r.not_run
+    assert adr(capsys, path, "--as", ANN) == (2, "", f"error: {ca.REFUSED}\n")
 
 
 def test_a_check_that_cannot_read_a_text_does_not_stop_the_others(gov_store_copy, capsys):
@@ -575,6 +740,19 @@ def test_save_writes_the_report_once_under_its_hash(gov_store_copy, capsys):
     file.write_text("{}")
     code, out, err = adr(capsys, gov_store_copy, "--save")
     assert (code, out) == (2, "") and file.read_text() == "{}"
+
+
+def test_a_report_that_cannot_be_written_is_a_refusal(gov_store_copy, capsys):
+    (gov_store_copy / "curation").write_text("a file")
+    code, out, err = adr(capsys, gov_store_copy, "--save")
+    assert (code, out) == (2, "") and "curation/audits/" in err
+
+
+def test_orphans_are_printed_escaped(gov_store, capsys):
+    r = report(capsys, gov_store.path).model_copy(update={"orphaned": ["a\x1b[2Jb"]})
+    cli_curation._print_report(r)
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "a\\x1b[2Jb" in out
 
 
 def test_the_text_output(gov_store, capsys):

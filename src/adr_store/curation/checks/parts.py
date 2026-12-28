@@ -28,6 +28,7 @@ from adr_store import applicability as ap
 from adr_store import handles
 from adr_store.curation.checks.common import (
     CHECKS,
+    UNREADABLE,
     AuditCtx,
     by_id,
     finding,
@@ -74,7 +75,7 @@ def stale_parts(store_path: Path) -> list[Finding]:
     store_path = Path(store_path)
     try:
         snapshot = Store.open(store_path).snapshot_id
-    except (StoreError, ValueError, OSError, KeyError, TypeError, AttributeError) as e:
+    except UNREADABLE as e:
         return [_no_snapshot(store_path, e)]
     r = _Reading(store_path, snapshot)
     r.read()
@@ -144,14 +145,14 @@ class _Reading:
     def damaged(self, part: str, found: str | None, why: str | Exception, repair: _Repair
                 ) -> None:
         if isinstance(why, Exception):
-            why = _reason(why, self.path)
+            why = reason(why, self.path)
         self.stale(part, "HEAD", None, found, f"what is in use is damaged ({why})", repair)
 
     # -- the parts
 
     def read(self) -> None:
         tables_id, units_id, graph_id, curation_id = (
-            _head(self.path / d / "HEAD") for d in (TABLES_DIR, UNITS_DIR, GRAPH_DIR,
+            head_text(self.path / d / "HEAD") for d in (TABLES_DIR, UNITS_DIR, GRAPH_DIR,
                                                     CURATION_DIR))
         known_set, in_force = True, None        # the decision set in force for the snapshot
         try:
@@ -206,7 +207,7 @@ class _Reading:
             if re.fullmatch(_HEX64, id_) is None:
                 raise StoreError(f"{part}/HEAD names no build")
             m = load(self.path, id_)
-        except (StoreError, ValueError, OSError) as e:
+        except UNREADABLE as e:
             self.damaged(part, id_, e, self.build_first(part, id_))
             return None, False
         if m.snapshot != self.snapshot:
@@ -289,7 +290,7 @@ class _Reading:
             except CurationStateError as e:     # which overlay is theirs is not known then
                 self.stale("curation", "set", set_, None,
                            f"the units in use are of decision set {_short(set_)}, which cannot be "
-                           f"read ({_reason(e, self.path)})", _Repair(commands=_APPLY))
+                           f"read ({reason(e, self.path)})", _Repair(commands=_APPLY))
                 return
         try:
             overlay_of(self.path, units)
@@ -388,7 +389,7 @@ def _index_command(rec: dict) -> tuple[tuple[str], str]:
 def _no_snapshot(store_path: Path, e: Exception) -> Finding:
     """The finding of a store whose HEAD or snapshot cannot be read; `e` again when there is no
     store."""
-    head, snapshots = _head(store_path / "HEAD"), store_path / "snapshots"
+    head, snapshots = head_text(store_path / "HEAD"), store_path / "snapshots"
     if head is None and not snapshots.is_dir():
         raise e
     r = _Reading(store_path, "")
@@ -409,7 +410,7 @@ def _no_snapshot(store_path: Path, e: Exception) -> Finding:
 
 # -- files ----------------------------------------------------------------------------------------
 
-def _head(path: Path) -> str | None:
+def head_text(path: Path) -> str | None:
     """What a HEAD file names: None when there is no file, "" when it is empty or unreadable."""
     try:
         return path.read_bytes().decode("utf-8", "replace").strip()
@@ -453,7 +454,7 @@ def _shown(id_: str | None) -> str | None:
     return (id_ or "").encode("utf-8", "replace").decode()[:64].replace("`", "'") or None
 
 
-def _reason(e: Exception, store_path: Path) -> str:
+def reason(e: Exception, store_path: Path) -> str:
     """The message of an error, with paths as the store sees them: a report must not depend on
     how the store's path was written."""
     return str(e).replace(f"{store_path}/", "").replace(str(store_path), "the store").replace(

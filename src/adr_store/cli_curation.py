@@ -71,7 +71,8 @@ def _print_report(r: AuditReport) -> None:
     c = r.coverage
     owner, tier, due, reviewed = (_share(n, c.units) for n in (
         c.with_owner, c.with_tier, c.with_review_due, c.reviewed))
-    print(f"coverage {r.corpus or 'unknown'} on {r.as_of}, snapshot "
+    wide = "with" if r.include_superseded else "without"
+    print(f"coverage {r.corpus or 'unknown'} on {r.as_of}, {wide} superseded documents, snapshot "
           f"{r.snapshot[:12] or 'unknown'}: {c.units} units in force, {owner} with an owner, "
           f"{tier} with a tier, {due} with a review date, {reviewed} reviewed; "
           f"{c.expired_served} expired document(s) that default search still returns")
@@ -88,7 +89,7 @@ def _print_report(r: AuditReport) -> None:
         print(f"{check}: not run: {escaped(why)}")
     for what, ids in (("waived", r.waived), ("orphaned decisions", r.orphaned)):
         if ids:
-            print(f"{what}: {', '.join(i[:12] for i in ids)}")
+            print(f"{what}: {', '.join(escaped(i[:12]) for i in ids)}")
 
 
 def _share(part: int, whole: int) -> str:

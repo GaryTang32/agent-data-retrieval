@@ -13,10 +13,10 @@ spec §8).
 
 `move` writes the journal, then `MOVE`, `curation/HEAD`, `units/HEAD`, `graph/HEAD` and
 `base.json`, then deletes the journal. The journal is the commit point. While it exists every
-reader gets the old ids it names (`serving`), and the next writing command calls `recover`, which
-finishes the move, or undoes it when a build the move names is not there. The journal is on disk
-before the first HEAD moves, and the HEADs are on disk before it is deleted, so this also holds
-after a power failure.
+reader gets the old ids it names (`serving`), and the next command that moves a HEAD calls
+`recover`, which finishes the move, or undoes it when a build the move names is not there. The
+journal is on disk before the first HEAD moves, and the HEADs are on disk before it is deleted, so
+this also holds after a power failure.
 
 Every move has its own token, on disk in `MOVE` before its first HEAD, so a reader can tell that
 moves ran while it read even when they left the files as they were (`read_state`). An undo leaves
@@ -343,8 +343,8 @@ def move(store_path: Path, new: Ids, base: Base | None) -> None:
 
 def recover(store_path: Path) -> Literal["none", "finished", "undone"]:
     """Settle a move that was stopped: finish it when every manifest it moves to is there,
-    otherwise restore the old ids. Waits for a running `move` to end. Every command that writes
-    calls this first."""
+    otherwise restore the old ids. Waits for a running `move` to end. Every command that
+    moves a HEAD calls this first."""
     if not _dir(store_path).is_dir():
         return "none"
     with _writing(store_path):

@@ -38,8 +38,8 @@ class AuditCtx:
     of the tables in force; with `docs`, only those of these documents. `duplicate_keys` are the
     rows that a table of `value_conflict` rejected because an earlier one had their key (table ->
     `{doc_id, key}`); `golden` the items of the corpus's golden file, all of them whatever `docs`
-    says (only a steward's audit shows `stale_golden`), and `golden_missing` whether there is no
-    such file."""
+    says (only a steward's audit shows `stale_golden`), `golden_missing` whether there is no such
+    file, and `golden_error` why one that is there cannot be read (its items are then none)."""
 
     store: Store
     corpus: str
@@ -52,12 +52,16 @@ class AuditCtx:
     duplicate_keys: dict[str, list[dict]] = field(default_factory=dict)
     golden: list[dict] = field(default_factory=list)
     golden_missing: bool = False
+    golden_error: str | None = None
     _texts: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 CheckFn = Callable[[AuditCtx], list[Finding]]
 CHECKS: dict[Check, CheckFn] = {}      # filled by each check module
 STEWARD_ONLY: tuple[Check, ...] = ("stale_part", "stale_golden")   # shown to no one else
+# what reading a damaged file of a store raises: the store's own error, or that of a file which is
+# not there, holds no JSON, or holds JSON of another shape
+UNREADABLE = (StoreError, OSError, ValueError, KeyError, TypeError, AttributeError)
 QUOTE_MAX = 400     # characters quoted of a whole unit, which can be a whole paper
 
 
@@ -70,8 +74,9 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
     `config/curation.json` names for the corpus); one that is absent is reported by
     `golden_missing`. Refuses (StoreError) a store without units, a units build
     that does not load, and one whose overlay is missing or another: the dates of the units and of
-    the documents would then disagree, and most findings would be false. A damaged golden file and
-    a table report that cannot be read are refused too: the check that reads them would be silent.
+    the documents would then disagree, and most findings would be false. A table report that cannot
+    be read is refused too: the check that reads it would be silent. A golden file that cannot be
+    read stops only `stale_golden` (`golden_error`).
 
     A version's envelope names its neighbours in the chain whether or not `docs` holds them;
     access is given by chain (`acl.assign`), so a caller's documents hold a chain's versions all
@@ -89,7 +94,11 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
         tables = {t.table: [r for r in tables_overlay.load_rows(store_path, tm, t.table)
                             if docs is None or r.doc_id in docs] for t in tm.tables}
         duplicate_keys = _duplicate_keys(Path(store_path), tm, docs)
-    items = _golden_items(m.corpus, golden)
+    items, golden_error = None, None
+    try:
+        items = _golden_items(m.corpus, golden)
+    except StoreError as e:
+        golden_error = str(e)
     return AuditCtx(
         store=Store.open(store_path, m.snapshot), corpus=m.corpus,
         units=[u for u in units_overlay.load_units(store_path, m)
@@ -97,7 +106,8 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
         envelopes={d: e for d, e in ({} if overlay is None else overlay.records).items()
                    if docs is None or d in docs},
         docs=docs, as_of=as_of, include_superseded=include_superseded, tables=tables,
-        duplicate_keys=duplicate_keys, golden=items or [], golden_missing=items is None)
+        duplicate_keys=duplicate_keys, golden=items or [],
+        golden_missing=items is None and golden_error is None, golden_error=golden_error)
 
 
 def _duplicate_keys(store_path: Path, m: Manifest, docs: frozenset[str] | None
@@ -129,7 +139,9 @@ def _duplicate_keys(store_path: Path, m: Manifest, docs: frozenset[str] | None
 
 def _golden_items(corpus: str, path: Path | None) -> list[dict] | None:
     """The items of a golden file (None: that of the corpus), or None when there is no such file.
-    Each has an `id` of its own and `evidence`, quoted spans of documents."""
+    Each has an `id` of its own and `evidence`, quoted spans of documents. An error names the
+    corpus's file as the config does, not by where this repository lies."""
+    name = path
     if path is None:
         name = config.curation_config().golden.get(corpus)
         if name is None:
@@ -140,7 +152,8 @@ def _golden_items(corpus: str, path: Path | None) -> list[dict] | None:
     except FileNotFoundError:
         return None
     except (OSError, UnicodeDecodeError) as e:
-        raise StoreError(f"{path}: the golden file cannot be read: {e}") from e
+        raise StoreError(f"{name}: the golden file cannot be read "
+                         f"({e.strerror if isinstance(e, OSError) else e})") from e
     out: dict[str, dict] = {}
     for n, line in enumerate(text.split("\n"), 1):      # a string may hold U+2028: no splitlines()
         if not line.strip():
@@ -154,7 +167,7 @@ def _golden_items(corpus: str, path: Path | None) -> list[dict] | None:
                     for d, start, end, quote in spans):
                 raise ValueError("its id is not its own, or a span of its evidence is none")
         except (ValueError, KeyError, TypeError) as e:
-            raise StoreError(f"{path}:{n}: not a golden item ({type(e).__name__}: {e})") from e
+            raise StoreError(f"{name}:{n}: not a golden item ({type(e).__name__}: {e})") from e
         out[item["id"]] = item
     return list(out.values())
 

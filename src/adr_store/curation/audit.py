@@ -11,15 +11,16 @@ the store itself is for its stewards and the operator only: `ids`, `orphaned`, t
 A store that cannot be read is what an audit is for: a steward or the operator then gets the
 `stale_part` findings, which need only the store's files, and `not_run` names every other check
 with the reason. Anyone else gets one refusal for every such fault (`AuditRefused`), which names
-none. An audit reads the ids in force once (`state.serving`) and changes no HEAD, not even with
-`save_audit`, so it does not settle a stopped move (`state.recover`)."""
+none. The whole report is of one state of the store: when a HEAD moves while it is read, it is read
+again. An audit moves no HEAD itself, not even with `save_audit`, so it does not settle a stopped
+move (`state.recover`)."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
-from collections.abc import Sequence
+import re
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
@@ -37,15 +38,23 @@ from adr_store.curation.checks import (
     load_audit_ctx,
     parts,
 )
-from adr_store.curation.model import Check, Finding, canonical, read_stewards
-from adr_store.curation.state import CURATION_DIR, Ids, load_set, serving
+from adr_store.curation.checks.common import UNREADABLE
+from adr_store.curation.model import Check, Finding, Proposal, canonical, read_stewards
+from adr_store.curation.state import (
+    CURATION_DIR,
+    CurationStateError,
+    Ids,
+    load_set,
+    read_state,
+    serving,
+)
+from adr_store.records import _HEX64
 from adr_store.store import Store, StoreError, _write_once
 from adr_store.tables import overlay as tables_overlay
 
 REFUSED = ("this store cannot be audited for you now, or there is none here; a steward's or the "
            "operator's audit says why")
-_NO_GOLDEN = Path(os.devnull)       # read in place of the golden file when no one asks for it
-_UNREADABLE = (StoreError, OSError, ValueError, KeyError)     # what reading a damaged store raises
+_TRIES = 3
 
 
 class AuditRefused(StoreError):
@@ -70,11 +79,13 @@ class Coverage(_Part):
 
 class AuditReport(_Part):
     """`checks` are those that ran; `waived` the findings they gave that a waiver of the decision
-    set in force hides. An unknown `corpus`, `snapshot` or `view` is empty."""
+    set in force hides; `not_run` says why a check did not run, or why `orphaned` could not be
+    read. An unknown `corpus`, `snapshot` or `view` is empty."""
 
     format_version: Literal["0.1"]
     corpus: str
     as_of: date
+    include_superseded: bool
     snapshot: str
     ids: dict[str, str | None]
     view: str
@@ -107,7 +118,7 @@ def caller_of(store_path: Path, as_user: str | None) -> Caller:
         store = Store.open(store_path)
         access = acl.resolve(store.path, as_user, store.snapshot_id)
         split = acl.split_chain(acl.chains(store), access.docs)
-    except _UNREADABLE as e:
+    except UNREADABLE as e:
         raise AuditRefused(REFUSED) from e
     if split is not None:
         raise acl.AclDenied("F1", f"the ACL snapshot {access.acl_snapshot[:12]} splits a chain "
@@ -128,56 +139,85 @@ class _Loaded:
     ctx: AuditCtx
     snapshot: str
     view: str
-    ids: dict[str, str | None]
-    waivers: frozenset[str]     # the findings that waivers in force name
-    orphaned: list[str]
+    ids: Ids
+    tables: str | None
+    waivers: list[Proposal]     # of the decision set in force
 
 
 def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, as_of: date,
           checks: Sequence[Check] | None = None, include_superseded: bool = False) -> AuditReport:
     """The report of `checks` (default: all the caller may see) on `docs` (None: every document),
     as of `as_of`. AuditRefused for a check of `STEWARD_ONLY`, or a store that cannot be read
-    (module docstring), unless `steward`; StoreError for a path without a store."""
-    store_path = Path(store_path)
+    (module docstring), unless `steward`; for anyone when the store changes during each of
+    `_TRIES` readings. StoreError for a path without a store."""
+    # one spelling of the path: the reasons leave it out, and must not take "." for it
+    store_path = Path(store_path).resolve()
     wanted = [c for c in get_args(Check) if (steward or c not in STEWARD_ONLY)
               and (checks is None or c in checks)]
     if checks is not None and (hidden := sorted(set(checks) - set(wanted))):
         raise AuditRefused(f"shown to stewards only: {', '.join(hidden)}")
-    stale = parts.stale_parts(store_path) if steward else []
-    try:
-        got = _load(store_path, docs, steward, as_of, include_superseded, wanted)
-    except _UNREADABLE as e:
+    for _ in range(_TRIES):
+        state = _state(store_path)
+        stale = parts.stale_parts(store_path) if steward else []
+        got: _Loaded | Exception
+        try:
+            got = _load(store_path, docs, steward, as_of, include_superseded)
+        except UNREADABLE as e:
+            got = e
+        if _state(store_path) == state:
+            break
+    else:
+        raise AuditRefused(f"the store changed during each of {_TRIES} readings; run the audit "
+                           f"again")
+    if isinstance(got, Exception):
         if not steward:
-            raise AuditRefused(REFUSED) from e
-        return _unread(store_path, docs, as_of, stale, wanted, _reason(e, store_path))
+            raise AuditRefused(REFUSED) from got
+        return _unread(store_path, docs, as_of, include_superseded, stale, wanted,
+                       _reason(got, store_path))
     findings: list[Finding] = []
     not_run: dict[str, str] = {}
     for c in wanted:
-        if c == "stale_golden" and got.ctx.golden_missing:
-            not_run[c] = f"there is no golden file for {got.ctx.corpus} (config/curation.json)"
+        if c == "stale_golden" and (why := _no_golden(got.ctx)) is not None:
+            not_run[c] = why
             continue
         try:
             findings += stale if c == "stale_part" else CHECKS[c](got.ctx)
-        except _UNREADABLE as e:        # a text that no manifest names is damaged
+        except UNREADABLE as e:         # a text that no manifest names is damaged
             if not steward:
                 raise AuditRefused(REFUSED) from e
             not_run[c] = _reason(e, store_path)
+    orphaned: list[str] = []
+    if steward:
+        try:
+            orphaned = _orphaned(store_path, got.ids)
+        except StoreError as e:
+            not_run["orphaned"] = _reason(e, store_path)
+    waived = _waived(findings, got.waivers, None if steward else docs)
     return AuditReport(
-        format_version="0.1", corpus=got.ctx.corpus, as_of=as_of, snapshot=got.snapshot,
-        ids=got.ids, view=got.view, checks=[c for c in wanted if c not in not_run],
-        coverage=_coverage(got.ctx),
-        findings=_sorted(f for f in findings if f.finding_id not in got.waivers),
-        waived=sorted({f.finding_id for f in findings} & got.waivers), orphaned=got.orphaned,
-        not_run=not_run)
+        format_version="0.1", corpus=got.ctx.corpus, as_of=as_of,
+        include_superseded=include_superseded, snapshot=got.snapshot,
+        ids=asdict(got.ids) | {"tables": got.tables} if steward else {}, view=got.view,
+        checks=[c for c in wanted if c not in not_run], coverage=_coverage(got.ctx),
+        findings=_sorted(f for f in findings if f.finding_id not in waived),
+        waived=sorted(waived), orphaned=orphaned, not_run=not_run)
+
+
+def _state(store_path: Path) -> tuple:
+    """What differs once a HEAD that an audit reads has moved. The token of the last move is in it:
+    two moves can leave the HEADs as they were."""
+    named = [parts.head_text(store_path / p) for p in ("HEAD", "tables/HEAD", "curation/MOVE")]
+    try:
+        return (*named, read_state(store_path))
+    except CurationStateError:
+        return (*named, None)
 
 
 def _load(store_path: Path, docs: frozenset[str] | None, steward: bool, as_of: date,
-          include_superseded: bool, wanted: list[Check]) -> _Loaded:
+          include_superseded: bool) -> _Loaded:
     store = Store.open(store_path)
     ids = serving(store_path, store.snapshot_id)
     ctx = load_audit_ctx(store_path, docs=docs, as_of=as_of, ids=ids,
-                         include_superseded=include_superseded,
-                         golden=None if "stale_golden" in wanted else _NO_GOLDEN)
+                         include_superseded=include_superseded)
     if not steward and ctx.store.snapshot_id != store.snapshot_id:
         raise StoreError("the units in use are of another snapshot than the store's: no tool "
                          "reads them, and the caller's access is known for the store's only")
@@ -186,25 +226,33 @@ def _load(store_path: Path, docs: frozenset[str] | None, steward: bool, as_of: d
                          "snapshot of the units in use holds them")
     return _Loaded(
         ctx=ctx, snapshot=store.snapshot_id,
-        view=acl.view_id(store.doc_ids() if docs is None else docs),
-        ids=asdict(ids) | {"tables": tables_overlay.read_head(store_path)} if steward else {},
-        waivers=_waivers(store_path, ids, None if steward else docs),
-        orphaned=_orphaned(store_path, ids) if steward else [])
+        view=acl.view_id(store.doc_ids() if docs is None else docs), ids=ids,
+        tables=tables_overlay.read_head(store_path),
+        waivers=[] if ids.curation is None else [
+            p for p in load_set(store_path, ids.curation).proposals if p.kind == "waive"])
 
 
-def _unread(store_path: Path, docs: frozenset[str] | None, as_of: date, stale: list[Finding],
-            wanted: list[Check], reason: str) -> AuditReport:
+def _no_golden(ctx: AuditCtx) -> str | None:
+    """Why there are no golden items to check, if so."""
+    if ctx.golden_missing:
+        return f"there is no golden file for {ctx.corpus} (config/curation.json)"
+    return ctx.golden_error
+
+
+def _unread(store_path: Path, docs: frozenset[str] | None, as_of: date, include_superseded: bool,
+            stale: list[Finding], wanted: list[Check], reason: str) -> AuditReport:
     """The report of a store that does not load: its stale parts, whatever checks were asked for,
     since they say what is wrong."""
     try:
         store = Store.open(store_path)
         snapshot, held = store.snapshot_id, store.doc_ids()
-    except _UNREADABLE:
+    except UNREADABLE:
         snapshot, held = "", None
     seen = docs if docs is not None else held
     return AuditReport(
-        format_version="0.1", corpus="", as_of=as_of, snapshot=snapshot, ids={},
-        view="" if seen is None else acl.view_id(seen), checks=["stale_part"],
+        format_version="0.1", corpus="", as_of=as_of, include_superseded=include_superseded,
+        snapshot=snapshot, ids={}, view="" if seen is None else acl.view_id(seen),
+        checks=["stale_part"],
         coverage=Coverage(units=0, with_owner=0, with_tier=0, with_review_due=0, reviewed=0,
                           expired_served=0),
         findings=_sorted(stale), waived=[], orphaned=[],
@@ -225,15 +273,21 @@ def _coverage(ctx: AuditCtx) -> Coverage:
                            and admits(e, default) for e in ctx.envelopes.values()))
 
 
-def _waivers(store_path: Path, ids: Ids, docs: frozenset[str] | None) -> frozenset[str]:
-    """The findings waived by the set in force. With `docs`, only by the waivers whose evidence
-    lies in them: a proposal is visible to who sees all its evidence (§9), and one that is not
-    must not show by hiding a finding."""
-    if ids.curation is None:
-        return frozenset()
-    return frozenset(p.target["finding_id"] for p in load_set(store_path, ids.curation).proposals
-                     if p.kind == "waive"
-                     and (docs is None or all(s.doc_id in docs for s in p.evidence)))
+def _waived(findings: list[Finding], waivers: list[Proposal], docs: frozenset[str] | None
+            ) -> set[str]:
+    """The ids of the findings that a waiver hides. With `docs`, only a waiver whose evidence lies
+    in them counts: a proposal is visible to who sees all its evidence (§9), and one that is not
+    must not show by hiding a finding. One without evidence does not say which documents it was
+    decided on; it counts when its finding is about one document, which they see. For a finding of
+    a group it does not, whether or not a member is hidden, so that this tells them nothing."""
+    about = {f.finding_id: f.subject.get("doc_id") for f in findings}
+    out = set()
+    for p in waivers:
+        id_ = p.target.get("finding_id")
+        if isinstance(id_, str) and id_ in about and (docs is None or (
+                {s.doc_id for s in p.evidence} or {about[id_]}) <= docs):
+            out.add(id_)
+    return out
 
 
 def _orphaned(store_path: Path, ids: Ids) -> list[str]:
@@ -241,29 +295,37 @@ def _orphaned(store_path: Path, ids: Ids) -> list[str]:
     in `curation/reports/<units_id[:16]>.json`; none when there is no such file."""
     path = store_path / CURATION_DIR / "reports" / f"{ids.units[:16]}.json"
     try:
-        return sorted(o["pid"] for o in json.loads(path.read_bytes()))
+        listed = json.loads(path.read_bytes())
+        if not isinstance(listed, list) or not all(
+                re.fullmatch(_HEX64, o["pid"]) for o in listed):
+            raise ValueError("a proposal id is missing or is none")
+        return sorted(o["pid"] for o in listed)
     except FileNotFoundError:
         return []
-    except (OSError, ValueError, KeyError, TypeError) as e:
+    except UNREADABLE as e:
         raise StoreError(f"{path} is not a list of orphaned proposals "
                          f"({type(e).__name__}: {e})") from e
 
 
-def _sorted(findings) -> list[Finding]:
+def _sorted(findings: Iterable[Finding]) -> list[Finding]:
     return sorted(findings, key=lambda f: (f.check, f.finding_id))
 
 
 def _reason(e: Exception, store_path: Path) -> str:
-    text = parts._reason(e, store_path)
+    text = parts.reason(e, store_path)
     return text if isinstance(e, StoreError) else f"{type(e).__name__}: {text}"
 
 
 # -- saving ----------------------------------------------------------------------------------------
 
 def save_audit(store_path: Path, r: AuditReport) -> Path:
-    """Write the report once under the hash of its bytes; its path."""
+    """Write the report once under the hash of its bytes; its path. StoreError when it cannot be
+    written, or the file holds other bytes."""
     data = canonical(r)
     path = (Path(store_path) / CURATION_DIR / "audits"
             / f"{hashlib.sha256(data).hexdigest()[:16]}.json")
-    _write_once(path, data)
+    try:
+        _write_once(path, data)
+    except OSError as e:
+        raise StoreError(f"{path} could not be written: {e.strerror or e}") from e
     return path

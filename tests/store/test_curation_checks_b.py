@@ -1326,7 +1326,7 @@ def test_the_golden_file_of_the_corpus_is_read(gov_store, monkeypatch, tmp_path)
     path.write_text("".join(json.dumps(i, ensure_ascii=False) + "\n\n" for i in lines), "utf-8")
     monkeypatch.setattr(cc, "GOLDEN_ROOT", tmp_path)
     ctx = load_audit_ctx(gov_store.path, docs=None, as_of=cf.AS_OF)
-    assert ctx.golden == lines and not ctx.golden_missing
+    assert ctx.golden == lines and not ctx.golden_missing and ctx.golden_error is None
     assert [f.subject["item_id"] for f in run("stale_golden", ctx)] == ["z"]
     assert load_audit_ctx(gov_store.path, docs=None, as_of=cf.AS_OF,
                           golden=tmp_path / "none.jsonl").golden_missing
@@ -1340,11 +1340,16 @@ def test_the_golden_file_of_the_corpus_is_read(gov_store, monkeypatch, tmp_path)
                                       {"doc_id": A, "char_start": 0, "char_end": 1}]}),
                                   json.dumps(item("a", said(A, None))),
                                   json.dumps(item("ok"))])
-def test_a_damaged_golden_file_is_refused_by_line(line, gov_store, tmp_path):
+def test_a_damaged_golden_file_is_named_by_line_and_stops_nothing_else(line, gov_store, tmp_path):
     path = tmp_path / "items.jsonl"
     path.write_text(json.dumps(item("ok")) + "\n" + line + "\n")        # the last repeats the id
-    with pytest.raises(StoreError, match=r"items\.jsonl:2: "):
-        load_audit_ctx(gov_store.path, docs=None, as_of=cf.AS_OF, golden=path)
+    ctx = load_audit_ctx(gov_store.path, docs=None, as_of=cf.AS_OF, golden=path)
+    assert re.search(r"items\.jsonl:2: ", ctx.golden_error)
+    assert ctx.golden == [] and not ctx.golden_missing and ctx.units
+    path.unlink()
+    path.mkdir()
+    ctx = load_audit_ctx(gov_store.path, docs=None, as_of=cf.AS_OF, golden=path)
+    assert "cannot be read" in ctx.golden_error and not ctx.golden_missing
 
 
 def test_planted_golden_items_are_items(store_copy):
