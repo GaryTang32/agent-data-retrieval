@@ -32,19 +32,17 @@ from adr_store.curation.model import (
 from adr_store.curation.proposals import (
     LOCK,
     NEXT,
-    CurationError,
     Entry,
-    View,
     all_entries,
-    check,
     entries,
     find,
     log_path,
-    open_store,
-    reading,
     timestamp,
 )
+from adr_store.curation.rules import check
+from adr_store.curation.shape import CurationError
 from adr_store.curation.state import _bytes, _sync, writing
+from adr_store.curation.view import View, open_store, reading
 
 
 def decide(store_path: Path, caller: Caller, pid: str,

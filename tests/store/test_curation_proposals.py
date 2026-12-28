@@ -17,6 +17,7 @@ from adr_store.curation import audit as ca
 from adr_store.curation import decide as cd
 from adr_store.curation import model as cm
 from adr_store.curation import proposals as cp
+from adr_store.curation import view as cv
 from adr_store.curation.audit import Caller, caller_of
 from adr_store.curation.checks import CHECKS, load_audit_ctx
 from adr_store.curation.decide import approved_set, decide
@@ -349,7 +350,7 @@ def test_same_content_from_another_proposer_returns_the_open_id(valid, path):
 
 def test_an_identical_proposal_that_the_proposer_cannot_see_is_not_told(valid, path, monkeypatch):
     first = propose(path, caller_of(path, ANN), valid["retire"])
-    monkeypatch.setattr(cp.View, "shows", lambda self, p: p.proposer != ANN)
+    monkeypatch.setattr(cv.View, "shows", lambda self, p: p.proposer != ANN)
     again = by(valid["retire"], BOB)
     assert propose(path, caller_of(path, BOB), again) == cm.proposal_id(again) != first
 
@@ -638,7 +639,7 @@ def test_approval_checks_the_proposal_again(valid, path, monkeypatch):
     p = valid["waive"]
     pid = propose(path, caller_of(path, ANN), p)
     end = propose(path, caller_of(path, ANN), valid["set_end"])
-    real, steward = cp.load_audit_ctx, caller_of(path, STEWARD)
+    real, steward = cv.load_audit_ctx, caller_of(path, STEWARD)
 
     def load(*args, **kw):
         ctx = real(*args, **kw)
@@ -647,7 +648,7 @@ def test_approval_checks_the_proposal_again(valid, path, monkeypatch):
             if u.type == "rule_card" else u for u in ctx.units]
         return ctx
 
-    monkeypatch.setattr(cp, "load_audit_ctx", load)
+    monkeypatch.setattr(cv, "load_audit_ctx", load)
     assert "no finding" in refusal(decide, path, steward, pid, "approve", "", NOW)
     decide(path, steward, pid, "reject", "gone", NOW)
     decide(path, steward, end, "approve", "", NOW)
@@ -977,7 +978,7 @@ def test_access_to_another_snapshot_is_refused(call, valid, path):
 @pytest.mark.parametrize("call", ["propose", "decide"])
 def test_an_ingest_during_the_checks_is_refused(call, valid, path, monkeypatch):
     pid = propose(path, caller_of(path, ANN), valid["retire"])
-    caller, real = caller_of(path, STEWARD), cp.load_audit_ctx
+    caller, real = caller_of(path, STEWARD), cv.load_audit_ctx
     after = []
 
     def load(*a, **kw):
@@ -987,7 +988,7 @@ def test_an_ingest_during_the_checks_is_refused(call, valid, path, monkeypatch):
             after.append(tree(path))
         return got
 
-    monkeypatch.setattr(cp, "load_audit_ctx", load)
+    monkeypatch.setattr(cv, "load_audit_ctx", load)
     with pytest.raises(acl.AclDenied) as e:
         _calls(path, pid, valid["set_end"])[call](caller)
     assert e.value.code == "F2"

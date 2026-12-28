@@ -22,6 +22,7 @@ from adr_store.curation.audit import AuditReport, Caller
 from adr_store.curation.decide import decide
 from adr_store.curation.model import Check, Finding, Kind, Proposal, Span, proposal_id
 from adr_store.curation.proposals import CurationError, Entry, Status, escaped
+from adr_store.curation.view import reading
 
 AS_HELP = ("run as this user principal (e.g. user:acme-0) with the ACL enforced, as `adr search` "
            "does: on the caller's documents only, and refused when the ACL snapshot is missing, "
@@ -160,7 +161,7 @@ def _list(a: argparse.Namespace) -> int:
 def _show(a: argparse.Namespace) -> int:
     caller = audit_mod.caller_of(a.store, a.as_user)
     e = proposals.find(proposals.entries(a.store, caller), a.id)
-    with proposals.reading(caller):
+    with reading(caller):
         before, after = proposals.before_after(a.store, e.proposal)
         note = proposals.effect_note(a.store, e.proposal)
     _print_entry(e, before, after, note)
