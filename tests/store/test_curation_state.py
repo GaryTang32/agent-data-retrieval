@@ -6,6 +6,7 @@ import hashlib
 import subprocess
 import sys
 import threading
+from itertools import combinations_with_replacement
 
 import pytest
 
@@ -76,8 +77,28 @@ class Case:
         self.base = Base(SNAP, self.old.units, self.old.graph)
 
     def files(self) -> dict[str, bytes]:
-        return {str(p.relative_to(self.s)): p.read_bytes()
-                for p in sorted(self.s.rglob("*")) if p.is_file()}
+        """Every file but the two that outlive a move: its token and the lock."""
+        return {rel: p.read_bytes() for p in sorted(self.s.rglob("*")) if p.is_file()
+                and (rel := str(p.relative_to(self.s))) not in ("curation/MOVE", "curation/lock")}
+
+    def token(self) -> bytes:
+        return (self.s / "curation" / "MOVE").read_bytes()
+
+    def apply(self) -> None:
+        move(self.s, self.new, self.base)
+
+    def withdraw(self) -> None:
+        move(self.s, self.old, None)
+
+    def undo(self) -> None:
+        """Recover from a stopped apply whose graph build is gone; the build is put back."""
+        manifest = self.s / "graph" / "builds" / self.new.graph / "manifest.json"
+        data = manifest.read_bytes()
+        manifest.unlink()
+        try:
+            assert recover(self.s) == "undone"
+        finally:
+            manifest.write_bytes(data)
 
 
 @pytest.fixture
@@ -218,6 +239,35 @@ def test_move_sets_all_three_heads_and_the_base(case):
     assert not journal(case.s).exists() and recover(case.s) == "none"
 
 
+def test_each_move_leaves_its_own_token(case):
+    tokens = []
+    for go in (case.apply, case.withdraw, case.apply):
+        go()
+        tokens.append(case.token())
+    stopped_move(3, case.s, case.old, None)
+    tokens.append(case.token())
+    assert recover(case.s) == "finished" and case.token() == tokens[-1]
+    assert len(set(tokens)) == 4
+
+
+def test_an_undone_move_leaves_its_token_not_the_earlier_one(case):
+    case.apply()
+    case.withdraw()
+    earlier = case.token()
+    for steps in (1, 3):                # stopped before, and after, it wrote its token
+        stopped_move(steps, case.s, case.new, case.base)
+        case.undo()
+        assert serving(case.s) == case.old and case.token() != earlier
+        earlier = case.token()
+
+
+def test_a_set_without_a_base_is_refused(case):
+    before = case.files()
+    with pytest.raises(CurationStateError, match="base"):
+        move(case.s, case.new, None)
+    assert case.files() == before
+
+
 def test_moving_back_restores_the_store_byte_for_byte(case):
     before = case.files()
     move(case.s, case.new, case.base)
@@ -255,7 +305,7 @@ def test_move_over_an_unfinished_move_is_refused(case):
     assert case.files() == before
 
 
-@pytest.mark.parametrize("stop_after", range(6))  # steps done before the process dies
+@pytest.mark.parametrize("stop_after", range(7))  # steps done before the process dies
 @pytest.mark.parametrize("direction", ["apply", "withdraw"])
 def test_stop_at_each_step_serves_old_ids_then_recovers(stop_after, direction, case):
     old, new, old_base, new_base = case.old, case.new, None, case.base
@@ -275,19 +325,19 @@ def test_stop_at_each_step_serves_old_ids_then_recovers(stop_after, direction, c
     assert not journal(case.s).exists() and recover(case.s) == "none"
 
 
-def test_a_move_has_the_six_steps_the_stop_test_covers(case):
+def test_a_move_has_the_seven_steps_the_stop_test_covers(case):
     with pytest.MonkeyPatch.context() as m:
         done = stop_before(m, 99)
         move(case.s, case.new, case.base)
-    assert len(done) == 6
-    assert done[1:] == ["HEAD", "HEAD", "HEAD", "base.json", "journal.json"]
+    assert len(done) == 7
+    assert done[1:] == ["MOVE", "HEAD", "HEAD", "HEAD", "base.json", "journal.json"]
 
 
 @pytest.mark.parametrize("part", ["curation", "units", "graph"])
 @pytest.mark.parametrize("damage", ["missing", "altered"])
 def test_recover_undoes_when_a_new_manifest_is_missing(part, damage, case):
     before = case.files()
-    stopped_move(5, case.s, case.new, case.base)      # every HEAD moved, journal still there
+    stopped_move(6, case.s, case.new, case.base)      # every HEAD moved, journal still there
     path = {"curation": case.s / "curation" / "sets" / f"{case.new.curation}.json",
             "units": case.s / "units" / SNAP / f"units-{case.new.units[:16]}.json",
             "graph": case.s / "graph" / "builds" / case.new.graph / "manifest.json"}[part]
@@ -302,15 +352,51 @@ def test_recover_undoes_when_a_new_manifest_is_missing(part, damage, case):
             == {k: v for k, v in before.items() if k != changed})
 
 
-@pytest.mark.parametrize("stop_after", range(5))
-def test_recover_that_is_stopped_can_run_again(stop_after, case):
-    stopped_move(2, case.s, case.new, case.base)
+@pytest.mark.parametrize("stop_after", range(6))      # of the six steps with a journal in place
+@pytest.mark.parametrize("outcome", ["finished", "undone"])
+def test_recover_that_is_stopped_can_run_again(outcome, stop_after, case):
+    stopped_move(4, case.s, case.new, case.base)
+    if outcome == "undone":
+        (case.s / "graph" / "builds" / case.new.graph / "manifest.json").unlink()
     with pytest.MonkeyPatch.context() as m:
         stop_before(m, stop_after)
         with pytest.raises(Stop):
             recover(case.s)
-    assert serving(case.s) == case.old
-    assert recover(case.s) == "finished" and serving(case.s) == case.new
+    assert serving(case.s) == case.old and read_base(case.s) is None
+    assert recover(case.s) == outcome
+    assert (serving(case.s), read_base(case.s)) == (
+        (case.new, case.base) if outcome == "finished" else (case.old, None))
+    assert not journal(case.s).exists()
+
+
+def test_recover_waits_for_a_running_move(case):
+    """The move, in this process, is paused after `curation/HEAD`; `recover` runs in another."""
+    code = ("import pathlib, sys\nfrom adr_store.curation import state\n"
+            "print('ready', flush=True)\nprint(state.recover(pathlib.Path(sys.argv[1])))")
+    other = []
+
+    def pause(path, data, real=st.write_atomic):
+        real(path, data)
+        if path == case.s / "curation" / "HEAD":
+            p = subprocess.Popen([sys.executable, "-c", code, str(case.s)],
+                                 stdout=subprocess.PIPE, text=True)
+            other.append(p)
+            assert p.stdout.readline() == "ready\n"
+            with pytest.raises(subprocess.TimeoutExpired):
+                p.wait(timeout=1)
+            assert journal(case.s).exists()
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(st, "write_atomic", pause)
+        try:
+            case.apply()
+            out, _ = other[0].communicate(timeout=60)
+        finally:
+            for p in other:
+                p.kill()
+                p.wait()
+    assert out == "none\n" and other[0].returncode == 0
+    assert serving(case.s) == case.new
 
 
 def test_journal_is_durable_before_a_head_moves_and_is_deleted_last(case, monkeypatch):
@@ -328,9 +414,11 @@ def test_journal_is_durable_before_a_head_moves_and_is_deleted_last(case, monkey
         monkeypatch.setattr(st, f, log(f, getattr(st, f)))
     move(case.s, case.new, case.base)
     # the journal's bytes are on disk before it gets its name, and its name before any HEAD moves
-    assert events[:5] == [("write_atomic", "curation/journal.json.part"),
+    assert events[:8] == [("write_atomic", "curation/journal.json.part"),
                           ("_sync", "curation/journal.json.part"), ("_sync", "curation"),
-                          ("_sync", "."), ("write_atomic", "curation/HEAD")]
+                          ("_sync", "."), ("write_atomic", "curation/MOVE"),
+                          ("_sync", "curation/MOVE"), ("_sync", "curation"),
+                          ("write_atomic", "curation/HEAD")]
     gone = events.index(("_remove", "curation/journal.json"))
     for rel in ("curation/HEAD", "units/HEAD", "graph/HEAD", "curation/base.json"):
         at = events.index(("write_atomic", rel))
@@ -340,42 +428,90 @@ def test_journal_is_durable_before_a_head_moves_and_is_deleted_last(case, monkey
     assert len(synced) == sum(e[0] == "_sync" for e in events)
 
 
-def test_reading_interleaved_with_a_move_at_every_point_is_never_a_mix(case):
-    """A reading opens at most 11 files when nothing moves. Do the first `steps` of a move just
-    before it opens file `at`, and the rest before file `then`, for every combination."""
-    real, todo, opened = st._bytes, {}, [0]
+# A reading that no move disturbs opens 13 files: 0 journal, 1 token, 2-5 files (the three HEADs
+# and the base), 6 journal, 7-10 files, 11 token, 12 journal.
+READS = 13
+
+
+def read_during(case, plan) -> tuple[Ids, Base | None]:
+    """`_state`, with each (n, action) of `plan` done just before it opens file number n."""
+    real, opened = st._bytes, 0
 
     def read(path):
-        opened[0] += 1
-        if act := todo.pop(opened[0] - 1, None):
-            held, st._bytes = st._bytes, real       # the mover's own reads are not counted
-            try:
-                for f in act:
-                    f()
-            finally:
-                st._bytes = held
+        nonlocal opened
+        n, opened = opened, opened + 1
+        st._bytes = real                # the actions' own reads are not counted
+        try:
+            for at, action in plan:
+                if at == n:
+                    action()
+        finally:
+            st._bytes = read
         return real(path)
 
+    st._bytes = read
+    try:
+        return st._state(case.s)
+    finally:
+        st._bytes = real
+
+
+def test_undisturbed_reading_opens_the_files_the_plans_count_on(case, monkeypatch):
+    opened, real = [], st._bytes
+    monkeypatch.setattr(st, "_bytes", lambda p: opened.append(p.name) or real(p))
+    serving(case.s)
+    files = ["HEAD", "HEAD", "HEAD", "base.json"]
+    assert opened == ["journal.json", "MOVE", *files, "journal.json", *files, "MOVE",
+                      "journal.json"]
+    assert len(opened) == READS
+
+
+def test_reading_interleaved_with_a_move_at_every_point_is_never_a_mix(case):
+    """The first `steps` of a move before one file of the reading, the rest, finished or undone by
+    `recover`, before a later one."""
     want = {(case.old, None), (case.new, case.base)}
     seen = set()
-    for at in range(11):
-        for steps in range(1, 7):
-            for then in range(at, 12) if steps < 6 else [at]:
-                todo.clear()
-                first = ((lambda n=steps: stopped_move(n, case.s, case.new, case.base))
-                         if steps < 6 else (lambda: move(case.s, case.new, case.base)))
-                todo.setdefault(at, []).append(first)
-                if steps < 6:
-                    todo.setdefault(then, []).append(lambda: recover(case.s))
-                opened[0] = 0
-                with pytest.MonkeyPatch.context() as m:
-                    m.setattr(st, "_bytes", read)
-                    got = st._state(case.s)
-                assert got in want, (at, steps, then)
+    for steps in range(1, 7):
+        def begin(n=steps):
+            stopped_move(n, case.s, case.new, case.base)
+        for at, then in combinations_with_replacement(range(READS), 2):
+            for end in (lambda: recover(case.s), case.undo):
+                got = read_during(case, [(at, begin), (then, end)])
+                assert got in want, (steps, at, then)
                 seen.add(got)
                 recover(case.s)
-                move(case.s, case.old, None)
+                case.withdraw()
     assert seen == want
+
+
+@pytest.mark.parametrize("at", [
+    (3, 7, 8),      # both readings: no curation id, but the new units, graph and base
+    (4, 7, 9),      # both readings: the old units with the new graph
+])
+def test_moves_that_leave_the_same_mix_twice_are_noticed(at, case):
+    plan = list(zip(at, (case.apply, case.withdraw, case.apply), strict=True))
+    assert read_during(case, plan) == (case.new, case.base)
+
+
+def test_three_moves_within_a_reading_are_never_a_mix(case):
+    want = {(case.old, None), (case.new, case.base)}
+    for at in combinations_with_replacement(range(READS), 3):
+        plan = list(zip(at, (case.apply, case.withdraw, case.apply), strict=True))
+        assert read_during(case, plan) in want, at
+        case.withdraw()
+
+
+def test_undone_moves_that_leave_the_same_mix_twice_are_noticed(case):
+    """Both readings find the new units with the old graph: a move stopped after `units/HEAD` and
+    undone, twice. Putting the earlier token back on an undo would hide both."""
+    def begin():
+        stopped_move(4, case.s, case.new, case.base)
+
+    case.apply()
+    case.withdraw()
+    # curation/HEAD is read before each move begins, so it says "none" both times
+    plan = [(3, begin), (6, case.undo), (8, begin), (11, case.undo)]
+    assert read_during(case, plan) == (case.old, None)
 
 
 def test_reader_racing_a_move_never_sees_a_mix(case):

@@ -5,16 +5,24 @@ spec §8).
     <store>/curation/HEAD                        the curation id in force
     <store>/curation/base.json                   the snapshot the set was applied to, and the
                                                  uncurated units and graph it was applied from
-    <store>/curation/journal.json                only during a move: the old and new ids and bases
+    <store>/curation/journal.json                only during a move: its token, and the old and
+                                                 new ids and bases
+    <store>/curation/MOVE                        the token of the last move; never deleted
+    <store>/curation/lock                        held (`flock`) by `move` and `recover`
     <store>/applicability/<snapshot>/curated-<curation_id[:16]>.json   the curated validity dates
 
-`move` writes the journal, then `curation/HEAD`, `units/HEAD`, `graph/HEAD` and `base.json`, then
-deletes the journal. The journal is the commit point. While it exists every reader gets the old
-ids it names (`serving`), and the next writing command calls `recover`, which finishes the move,
-or undoes it when a build the move names is not there. The journal is on disk before the first
-HEAD moves, and the HEADs are on disk before it is deleted, so this also holds after a power
-failure. A store has one writer at a time, as for every other HEAD: `move` and `recover` take no
-lock.
+`move` writes the journal, then `MOVE`, `curation/HEAD`, `units/HEAD`, `graph/HEAD` and
+`base.json`, then deletes the journal. The journal is the commit point. While it exists every
+reader gets the old ids it names (`serving`), and the next writing command calls `recover`, which
+finishes the move, or undoes it when a build the move names is not there. The journal is on disk
+before the first HEAD moves, and the HEADs are on disk before it is deleted, so this also holds
+after a power failure.
+
+Every move has its own token, on disk in `MOVE` before its first HEAD, so a reader can tell that
+moves ran while it read even when they left the files as they were (`_state`). An undo leaves the
+undone move's token there: putting the earlier one back would hide the move. `move` and `recover`
+run one at a time, each waiting for the other's lock; readers take no lock. The units and graph
+gates also move their own HEAD, one file, without journal, token or lock.
 
 `applicability.py`, `handles.py` and the units and graph builds import this module, so it imports
 nothing of the store but `store` and `curation.model`, and checks a build by its manifest's hash
@@ -23,9 +31,13 @@ only; whoever loads the build checks its files.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import re
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -60,6 +72,7 @@ class Base:
 
 @dataclass(frozen=True)
 class _Journal:
+    token: str
     old: Ids
     new: Ids
     old_base: Base | None
@@ -83,6 +96,10 @@ def _dir(store_path: Path) -> Path:
 
 def _journal_path(store_path: Path) -> Path:
     return _dir(store_path) / "journal.json"
+
+
+def _move_path(store_path: Path) -> Path:
+    return _dir(store_path) / "MOVE"
 
 
 def _state_paths(store_path: Path) -> tuple[Path, Path, Path, Path]:
@@ -192,17 +209,25 @@ def _read_files(store_path: Path) -> tuple[bytes | None, ...]:
 
 def _state(store_path: Path) -> tuple[Ids, Base | None]:
     """The ids and base in force, all of one move: the journal's old ones while there is a
-    journal, otherwise what the files say when two readings in a row agree and no journal
-    appeared. A HEAD's text is given as it stands (a units or graph HEAD that names nothing is
-    for its loader to refuse), except that a damaged `curation/HEAD` is refused here."""
+    journal, otherwise what the files say when no move ran during the second reading of them.
+
+    That is so when there was no journal just before it and the move token is the same after it as
+    at the start: a move that changed a file during the reading wrote its journal, and then its
+    new token, after that journal check. Two equal readings alone do not show it, since several
+    moves can leave the same mix twice; they are compared because the units and graph gates move
+    a HEAD without a journal. A HEAD's text is given as it stands (a units or graph HEAD that
+    names nothing is for its loader to refuse), except that a damaged `curation/HEAD` is refused
+    here."""
     for _ in range(_TRIES):
         if j := _read_journal(store_path):
             return j.old, j.old_base
+        token = _bytes(_move_path(store_path))
         first = _read_files(store_path)
         if _read_journal(store_path):
             continue
         second = _read_files(store_path)
-        if first != second or _read_journal(store_path):
+        if (first != second or _bytes(_move_path(store_path)) != token
+                or _read_journal(store_path)):
             continue
         curation, units, graph = (None if b is None else b.decode("utf-8", "replace").strip()
                                   for b in second[:3])
@@ -249,8 +274,20 @@ def _absent(store_path: Path, ids: Ids) -> list[str]:
         re.fullmatch(_HEX64, id_) and any(_hashes_to(p, id_) for p in found[part](id_)))]
 
 
-def _settle(store_path: Path, ids: Ids, base: Base | None) -> None:
-    """With the journal in place: write the HEADs and the base, then delete the journal."""
+@contextmanager
+def _writing(store_path: Path) -> Iterator[None]:
+    """Hold the store's curation lock, waiting for it; a process that dies releases it."""
+    path = _dir(store_path) / "lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("ab") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _settle(store_path: Path, token: str, ids: Ids, base: Base | None) -> None:
+    """With the journal in place: write the move's token, the HEADs and the base, then delete the
+    journal."""
+    _put(_move_path(store_path), f"{token}\n".encode())
     heads = [None if i is None else f"{i}\n".encode() for i in (ids.curation, ids.units, ids.graph)]
     data = [*heads, None if base is None else _json(asdict(base))]
     for path, content in zip(_state_paths(store_path), data, strict=True):
@@ -260,33 +297,44 @@ def _settle(store_path: Path, ids: Ids, base: Base | None) -> None:
 
 def move(store_path: Path, new: Ids, base: Base | None) -> None:
     """Move the three HEADs and the base together; an id (or base) of None deletes its file.
-    Refused, with nothing changed, when a manifest `new` names is missing or altered, or when an
-    earlier move is unfinished (`recover` first)."""
-    if _read_journal(store_path):
-        raise CurationStateError(f"{store_path}: an earlier move is unfinished; recover it first")
+    Waits for another `move` or `recover` to end. Refused, with nothing changed, when a decision
+    set has no base (it would be served and yet not be `in_force`), when a manifest `new` names is
+    missing or altered, or when an earlier move is unfinished (`recover` first)."""
+    if new.curation is not None and base is None:
+        raise CurationStateError(f"{store_path}: a decision set needs the base it was applied to")
     if absent := _absent(store_path, new):
         raise CurationStateError(f"{store_path}: missing or altered manifest: "
                                  f"{', '.join(absent)}")
-    old, old_base = _state(store_path)
-    path = _journal_path(store_path)
-    part = path.with_name(f"{path.name}.part")
-    # on disk before it has its name: a journal is never half written, not even by a power failure
-    write_atomic(part, _json(asdict(_Journal(old, new, old_base, base))))
-    _sync(part)
-    os.replace(part, path)
-    _sync(path.parent)
-    _sync(Path(store_path))  # `curation/` itself may be new
-    _settle(store_path, new, base)
+    with _writing(store_path):
+        if _read_journal(store_path):
+            raise CurationStateError(f"{store_path}: an earlier move is unfinished; recover it "
+                                     f"first")
+        old, old_base = _state(store_path)
+        j = _Journal(uuid.uuid4().hex, old, new, old_base, base)
+        path = _journal_path(store_path)
+        part = path.with_name(f"{path.name}.part")
+        # on disk before it has its name: a journal is never half written, not even by a power
+        # failure
+        write_atomic(part, _json(asdict(j)))
+        _sync(part)
+        os.replace(part, path)
+        _sync(path.parent)
+        _sync(Path(store_path))  # `curation/` itself may be new
+        _settle(store_path, j.token, new, base)
 
 
 def recover(store_path: Path) -> Literal["none", "finished", "undone"]:
     """Settle a move that was stopped: finish it when every manifest it moves to is there,
-    otherwise restore the old ids. Every command that writes calls this first."""
-    j = _read_journal(store_path)
-    if j is None:
+    otherwise restore the old ids. Waits for a running `move` to end. Every command that writes
+    calls this first."""
+    if not _dir(store_path).is_dir():
         return "none"
-    if _absent(store_path, j.new):
-        _settle(store_path, j.old, j.old_base)
-        return "undone"
-    _settle(store_path, j.new, j.new_base)
-    return "finished"
+    with _writing(store_path):
+        j = _read_journal(store_path)
+        if j is None:
+            return "none"
+        if _absent(store_path, j.new):
+            _settle(store_path, j.token, j.old, j.old_base)
+            return "undone"
+        _settle(store_path, j.token, j.new, j.new_base)
+        return "finished"
