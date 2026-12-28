@@ -482,6 +482,58 @@ def test_a_fresh_input_rejection_counts_as_made(gov, g_items, tmp_path):
     assert summary(out)["calls"]["budget_units"] == 0
 
 
+def test_a_refused_n_item_keeps_its_row_and_what_it_opened(gov, tmp_path):
+    """A `claude -p` refusal on a later reply ends the N item "input_rejected" for one unit; the
+    run goes on. The row stays in the denominator, scored on the evidence opened before the
+    refusal, with the tokens of its answered replies only. Its replay is identical and free."""
+    import subprocess
+
+    from adr_eval.llm import ClaudeCodeClient
+
+    path = gov[0]
+    gold = _ev(path, "33 CFR 117.31(a)")
+    items = [n_item(path, 1, "How must the first drawtender act?", [gold]),
+             n_item(path, 2, "How must the second drawtender act?", [gold]),
+             n_item(path, 3, "How must the third drawtender act?", [gold])]
+    seen = []
+
+    def fake(argv, stdin, timeout):
+        (n,) = [i for i, it in enumerate(items) if it.question in stdin]
+        turn = stdin.count(agent5.REPLY_MARK) - 1
+        seen.append((n, turn))
+        env = {"usage": {"input_tokens": 100, "output_tokens": 10},
+               "modelUsage": {"stub-agent": {}}}
+        if n < 2 and turn == 1:                       # items 1 and 2: refused on reply 2
+            env |= {"is_error": True, "stop_reason": "refusal"}
+            return subprocess.CompletedProcess(argv, 1, json.dumps(env), "")
+        start = 0 if n == 1 else gold.char_start      # item 2 has not opened its gold
+        env |= {"is_error": False, "stop_reason": "end_turn", "result": json.dumps(
+            {"tool_calls": [{"tool": "read", "args": {"doc_id": DOC_117_NEW, "start": start,
+                                                      "end": start + 10}}], "done": n == 2})}
+        return subprocess.CompletedProcess(argv, 0, json.dumps(env), "")
+
+    def meter(n):
+        return metered_client(n, client=ClaudeCodeClient(
+            "stub-agent", Cache(tmp_path / "llm"), runner=fake))
+
+    out = run("N", "flat", items, meter(12), tmp_path / "run", gov)
+    s, got = summary(out), rows(out)
+    assert s["status"] == "complete" and s["items"] == {"planned": 3, "done": 3}
+    assert seen == [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0)]       # one attempt per refusal
+    assert [r["ended"] for r in got] == ["input_rejected", "input_rejected", "done"]
+    assert [(r["calls"], r["made"], r["cached"]) for r in got] == [(2, 2, 0), (2, 2, 0),
+                                                                  (1, 1, 0)]
+    assert s["calls"] == {"made": 5, "cached": 0, "input_rejected": 2, "budget_units": 5}
+    assert [r["found"] for r in got] == [True, False, True]
+    assert [r["prompt_tokens"] + r["completion_tokens"] for r in got] == [110, 110, 110]
+    assert s["totals"]["all"]["items"] == 3
+    assert s["totals"]["all"]["found_rate"] == pytest.approx(2 / 3)
+    run("N", "flat", items, meter(0), tmp_path / "replay", gov, replay=True)
+    assert len(seen) == 5
+    assert agent5.replay_compare(tmp_path / "run", tmp_path / "replay") == {
+        "items": 3, "identical": 3, "differ": []}
+
+
 def test_replay_is_identical_with_zero_calls(gov, g_items, tmp_path):
     for kind, arm in (("G", "graph"), ("G", "flat")):
         stub = stub_agent(tmp_path / f"llm-{arm}", answer_g, g_items)

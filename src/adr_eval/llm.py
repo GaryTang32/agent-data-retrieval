@@ -22,7 +22,8 @@ from adr_eval.cache import Cache
 
 BACKOFF_SECONDS = (1, 2, 4, 8, 16)
 # HTTP statuses that reject the request's input (malformed, too large, unprocessable): the
-# only failures an adapter raises as InputRejected. 401/403/404 and the rest are configuration.
+# only HTTP failures an adapter raises as InputRejected (the CLI adapter raises it for a model
+# refusal alone). 401/403/404 and the rest are configuration.
 INPUT_REJECTED_STATUSES = (400, 413, 422)
 USAGE_LIMIT_BACKOFF_SECONDS = (60, 120, 240, 480, 900)
 
@@ -49,8 +50,9 @@ class ModelOutputError(ModelError):
 
 
 class InputRejected(ModelError):
-    """The provider refused the request because of its input (HTTP 400, 413 or 422): the same
-    input fails again, so it is the one failure `cache_failures=True` stores."""
+    """The provider refused the request because of its input (HTTP 400, 413 or 422, or a
+    `claude -p` reply whose `stop_reason` is "refusal"): the same input is taken to fail again,
+    so it is the one failure `cache_failures=True` stores."""
 
 
 class RetriesExhausted(ModelError):
@@ -281,6 +283,8 @@ _USAGE_LIMIT_HINT = re.compile(r"reset|usage", re.IGNORECASE)
 # The CLI's own usage-limit phrasing, matched even in a successful-looking reply so that it
 # is never cached as an answer.
 _CLI_LIMIT_REPLY = re.compile(r"^\s*you['\u2019]ve hit your|limit \u00b7 resets", re.IGNORECASE)
+# The message of a refusal: constant (no session id or CLI text), so a stored one replays as is.
+_REFUSED = "the model refused the request (stop_reason refusal)"
 # Removed from the CLI's environment: with any of these set, `claude -p` authenticates with
 # the API or a cloud provider (Bedrock, Vertex, Foundry) instead of the subscription login,
 # and calls recorded as "subscription" ($0) would be billed outside --max-dollars.
@@ -307,9 +311,13 @@ class ClaudeCodeClient(_CachedClient):
     reply comes from the model alone. The CLI has no max-tokens or temperature flag:
     `max_tokens` only enters the cache key, and sampling is the CLI's default. The default
     runner strips Anthropic API credentials from the CLI's environment so that it always
-    uses the subscription login. It raises no InputRejected: the CLI's exit status and error
-    text do not reliably tell an input rejection from other failures, so none of its
-    failures is cached (ruling P21).
+    uses the subscription login.
+
+    It raises InputRejected for one failure only: an envelope whose `stop_reason` is "refusal"
+    (the model declined the request), whatever the exit status, after one attempt. A usage
+    limit is looked for first, so a limit is never taken for a refusal. The CLI's exit status
+    and error text do not reliably tell any other input rejection from an outage, so every
+    other failure stays retryable and is never cached (ruling P21, as narrowed in Phase 5).
     """
 
     name = "claude_code"
@@ -350,15 +358,20 @@ class ClaudeCodeClient(_CachedClient):
         except ValueError:
             env = None
         result = env.get("result") if isinstance(env, dict) else None
+        refused = isinstance(env, dict) and env.get("stop_reason") == "refusal"
         if p.returncode != 0 or not isinstance(env, dict) or env.get("is_error") \
                 or not isinstance(result, str):
             detail = " ".join(x for x in (result, p.stderr, None if env else p.stdout)
                               if isinstance(x, str) and x.strip())[:300]
             if _is_usage_limit(detail):
                 raise RateLimitedError(f"usage limit: {detail}")
+            if refused and not _CLI_LIMIT_REPLY.search(detail):
+                raise InputRejected(_REFUSED)
             raise _Retryable(f"claude exit {p.returncode}: {detail or 'no result'}")
         if _CLI_LIMIT_REPLY.search(result):
             raise RateLimitedError(f"usage limit: {result[:300]}")
+        if refused:
+            raise InputRejected(_REFUSED)
         usage = env.get("usage") or {}
         tokens_in = sum(int(usage.get(k) or 0) for k in (
             "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
