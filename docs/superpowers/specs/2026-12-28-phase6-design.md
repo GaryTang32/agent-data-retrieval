@@ -1,8 +1,8 @@
 # Phase 6: Closed Loop, Interoperability and Governance — Design
 
 Date: 2026-12-28
-Status: draft for the user's approval. Written by the assistant after the user said "Dive in with
-your plan" (section 1). Every choice the user did not make is a ruling in section 15, with its
+Status: approved by the user on 2026-12-28. Written by the assistant after the user said "Dive in
+with your plan" (section 1). Every choice the user did not make is a ruling in section 15, with its
 reason and what it costs if it is wrong. P12–P21 follow the builder check of 2026-12-28 and are
 reflected in the sections they touch. Nothing here is built. **This document designs Part 6A in
 full and only outlines 6B and 6C**, which get their own designs later.
@@ -246,7 +246,7 @@ units and graph builds that pass the gates for the new snapshot become the base.
 
 What this needs from the existing code:
 - **The gates are split into evaluate and move.** Today each moves its own HEAD, and the graph gate
-  requires `units/HEAD` to have moved already. The commands `adr units promote` and `adr graph
+  requires `units/HEAD` to have moved already. The commands `adr units gate` and `adr graph
   promote` behave as before. Builds and gates take the applicability overlay and the units id as
   arguments instead of reading only the fixed paths.
 - **A corpus with no gold set** (research units, bench graph) passes on build checks alone, and the

@@ -75,7 +75,7 @@ flowchart LR
 | 3. Typed database | Grounded extraction into typed tables, guarded SQL, identical rebuilds | ✅ Merged (#8, [results](results/phase3/README.md)): 13 of 15 criteria pass; Q2 and E1 fail | 12 of 12 | `██████████` |
 | 4. Knowledge units | Rules, procedures and concepts as searchable records with citations | 🟡 Part 4A measured ([results](results/phase4/README.md)): R2 passes, R1 fails, and U2 is below its bar. Part 4B (rule bindings, the gate and the simulation) has not run and waits for approval | 21 of 23 | `█████████░` |
 | 5. Graph and navigation | Statement graph and navigation tree, kept only if they beat Phases 1–4 | 🟡 Part 5A measured ([results](results/phase5/README.md)): the builds pass their checks, but K2 fails and all five layers are dropped (off by default). Part 5B not run | 16 of 16 | `██████████` |
-| 6. Closed loop and governance | Audits, gap mining, exporters, a public harness | 🟡 In design ([Part 6A](docs/superpowers/specs/2026-12-28-phase6-design.md): audit and repair) | – | `░░░░░░░░░░` |
+| 6. Closed loop and governance | Audits, gap mining, exporters, a public harness | 🟡 Part 6A, audit and repair, is designed ([design](docs/superpowers/specs/2026-12-28-phase6-design.md), [plan](docs/superpowers/plans/2026-12-28-phase6a.md)); nothing is built yet | 0 of 13 (6A) | `░░░░░░░░░░` |
 
 Phases 3 and 4 can run in parallel. "Steps" are the steps in each phase's implementation plan,
 so a bar shows work done, not quality reached: a phase counts as done only when its exit
