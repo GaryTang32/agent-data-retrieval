@@ -5,7 +5,8 @@
 > harness, a recorded baseline, the Phase 1 evidence store with its `adr` tools, Phase 2:
 > applicability filters, permissions, tools as data and an MCP server, and Phase 3, the typed
 > database (merged, #8): 13 of its 15 exit criteria pass, and two (Q2 and E1) fail. Phase 4,
-> knowledge units, is being designed; Phase 5's Part 5A is measured and keeps no layer; Phase 6 is
+> knowledge units: Part 4A is measured (the procedure criterion R2 passes, the rule criterion R1
+> fails), and Part 4B waits for approval to run; Phase 5's Part 5A is measured and keeps no layer; Phase 6 is
 > not started. Interfaces, file formats and
 > results may change without notice.
 
@@ -51,7 +52,7 @@ flowchart LR
     P1["Phase 1<br/>Evidence store<br/>✅ built and measured<br/>baseline kept"]
     P2["Phase 2<br/>Permissions and<br/>applicability<br/>✅ merged"]
     P3["Phase 3<br/>Typed database<br/>✅ merged<br/>13 of 15 criteria pass"]
-    P4["Phase 4<br/>Knowledge units<br/>🔄 in design"]
+    P4["Phase 4<br/>Knowledge units<br/>🟡 4A measured<br/>4B awaits approval"]
     P5["Phase 5<br/>Graph and<br/>navigation"]
     P6["Phase 6<br/>Closed loop and<br/>governance"]
     P0 --> P1 --> P2
@@ -62,8 +63,8 @@ flowchart LR
     classDef active fill:#fff1cc,stroke:#a86b00,color:#4a3000
     classDef todo fill:#eef0f4,stroke:#8a93a6,color:#3a4152
     class P0,P1,P2 done
-    class P3 active
-    class P4,P5,P6 todo
+    class P3,P4 active
+    class P5,P6 todo
 ```
 
 | Phase | What it delivers | Status | Steps done | Progress |
@@ -72,7 +73,7 @@ flowchart LR
 | 1. Evidence store | Record format, content-addressed store, structure-led chunks, hybrid search tools | ✅ Built and measured ([results](results/phase1/README.md)) | 6 of 6 | `██████████` |
 | 2. Permissions and applicability | Access control on every record, version and validity filters, tools as data, an MCP server | ✅ Merged (#7) ([results](results/phase2/README.md)) | 13 of 13 | `██████████` |
 | 3. Typed database | Grounded extraction into typed tables, guarded SQL, identical rebuilds | ✅ Merged (#8, [results](results/phase3/README.md)): 13 of 15 criteria pass; Q2 and E1 fail | 12 of 12 | `██████████` |
-| 4. Knowledge units | Rules, procedures and concepts as searchable records with citations | 🔄 In design | – | `░░░░░░░░░░` |
+| 4. Knowledge units | Rules, procedures and concepts as searchable records with citations | 🟡 Part 4A measured ([results](results/phase4/README.md)): R2 passes, R1 fails, and U2 is below its bar. Part 4B (rule bindings, the gate and the simulation) has not run and waits for approval | 21 of 23 | `█████████░` |
 | 5. Graph and navigation | Statement graph and navigation tree, kept only if they beat Phases 1–4 | 🟡 Part 5A measured ([results](results/phase5/README.md)): the builds pass their checks, but K2 fails and all five layers are dropped (off by default). Part 5B not run | 16 of 16 | `██████████` |
 | 6. Closed loop and governance | Audits, gap mining, exporters, a public harness | Not started | – | `░░░░░░░░░░` |
 

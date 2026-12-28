@@ -8,10 +8,11 @@ arm `flat` the Phase 2-4 tools; N (navigation): arm `tree` has `browse`, `read` 
 the system prompt differs between arms only inside its tool list block (between `TOOLS_START`
 and `TOOLS_END`), and the user message not at all. The tool list is what an MCP client of `adr
 mcp` would see (`tool_specs`): each tool's name, description and input schema as the server
-lists them (`mcp_server.build_server(..., all_layers=True)`, `list_tools`), with two changes made
-the same way for every tool: the `handle` argument is left out (the harness pins every call to
-the store versions of the run, below) and the schemas' `title` keys are dropped. The `mcp`
-extra is therefore required.
+lists them (`mcp_server.build_server(..., all_layers=True)`, `list_tools`), with three changes
+made the same way for every tool: the `handle` argument is left out (the harness pins every call
+to the store versions of the run, below), the schemas' `title` keys are dropped, and descriptions
+are dedented as Python 3.13 does it, so 3.12 shows the same text. The `mcp` extra is therefore
+required.
 
 **One item** (`run_item`): up to `G_MAX_CALLS` (3) or `N_MAX_CALLS` (4) agent calls,
 `client.complete(system, <rendered transcript>, max_tokens=MAX_TOKENS, cache_failures=True)`.
@@ -342,9 +343,22 @@ def _schema(obj: Any, *, props: bool = False) -> Any:
     return obj
 
 
+def _compiled_doc(doc: str) -> str:
+    """`doc` as the Python 3.13 compiler stores a docstring: tabs expanded, the first line's
+    leading spaces and the other lines' common indentation removed. Python 3.12 keeps the source
+    indentation, so without this the agent's prompt, and its reply-cache key, would depend on
+    the interpreter. Every measured run used 3.13, whose docstrings this leaves as they are.
+    Not `inspect.cleandoc`, which also drops blank lines at both ends."""
+    first, *rest = doc.expandtabs().split("\n")
+    margin = min((len(x) - len(x.lstrip(" ")) for x in rest if x.strip(" ")), default=0)
+    return "\n".join([first.lstrip(" "),
+                      *(x[min(margin, len(x) - len(x.lstrip(" "))):] for x in rest)])
+
+
 def tool_specs(store_path: Path, names: tuple[str, ...]) -> list[dict]:
     """[{name, description, input_schema}] of `names`, in that order, as the MCP server lists
-    them, with the `handle` argument and the schemas' titles left out (module text)."""
+    them, with the `handle` argument and the schemas' titles left out (module text) and each
+    description the same on every Python (`_compiled_doc`)."""
     listed = {t.name: t for t in _mcp_tools(str(Path(store_path)))}
     out = []
     for n in names:
@@ -357,7 +371,7 @@ def tool_specs(store_path: Path, names: tuple[str, ...]) -> list[dict]:
         schema.get("$defs", {}).pop("Handle", None)
         if not schema.get("$defs", True):
             schema.pop("$defs")
-        out.append({"name": n, "description": listed[n].description,
+        out.append({"name": n, "description": _compiled_doc(listed[n].description),
                     "input_schema": _schema(schema)})
     return out
 

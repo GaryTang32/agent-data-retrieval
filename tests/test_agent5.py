@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import sys
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -152,7 +153,7 @@ def _tool_block(prompt: str) -> tuple[int, int]:
 def test_arms_differ_only_in_tools(kind, gov, g_items):
     """The two arms of a comparison render the same template for the same item: the system
     prompts differ only inside the tool list block, the first user messages not at all, and
-    each tool's description is the MCP server's."""
+    each tool's description is the MCP server's, dedented as Python 3.13 does it."""
     path = gov[0]
     arms = agent5.G_ARMS if kind == "G" else agent5.N_ARMS
     item = g_items[0] if kind == "G" else n_item(path, 1, "How must a drawtender act?", [])
@@ -178,7 +179,7 @@ def test_arms_differ_only_in_tools(kind, gov, g_items):
     # the descriptions are the MCP server's, and the handle is the harness's (pinned)
     mcp = {t.name: t for t in agent5._mcp_tools(str(path))}
     for s in agent5.tool_specs(path, ("read", "browse", "graph_paths")):
-        assert s["description"] == mcp[s["name"]].description
+        assert s["description"] == agent5._compiled_doc(mcp[s["name"]].description)
         assert s["description"] in agent5.system_prompt(kind, [s])
         assert "handle" not in s["input_schema"]["properties"]
     assert agent5.G_PROMPT_VERSION == "graph-agent@1"
@@ -354,6 +355,10 @@ UNCHANGED_ARMS = {
     ("N", "flat"): "017d69d5e414d9e78806d1d1186b1482f09eec4a8c1e9f36d27876fb7571a613"}
 
 
+# the same of the G graph arm, on Python 3.13 at 8bbc861: the documentation its measured run used
+GRAPH_ARM = "2461caa5a162a95596e1032a22aba3bf363728e6330a29e66543cb0677b99133"
+
+
 def test_only_the_graph_arm_tool_documentation_changed(gov):
     import hashlib
 
@@ -363,6 +368,29 @@ def test_only_the_graph_arm_tool_documentation_changed(gov):
         assert hashlib.sha256(got.encode()).hexdigest() == want, (kind, arm)
     graph = agent5.tool_list(agent5.tool_specs(gov[0], agent5.G_ARMS["graph"]))
     assert "next_cursor" in graph and '"limit"' in graph
+    assert hashlib.sha256(graph.encode()).hexdigest() == GRAPH_ARM
+
+
+# a docstring as written (Python 3.12 keeps it so) and as the 3.13 compiler stores it
+DOCSTRINGS = [
+    ("One line.", "One line."),
+    ("  One line.  ", "One line.  "),
+    ("Head.\n\n        Body.\n          Deeper.\n        ", "Head.\n\nBody.\n  Deeper.\n"),
+    ("\n    Blank first.\n  \n      More.\n\n    ", "\nBlank first.\n\n  More.\n\n"),
+    ("Head.\n\tTab.\n\t  Deeper.", "Head.\nTab.\n  Deeper."),
+    ("Head.\n    \n  ", "Head.\n    \n  "),
+    ("Head.\nNo margin.\n    In.", "Head.\nNo margin.\n    In."),
+    ("", "")]
+
+
+@pytest.mark.parametrize("written, stored", DOCSTRINGS)
+def test_tool_documentation_is_the_same_on_every_python(written, stored):
+    assert agent5._compiled_doc(written) == stored
+    assert agent5._compiled_doc(stored) == stored     # 3.13's own docstrings do not change
+    if sys.version_info >= (3, 13):
+        ns: dict = {}
+        exec(f"def f():\n    {written!r}\n", ns)
+        assert ns["f"].__doc__ == stored
 
 
 # -- the caps ------------------------------------------------------------------------------------

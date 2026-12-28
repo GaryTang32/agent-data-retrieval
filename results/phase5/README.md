@@ -286,7 +286,13 @@ replies, in the order of the table).
 11. **N1 and F1 reached the L4 verdict by hand.** The local evidence file given to
     `adr-eval p5-verdicts` states both as true. The values were copied from the pass flags in
     `realdata.json`, whose facet detail is in `facets.json`; the command read neither file itself.
-12. **research-graph has 58 test items**, not the "about 64" of the spec.
+12. **A replay needed Python 3.13 until a later fix.** Every run used 3.13, which strips the
+    indentation of docstrings; 3.12 does not. The tool documentation in the agent prompts comes from
+    docstrings, so on 3.12 the prompts differed in whitespace, and so did the reply-cache keys: a
+    replay there would have missed the cache. The harness now strips the indentation itself. The
+    system prompts of all four arms are the same bytes on 3.12 and 3.13, and their hashes equal
+    those recorded in the test runs. No run has been replayed on 3.12.
+13. **research-graph has 58 test items**, not the "about 64" of the spec.
 
 ## Known parser and alias limits
 
