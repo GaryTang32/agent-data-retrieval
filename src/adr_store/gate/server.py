@@ -16,6 +16,7 @@ the units build. An existing log must verify end to end (`log.verify_chain`) and
 continued. The socket's directory must be private (mode 0700; it is created so when absent)
 and the socket is made 0600. Any startup failure prints one line on stderr and exits 2, with
 no socket: a client then meets silence, which it treats as a fail-closed deny.
+SIGTERM or an interrupt from the bind onward stops the gate with exit 0 and removes the socket.
 
 **Instance.** At startup the gate draws a random instance id (16 bytes from `secrets`, hex);
 it is in every reply and log line and in every token's HMAC payload, so a restarted gate's
@@ -444,24 +445,24 @@ def serve(store_path: Path, bindings_id: str, units_id: str | None, log_dir: Pat
         print(f"error: gate: {e}", file=sys.stderr)
         return 2
     del key
-    try:
-        srv.bind(str(socket_path))
-        os.chmod(socket_path, 0o600)
-        srv.listen(BACKLOG)
-    except OSError as e:
-        srv.close()
-        print(f"error: gate: cannot listen on {socket_path}: {e}", file=sys.stderr)
-        return 2
 
     def stop(signum, frame):
+        signal.signal(signum, signal.SIG_IGN)       # a second one never interrupts the cleanup
         raise SystemExit(0)
 
-    signal.signal(signal.SIGTERM, stop)
-    print(f"gate ready on {socket_path} (instance {gate.instance}, bindings "
-          f"{bindings_id[:12]}, units {gate.units_id[:12]}, log {gate.log_path}, {gate.seq} "
-          f"line(s) before)", flush=True)
-    slots = threading.BoundedSemaphore(max_connections)
     try:
+        signal.signal(signal.SIGTERM, stop)         # before bind: no stop leaves the socket
+        try:
+            srv.bind(str(socket_path))
+            os.chmod(socket_path, 0o600)
+            srv.listen(BACKLOG)
+        except OSError as e:
+            print(f"error: gate: cannot listen on {socket_path}: {e}", file=sys.stderr)
+            return 2
+        print(f"gate ready on {socket_path} (instance {gate.instance}, bindings "
+              f"{bindings_id[:12]}, units {gate.units_id[:12]}, log {gate.log_path}, {gate.seq} "
+              f"line(s) before)", flush=True)
+        slots = threading.BoundedSemaphore(max_connections)
         while True:
             try:
                 conn, _ = srv.accept()
@@ -476,9 +477,11 @@ def serve(store_path: Path, bindings_id: str, units_id: str | None, log_dir: Pat
     except (SystemExit, KeyboardInterrupt):
         return 0
     finally:
+        bound = bool(srv.getsockname())     # asked of the kernel: a failed bind owns no file
         srv.close()
-        with contextlib.suppress(OSError):
-            socket_path.unlink()
+        if bound:
+            with contextlib.suppress(OSError):
+                socket_path.unlink()
 
 
 def add_arguments(p: argparse.ArgumentParser) -> None:

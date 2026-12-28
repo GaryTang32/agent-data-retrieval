@@ -351,6 +351,57 @@ def test_a_failure_stops_queued_units_at_once(ecfr_store, tmp_path):            
     assert len(set(started) - {1}) <= workers and len(started) == len(set(started))
 
 
+def test_a_budget_stop_does_not_hide_the_failure_that_spent_the_budget(monkeypatch):
+    """Item 1 takes the only unit; item 0, first in order, meets the empty budget and is the
+    first to fail. Item 1 is still in flight then and fails for the real reason only after
+    `_map` has seen item 0's failure: the real reason is raised."""
+    import threading
+
+    spent, seen = threading.Event(), threading.Event()
+    budget = Budget(None, 1, count_attempts=True)
+    real_wait = ex.wait
+
+    def wait(*args, **kw):
+        try:
+            return real_wait(*args, **kw)
+        finally:
+            seen.set()
+
+    def fn(i):
+        if i == 0:
+            assert spent.wait(timeout=30)
+        budget.attempt()
+        spent.set()
+        assert seen.wait(timeout=30)
+        raise ModelError("HTTP 401: authentication")
+
+    monkeypatch.setattr(ex, "wait", wait)
+    with pytest.raises(ModelError, match="HTTP 401"):
+        ex._map(fn, [0, 1], 2)
+
+
+def test_the_failure_raised_is_the_first_in_item_order_that_is_no_budget_stop():
+    import threading
+
+    def run(*errors):
+        together = threading.Barrier(len(errors))      # all in flight before any fails
+
+        def fn(e):
+            together.wait(timeout=30)
+            if e is not None:
+                raise e
+            return "done"
+
+        with pytest.raises((ModelError, BudgetExceeded)) as got:
+            ex._map(fn, list(errors), len(errors))
+        return got.value
+
+    stop, stop2 = BudgetExceeded("cap"), BudgetExceeded("already exhausted")
+    first, second = ModelError("first"), ModelError("second")
+    assert run(stop, None, first, second) is first
+    assert run(stop, None, stop2) is stop              # only budget stops: a budget stop
+
+
 def test_the_unparseable_retry_takes_its_own_budget_unit(ecfr_store, tmp_path):
     def flaky(system, user, repeat):
         return "not json" if repeat == 0 else fixture_reply(system, user, repeat)

@@ -13,6 +13,8 @@ import json
 import os
 import signal
 import socket
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -338,6 +340,61 @@ def test_a_missing_or_invalid_models_config_stops_the_gate_at_startup(gate, tmp_
     p = gate.start(models=good, log_dir=tmp_path / "log-models")
     assert p.ok, p.error
     p.stop()
+
+
+# the gate in a process of its own with one step of its startup hooked: argv[1] says which, the
+# rest are the gate's arguments; the key comes on a pipe the process fills itself
+HOOKED_GATE = """
+import builtins, os, signal, socket, sys
+from adr_store.gate import server
+
+step = sys.argv[1]
+real_print, real_bind, real_listen = print, socket.socket.bind, socket.socket.listen
+
+def term():
+    os.kill(os.getpid(), signal.SIGTERM)
+
+def ready(*args, **kw):
+    real_print(*args, **kw)
+    if str(args[0]).startswith("gate ready"):
+        term()
+
+def bind(self, path):
+    if step == "bind-fails":
+        open(path, "w").close()          # another program's file, made just before
+    real_bind(self, path)
+    if step == "term-at-bind":
+        term()
+
+def listen(self, n):
+    if step == "listen-fails":
+        raise OSError("no listen")
+    real_listen(self, n)
+
+if step == "term-at-ready":
+    builtins.print = ready
+socket.socket.bind, socket.socket.listen = bind, listen
+r, w = os.pipe()
+os.write(w, b"k" * 64)
+os.close(w)
+sys.exit(server.main([*sys.argv[2:], "--key-fd", str(r)]))
+"""
+
+
+@pytest.mark.parametrize("step, code, socket_left", [
+    ("term-at-ready", 0, False), ("term-at-bind", 0, False), ("listen-fails", 2, False),
+    ("bind-fails", 2, True)])     # the file there is not the gate's
+def test_a_stop_from_the_bind_onward_removes_the_socket(gate, tmp_path, step, code,  # noqa: F811
+                                                        socket_left):
+    gate.process.stop()
+    path = gate.process.socket_path
+    p = subprocess.run([sys.executable, "-c", HOOKED_GATE, step, "--store", str(gate.store.path),
+                        "--bindings", gate.bindings_id, "--log", str(tmp_path / "log-stop"),
+                        "--socket", str(path)], capture_output=True, text=True, timeout=120)
+    assert p.returncode == code, p.stderr
+    assert path.exists() == socket_left
+    assert p.stdout.startswith("gate ready on ") == (step == "term-at-ready")
+    assert ("cannot listen on" in p.stderr) == (code == 2)
 
 
 def test_the_socket_lives_in_a_private_directory(gate, tmp_path):  # noqa: F811
