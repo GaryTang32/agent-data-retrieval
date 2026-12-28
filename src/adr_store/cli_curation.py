@@ -22,6 +22,7 @@ from adr_store.curation.audit import AuditReport, Caller
 from adr_store.curation.decide import decide
 from adr_store.curation.model import Check, Finding, Kind, Proposal, Span, proposal_id
 from adr_store.curation.proposals import CurationError, Entry, Status, escaped
+from adr_store.curation.shape import one_line
 from adr_store.curation.view import reading
 
 AS_HELP = ("run as this user principal (e.g. user:acme-0) with the ACL enforced, as `adr search` "
@@ -162,21 +163,27 @@ def _show(a: argparse.Namespace) -> int:
     caller = audit_mod.caller_of(a.store, a.as_user)
     e = proposals.find(proposals.entries(a.store, caller), a.id)
     with reading(caller):
-        before, after = proposals.before_after(a.store, e.proposal)
-        note = proposals.effect_note(a.store, e.proposal)
-    _print_entry(e, before, after, note)
+        notes = [proposals.effect_note(a.store, e.proposal)]
+    try:
+        with reading(caller):
+            before, after = proposals.before_after(a.store, e.proposal)
+        effect = [("before", before), ("after", after)]
+    except CurationError as why:        # after an ingest, until units of the snapshot are in use
+        effect = []
+        notes.append(f"before and after are not available: {why}")
+    _print_entry(e, effect, [n for n in notes if n is not None])
     return 0
 
 
-def _print_entry(e: Entry, before: str, after: str, note: str | None) -> None:
+def _print_entry(e: Entry, effect: list[tuple[str, str]], notes: list[str]) -> None:
     p = e.proposal
     print(f"proposal {e.pid}")
     print(f"{p.kind}, {e.status}, by {escaped(p.proposer)} through {p.via} on "
           f"{escaped(p.proposed_at)}")
     if p.answers is not None:
         print(f"answers {escaped(p.answers)}")
-    blocks = [("target", _pairs(p.target)), ("change", _pairs(p.change)), ("before", before),
-              ("after", after), ("reason", p.reason or "")]
+    blocks = [("target", _pairs(p.target)), ("change", _pairs(p.change)), *effect,
+              ("reason", p.reason or "")]
     blocks += [(f"quote of {escaped(s.doc_id)} {s.start}-{s.end}", s.quote) for s in p.evidence]
     blocks += [(f"{d.action} by {escaped(d.steward)} on {escaped(d.decided_at)}"
                 f"{' (self-approved)' if d.self_approved else ''}", d.note) for d in e.decisions]
@@ -184,13 +191,12 @@ def _print_entry(e: Entry, before: str, after: str, note: str | None) -> None:
         if text or title.startswith(("approve", "reject", "withdraw")):
             print(f"{title}:")
             _print_block(text)
-    if note is not None:
+    for note in notes:
         print(f"note: {escaped(note)}")
 
 
 def _pairs(values: dict) -> str:
-    return "\n".join(f"{k}: {v if isinstance(v, str) else json.dumps(v)}"
-                     for k, v in values.items())
+    return "\n".join(f"{k}: {one_line(v)}" for k, v in values.items())
 
 
 def _print_block(text: str) -> None:

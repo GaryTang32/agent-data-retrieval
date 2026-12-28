@@ -252,13 +252,18 @@ def serving(store_path: Path, snapshot: str | None = None) -> Ids:
     """The ids every reader uses: one consistent set, also during a move. With `snapshot`, the
     curation id is left out when the set was applied to another snapshot (`in_force`), and a set
     without the base that says so is refused."""
+    return read_state(store_path)[0] if snapshot is None else serving_base(store_path, snapshot)[0]
+
+
+def serving_base(store_path: Path, snapshot: str) -> tuple[Ids, Base | None]:
+    """`serving(store_path, snapshot)`, and the base of the decision set when one is in force."""
     ids, base = read_state(store_path)
-    if snapshot is None or ids.curation is None:
-        return ids
+    if ids.curation is None:
+        return ids, None
     if base is None:
         raise CurationStateError(f"{_state_paths(store_path)[3]} is missing: it names the "
                                  f"snapshot of the decision set {ids.curation[:12]} in force")
-    return ids if base.snapshot == snapshot else replace(ids, curation=None)
+    return (ids, base) if base.snapshot == snapshot else (replace(ids, curation=None), None)
 
 
 def read_base(store_path: Path) -> Base | None:

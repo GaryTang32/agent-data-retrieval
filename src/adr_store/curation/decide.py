@@ -26,6 +26,7 @@ from adr_store.curation.model import (
     Decision,
     DecisionSet,
     Proposal,
+    Stewards,
     canonical,
     read_stewards,
 )
@@ -39,7 +40,7 @@ from adr_store.curation.proposals import (
     log_path,
     timestamp,
 )
-from adr_store.curation.rules import check
+from adr_store.curation.rules import check, label_key
 from adr_store.curation.shape import CurationError
 from adr_store.curation.state import _bytes, _sync, writing
 from adr_store.curation.view import View, open_store, reading
@@ -54,14 +55,13 @@ def decide(store_path: Path, caller: Caller, pid: str,
     path = Path(store_path)
     if caller.name is None:
         raise CurationError("a decision carries a person's name: give it with --as")
-    rules = read_stewards(path) if caller.steward else None
-    if rules is None or USER.fullmatch(caller.name) is None or caller.name not in rules.stewards:
-        raise CurationError(f"{caller.name} is not a steward of this store")
+    _role(path, caller)
     if not is_text(note):
         raise CurationError("the note is not a text")
     with reading(caller):
         find(entries(path, caller), pid)    # an unknown id writes nothing, not even the lock
         with writing(path, LOCK):
+            rules = _role(path, caller)     # as it is now, after waiting for the lock
             visible = entries(path, caller)
             e = find(visible, pid)
             if (e.status, action) not in NEXT:
@@ -80,15 +80,24 @@ def decide(store_path: Path, caller: Caller, pid: str,
     return d
 
 
+def _role(store_path: Path, caller: Caller) -> Stewards:
+    """The store's rules on stewards; CurationError when `caller` is none of them."""
+    rules = read_stewards(store_path) if caller.steward else None
+    if rules is None or caller.name is None or USER.fullmatch(caller.name) is None or (
+            caller.name not in rules.stewards):
+        raise CurationError(f"{caller.name} is not a steward of this store")
+    return rules
+
+
 def _changes(p: Proposal) -> set[tuple]:
     """What the proposal sets: two of one kind that share a member set the same thing. A concept
     can be given many aliases and a document many units, each its own."""
     t, c = p.target, p.change
     target = tuple(t[k] for k in sorted(t) if k != "check")
     if p.kind == "add_alias":
-        return {(*target, c["label"].casefold())}
+        return {(*target, label_key(c["label"]))}
     if p.kind == "add_unit":
-        return {(*target, c["type"], c["title"].casefold())}
+        return {(*target, c["type"], label_key(c["title"]))}
     if p.kind == "review":
         return {(*target, k) for k, v in c.items() if v is not None}
     return {target}

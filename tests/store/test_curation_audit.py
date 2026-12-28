@@ -23,12 +23,20 @@ from adr_store.curation.checks import CHECKS, STEWARD_ONLY, in_force, load_audit
 from adr_store.curation.state import Base, Ids, move, serving, write_set
 from adr_store.store import Store, StoreError
 from adr_store.tables.contracts import load_contracts
+from adr_store.tables.provenance import RowRecord
 from adr_store.units.overlay import load_units_manifest, write_units_manifest
 from tests.store import curation_fixtures as cx
 from tests.store import graph_fixtures as gf
 from tests.store import units_fixtures as uf
 from tests.store.test_curation_checks_a import tree
-from tests.store.test_curation_checks_b import BRIDGES, _reject, fr_doc
+from tests.store.test_curation_checks_b import (
+    BRIDGES,
+    _bridges,
+    _put_rows,
+    _reject,
+    fr_doc,
+    row,
+)
 
 audited_stores, gov_store = cx.audited_stores, cx.gov_store
 store_copy, gov_store_copy = cx.store_copy, cx.gov_store_copy
@@ -315,6 +323,89 @@ def test_waivers_a_caller_cannot_see_do_not_count_for_them(corpus, name, full_co
     assert after.findings == [f for f in mine.findings if f.finding_id != seen[0].finding_id]
     # the operator sees them all
     assert report(capsys, path).waived == sorted(f.finding_id for f in (seen[0], *other))
+
+
+def unlocated_row(path: Path) -> tuple[str, str, str, cm.Finding]:
+    """Put three rows of one draw with different values in force, in documents of their own; the
+    last has no place in its text. (The three documents, the finding.)"""
+    ctx = load_audit_ctx(path, docs=None, as_of=DAY)
+    versions = {d for docs in acl.chains(ctx.store).values() for d in docs}     # share access
+    a, b, c = [d for d in ctx.store.doc_ids() if d not in versions
+               and in_force(ctx.envelopes[d], DAY)][:3]
+    _put_rows(path, BRIDGES, [
+        row(a, "2026-01-01", notice_hours=2), row(b, "2026-02-01", notice_hours=4),
+        RowRecord(doc_id=c, row={"section": "117.821", "version": "2026-03-01", "draw": 1,
+                                 "notice_hours": 8}, prov={})])
+    f, = CHECKS["value_conflict"](load_audit_ctx(path, docs=None, as_of=DAY))
+    assert [v["doc_id"] for v in f.subject["values"]] == [a, b, c]
+    assert [s.doc_id for s in f.evidence] == [a, b]
+    return a, b, c, f
+
+
+def test_a_waiver_of_a_part_of_a_finding_does_not_hide_the_whole(full_copy, capsys):
+    """A steward with limited access may approve a waiver that is complete in their view. It hides
+    the finding from those who see no more of it, and from nobody else (ruling 16)."""
+    path, hidden = full_copy("research"), hidden_docs("research", "again")
+    sync(path, hidden)
+    set_stewards(path, STEWARD)
+    whole = {f.finding_id: f for f in report(capsys, path).findings}
+    part = next(f for f in report(capsys, path, "--as", ANN).findings if
+                len(f.evidence) < len(whole[f.finding_id].evidence))
+    put_in_force(path, [waive(part)])
+    assert report(capsys, path, "--as", ANN).waived == [part.finding_id]
+    for who in ([], ["--as", STEWARD]):
+        r = report(capsys, path, *who)
+        assert r.waived == [] and whole[part.finding_id] in r.findings
+    # one that holds it all counts, but not for who sees a part, unless they are a steward
+    put_in_force(path, [waive(whole[part.finding_id])])
+    assert report(capsys, path, "--as", STEWARD).waived == [part.finding_id]
+    assert report(capsys, path, "--as", ANN).waived == []
+    set_stewards(path, STEWARD, ANN)
+    assert report(capsys, path, "--as", ANN).waived == [part.finding_id]
+
+
+def test_a_waiver_without_one_of_the_quotes_does_not_count(store_copy, capsys):
+    """Though it quotes every document: one of them holds two of the values in conflict."""
+    path = store_copy("drawbridge")
+    a, b, *_ = unlocated_row(path)
+    second = row(a, "2026-04-01", notice_hours=6)
+    second = second.model_copy(update={"prov": {c: p.model_copy(update={"start": 10, "end": 15})
+                                                for c, p in second.prov.items()}})
+    _put_rows(path, BRIDGES, [*(r for r in _bridges(path) if r.doc_id in (a, b)), second])
+    sync(path)
+    f, = report(capsys, path, "--check", "value_conflict").findings
+    assert len(f.evidence) == 3 and len({s.doc_id for s in f.evidence}) == 2
+    for evidence, waived in ((f.evidence, [f.finding_id]), (f.evidence[:2], [])):
+        put_in_force(path, [waive(f, evidence)])
+        for who in ([], ["--as", ANN]):
+            assert report(capsys, path, *who).waived == waived
+
+
+def test_a_waiver_counts_only_when_it_covers_every_document_of_the_finding(store_copy, tmp_path,
+                                                                           capsys):
+    """The third document of the finding has no quote in it, so that the evidence of those who see
+    two and of those who see three is the same, and only the proposer tells what was waived."""
+    path = store_copy("drawbridge")
+    a, b, c, f = unlocated_row(path)
+    ref = cf.scratch_copy(path, tmp_path / "ref")
+    _put_rows(ref, BRIDGES, [r for r in _bridges(path) if r.doc_id != c])
+    for p in (path, ref):
+        sync(p, {c})
+        set_stewards(p, STEWARD)
+    mine, = report(capsys, path, "--as", ANN, "--check", "value_conflict").findings
+    assert mine.evidence == f.evidence and mine.subject != f.subject
+    for who, seen in ((ANN, [f.finding_id]), (STEWARD, []), ("user:gone", [])):
+        for p in (path, ref):
+            put_in_force(p, [waive(mine).model_copy(update={"proposer": who})]
+                         if p == path or seen else [])
+        assert report(capsys, path).waived == report(capsys, path, "--as", STEWARD).waived == []
+        theirs = report(capsys, path, "--as", ANN)
+        assert theirs.waived == seen
+        assert comparable(theirs) == comparable(report(capsys, ref, "--as", ANN))
+    # one without evidence keeps its rule: it counts for who sees everything
+    put_in_force(path, [waive(f, [])])
+    assert report(capsys, path, "--as", STEWARD).waived == [f.finding_id]
+    assert report(capsys, path, "--as", ANN).waived == []
 
 
 @pytest.mark.parametrize("hide", [True, False])

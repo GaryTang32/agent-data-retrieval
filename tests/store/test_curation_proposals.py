@@ -5,12 +5,15 @@ import hashlib
 import json
 import multiprocessing
 import re
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import get_args
 
 import pytest
 
+from adr_eval.corpora.gov import ecfr_url
 from adr_eval.probes import curation_faults as cf
 from adr_store import acl, cli
 from adr_store.curation import audit as ca
@@ -33,13 +36,17 @@ from adr_store.curation.proposals import (
     validate,
 )
 from adr_store.curation.state import serving
+from adr_store.curation.waivers import documents
 from adr_store.store import Store, StoreError
 from adr_store.tables.contracts import load_contracts
+from adr_store.units.ecfr import provisions
 from tests.store import curation_fixtures as cx
+from tests.store import tables_fixtures as tf
 from tests.store import test_curation_audit as ta
+from tests.store import units_fixtures as uf
 from tests.store.test_curation_audit import ANN, DAY, FAULTS, STEWARD, set_stewards, sync
 from tests.store.test_curation_checks_a import tree
-from tests.store.test_curation_checks_b import BRIDGES, _reject
+from tests.store.test_curation_checks_b import BRIDGES, _bridges, _put_rows, _reject
 
 audited_stores, gov_store = cx.audited_stores, cx.gov_store
 store_copy, gov_store_copy = cx.store_copy, cx.gov_store_copy
@@ -175,10 +182,23 @@ def test_an_faq_can_be_added_to_bench_only(valid, path, store_copy):
     sync(bench)
     store = Store.open(bench)
     doc = next(d for d in store.doc_ids() if "How do I rotate the key?" in store.text(d))
+    question, answer = (span_of(store, doc, q) for q in (
+        "How do I rotate the key?", "then revoke the old key"))
     p = proposal("add_unit", {"doc_id": doc}, {
-        "type": "faq", "title": "How is a key rotated?", "body": "Create a new key."},
-        [span_of(store, doc, "How do I rotate the key?")])
-    assert propose(bench, caller_of(bench, ANN), p) == cm.proposal_id(p)
+        "type": "faq", "title": question.quote, "body": answer.quote}, [question, answer])
+    ann = caller_of(bench, ANN)
+    # no word of it is anybody's but the document's (ruling 17)
+    for change, what in (({"title": "how do I rotate the key?"}, "question"),
+                         ({"title": "How do I rotate"}, "question"),
+                         ({"body": "Then revoke the old key"}, "answer"),
+                         ({"body": "revoke the old key"}, "answer")):
+        said = refusal(propose, bench, ann, p.model_copy(update={"change": p.change | change}))
+        assert f"the {what} must be one of the quotes" in said
+    lines = span_of(store, doc, "rotate the key?\nA: Open")
+    said = refusal(propose, bench, ann, p.model_copy(update={
+        "change": p.change | {"title": lines.quote}, "evidence": [*p.evidence, lines]}))
+    assert "the title must be one line" in said
+    assert propose(bench, ann, p) == cm.proposal_id(p)
     gov = valid["add_unit"]
     faq = gov.model_copy(update={"change": gov.change | {"type": "faq"}})
     assert "bench" in refusal(propose, path, caller_of(path, ANN), faq)
@@ -288,6 +308,25 @@ BAD_PROPOSALS = {
     "added concept titled with a dash": ("add_unit", _c(title="--"), "title"),
     "added unit without text": ("add_unit", _c(body="\n"), "change.body"),
     "added unit without a quote": ("add_unit", _p(evidence=[]), "quote"),
+    "a span twice": ("add_unit", lambda p, s: p.model_copy(update={
+        "evidence": p.evidence * 2}), "twice"),
+    "added concept that no quote names": ("add_unit", _c(title="Weak signal"),
+                                          "holds the title"),
+    "added concept named in part of a word": ("add_unit", _c(title="trong signal"),
+                                              "holds the title"),
+    "added concept in other words": ("add_unit", _c(body="A strong signal."),
+                                     "the definition must be one of the quotes"),
+    "added concept with a part of the quote": (
+        "add_unit", lambda p, s: p.model_copy(update={
+            "change": p.change | {"body": p.change["body"][:-1]}}),
+        "the definition must be one of the quotes"),
+    "alias in part of a word": ("add_alias", _c(label="a stron"), "holds the label"),
+    "alias that it has": ("add_alias", _c(label="blanketing"), "already has the label"),
+    "owner with an escape": ("review", _c(owner="Radio \x1b[2Jdesk"), "change.owner"),
+    "owner with an override": ("review", _c(owner="Radio \u202edesk"), "change.owner"),
+    "owner with a zero-width space": ("review", _c(owner="Radio\u200bdesk"), "change.owner"),
+    "added concept with a zero-width space": ("add_unit", _c(title="Strong\u200b signal"),
+                                              "title must be one line"),
     "added unit of two documents": ("add_unit", lambda p, s: p.model_copy(update={
         "evidence": [*p.evidence, span_of(s, cx.DOC_NEW, "open promptly")]}),
         "the document itself"),
@@ -307,7 +346,9 @@ def test_invalid_proposal_is_refused_and_writes_nothing(bad, valid, path):
 
 
 @pytest.mark.parametrize("label", ["", " ", "-", "«…»", "strong\nsignal", "strong signal\n",
-                                   "strong\u2028signal", "strong\rsignal", "a" * 121])
+                                   "strong\u2028signal", "strong\rsignal", "a" * 121,
+                                   " strong signal", "strong signal ", "strong\u200bsignal",
+                                   "\u202estrong signal", "strong\x1bsignal", "strong\tsignal"])
 def test_labels_empty_punctuation_newline_and_too_long_are_refused(label, valid, path):
     p = valid["add_alias"].model_copy(update={"change": {"label": label}})
     said = refusal(propose, path, caller_of(path, ANN), p)
@@ -326,6 +367,56 @@ def test_an_alias_of_120_characters_or_from_an_older_version_is_taken(valid, pat
     assert len(long) == 120
     said = refusal(validate, path, ann, p.model_copy(update={"change": {"label": long}}))
     assert "holds the label" in said            # not its length
+
+
+def test_a_label_that_the_concept_has_is_refused_however_it_is_spaced(valid, path):
+    store, p = Store.open(path), valid["add_alias"]
+    ctx = load_audit_ctx(path, docs=None, as_of=DAY)
+    unit = next(u for u in ctx.units if u.type == "concept" and " " in u.body["pref_label"])
+    name = unit.body["pref_label"]
+    for label in (name.upper(), name.replace(" ", "  ")):
+        q = p.model_copy(update={"target": {"unit_id": unit.unit_id}, "change": {"label": label},
+                                 "evidence": [span_of(store, unit.doc_id, name)]})
+        assert "already has the label" in refusal(propose, path, caller_of(path, ANN), q)
+
+
+def _repeated_provisions(path: Path) -> Store:
+    """A store of one document with two paragraphs (a) of § 117.901, and (b) between them."""
+    date = uf.ECFR_NEW
+    raw = uf.ECFR_117_UNITS
+    old = b"<P>(c) The owner of the Harbor Avenue Bridge"
+    assert raw.count(old) == 1
+    docs = [tf._doc(raw.replace(old, old.replace(b"(c)", b"(a)")), "xml", date,
+                    ecfr_url(33, "117", date))]
+    store = uf.make_units_store(path, docs)
+    uf.promote_units(path)
+    return store
+
+
+@pytest.mark.parametrize("quote,fits", [
+    ("shall open on signal.", True), ("shall post the notice requirement", True),
+    ("if at least 24 hours notice is given", False), ("at Bristol, shall open", True),
+    ("shall open on signal.\n(b) From November 1", False)])
+def test_a_provision_that_stands_twice_is_quoted_from_one_of_its_places(quote, fits, tmp_path):
+    path = tmp_path / "gov"
+    store = _repeated_provisions(path)
+    ids = [p.provision_id for p in provisions(store, store.doc_ids()[0])]
+    at = ids.index("33 CFR 117.901(a)")
+    assert ids[at:at + 3] == ["33 CFR 117.901(a)", "33 CFR 117.901(b)", "33 CFR 117.901(a)"]
+    sync(path)
+    ctx = load_audit_ctx(path, docs=None, as_of=DAY)
+    dead, = CHECKS["dead_reference"](ctx)
+    p = proposal("resolve_ref", {k: dead.subject[k] for k in TARGET["resolve_ref"]},
+                 {"resolved_ref": "33 CFR 117.901(a)"},
+                 [span_of(store, store.doc_ids()[0], quote)])
+    if fits:
+        validate(path, caller_of(path, ANN), p)
+    else:
+        said = refusal(propose, path, caller_of(path, ANN), p)
+        assert "must be quoted from 33 CFR 117.901(a)" in said
+    # the section holds all three
+    validate(path, caller_of(path, ANN), p.model_copy(update={
+        "change": {"resolved_ref": "33 CFR 117.901"}}))
 
 
 def test_same_content_from_another_proposer_returns_the_open_id(valid, path):
@@ -388,6 +479,28 @@ def test_what_a_proposal_answers(valid, path, full_copy):
     said = refusal(propose, research, caller_of(research, ANN), p)
     assert "leave out what it answers" in said
     propose(research, caller_of(research, ANN), p.model_copy(update={"answers": None}))
+
+
+def test_a_retirement_answers_an_overlap_of_two_versions(valid, path):
+    """The other version has the same readers (P14)."""
+    cf.plant(path, "version_overlap", 1, ta.SEED)
+    f = next(f for f in findings(path, None) if f.check == "version_overlap")
+    assert len({s.doc_id for s in f.evidence}) == 2
+    p = proposal("retire", {"unit_id": f.subject["unit_ids"][0]}, {}, reason="the old one",
+                 answers=f.finding_id)
+    assert propose(path, caller_of(path, ANN), p) == cm.proposal_id(p)
+
+
+def test_a_set_in_force_without_its_base_is_refused(valid, path):
+    """As every reader refuses it: which units the set was applied to is not known."""
+    store, old = Store.open(path), serving(path)
+    cx.apply(store, old, cx.curate(store, old, cx.DOC_OPEN, "2026-06-01"))
+    (path / "curation" / "base.json").unlink()
+    with pytest.raises(StoreError) as e:
+        serving(path, store.snapshot_id)
+    p = valid["retire"]
+    assert refusal(propose, path, caller_of(path, STEWARD), by(p, STEWARD)) == str(e.value)
+    assert refusal(propose, path, caller_of(path, ANN), p) == cp.REFUSED
 
 
 def test_a_proposal_is_checked_against_the_base_of_the_decisions_in_force(valid, path):
@@ -459,6 +572,28 @@ def test_self_approval_is_refused_then_marked_when_allowed(valid, path, capsys):
     assert not decide(path, caller_of(path, STEWARD), third, "approve", "", NOW).self_approved
 
 
+@pytest.mark.parametrize("now,why", [
+    ({"stewards": [ANN], "allow_self_approval": True}, "not a steward"),
+    ({"stewards": [STEWARD, ANN], "allow_self_approval": False}, "own proposal")])
+def test_the_stewards_are_read_again_under_the_lock(now, why, valid, path, monkeypatch):
+    """The list may change while a decision waits for another."""
+    file = path / "curation" / "stewards.json"
+    file.write_text(json.dumps({"stewards": [STEWARD, ANN], "allow_self_approval": True}))
+    pid = propose(path, caller_of(path, STEWARD), by(valid["retire"], STEWARD))
+    real = cd.writing
+
+    @contextmanager
+    def waits(*args):
+        with real(*args):
+            file.write_text(json.dumps(now))
+            yield
+
+    monkeypatch.setattr(cd, "writing", waits)
+    with pytest.raises(CurationError, match=why):
+        decide(path, caller_of(path, STEWARD), pid, "approve", "", NOW)
+    assert not log_of(path).exists()
+
+
 # -- decisions -------------------------------------------------------------------------------------
 
 def test_only_the_transitions_of_the_spec_are_made(valid, path):
@@ -502,8 +637,11 @@ def test_conflicting_approval_is_refused_until_the_first_is_withdrawn(first, sec
         change = {"waive": {"reason": "accepted"}, "set_end": {"valid_to": "2026-07-01"},
                   "resolve_ref": {}, "add_alias": {"label": "strong SIGNAL"},
                   "confirm_field": {"verdict": "null"}, "review": {"owner": "Another desk"},
-                  "add_unit": {"title": "strong signal", "body": "Another text."}}[second]
+                  "add_unit": {"title": "strong signal", "body": "a strong signal"}}[second]
         b = b.model_copy(update={"change": b.change | change})
+        if second == "add_unit":
+            b = b.model_copy(update={"evidence": [
+                span_of(Store.open(path), b.target["doc_id"], "a strong signal")]})
         if second == "resolve_ref":
             b = b.model_copy(update={"evidence": [span_of(Store.open(path), cx.DOC_NEW,
                                                           "open promptly and fully")]})
@@ -658,7 +796,10 @@ def test_approval_checks_the_proposal_again(valid, path, monkeypatch):
 
 @pytest.mark.parametrize("damage", ["changed", "not JSON", "another shape", "not canonical",
                                     "a directory", "target of another kind"])
-def test_a_proposal_file_is_read_by_its_hash(damage, valid, path, capsys):
+@pytest.mark.parametrize("who", [ANN, STEWARD])
+def test_a_proposal_file_is_read_by_its_hash(who, damage, valid, path, capsys):
+    """The operator is told which file it is. Its name is the id of a proposal, which anyone else,
+    a steward too, may not see."""
     pid = approve(path, valid["retire"])
     file = path / "curation" / "proposals" / f"{pid}.json"
     data = file.read_bytes()
@@ -680,7 +821,8 @@ def test_a_proposal_file_is_read_by_its_hash(damage, valid, path, capsys):
     for fn in (lambda: approved_set(path), lambda: entries(path, caller_of(path, None))):
         with pytest.raises(StoreError, match=file.name[:12]):
             fn()
-    code, out, err = curate(capsys, path, "list", "--as", ANN)
+    assert file.name in curate(capsys, path, "list")[2]
+    code, out, err = curate(capsys, path, "list", "--as", who)
     assert (code, out, err) == (2, "", f"error: {cp.REFUSED}\n")
 
 
@@ -876,6 +1018,60 @@ def test_a_waiver_holds_the_evidence_of_each_view(full_copy, capsys):
     assert len(approved_set(path).proposals) == 2
 
 
+def test_a_waiver_does_not_tell_of_a_document_that_it_does_not_quote(store_copy, capsys):
+    """The finding names a document that none of its quotes is from. Who does not see that one
+    must not learn from the waiver that it conflicts with theirs."""
+    path = store_copy("drawbridge")
+    a, b, c, f = ta.unlocated_row(path)
+    sync(path, {b, c})
+    set_stewards(path, STEWARD)
+    # as if only the first and the last had the draw
+    _put_rows(path, BRIDGES, [r for r in _bridges(path) if r.doc_id != b])
+    f, = (f for f in findings(path, None) if f.check == "value_conflict")
+    assert {s.doc_id for s in f.evidence} == {a} and a in caller_of(path, ANN).docs
+    pid = propose(path, caller_of(path, STEWARD), waiver(f, STEWARD))
+    assert statuses(path, STEWARD) == statuses(path) == {pid: "open"}
+    assert statuses(path, ANN) == {}
+    code, out, err = curate(capsys, path, "show", pid, "--as", ANN)
+    assert (code, out) == (2, "") and f"there is no proposal {pid}" in err
+
+
+@pytest.mark.parametrize("who", [STEWARD, "system:suggest"])
+def test_a_waiver_of_a_wider_finding_is_not_shown_to_who_has_a_part_of_it(who, store_copy):
+    """Two of three documents, with a finding of their own that has the same quotes: theirs is
+    visible to all who see the two, and the wider one to nobody who does not see the third."""
+    path = store_copy("drawbridge")
+    a, b, c, f = ta.unlocated_row(path)
+    sync(path, {c})
+    set_stewards(path, STEWARD)
+    mine, = (f for f in findings(path, ANN) if f.check == "value_conflict")
+    assert mine.evidence == f.evidence and mine.subject != f.subject
+    ann, bob, steward = (caller_of(path, w) for w in (ANN, BOB, STEWARD))
+    wide = propose(path, steward if who == STEWARD else Caller(who, None, False, None),
+                   waiver(f, who))
+    assert statuses(path, ANN) == {} and statuses(path, STEWARD) == {wide: "open"}
+    own = propose(path, ann, waiver(mine))
+    assert own == cm.proposal_id(waiver(mine)) != wide      # nor is it said to be there
+    assert propose(path, bob, waiver(mine, BOB)) == own
+    assert set(statuses(path, ANN)) == set(statuses(path, BOB)) == {own}
+    assert set(statuses(path, STEWARD)) == {own, wide}
+
+
+def test_only_a_value_conflict_names_documents_that_it_does_not_quote(audited_stores, full_copy):
+    """What `waivers.PARTLY_QUOTED` says of the checks."""
+    seen, gov = set(), full_copy("gov")
+    cf.plant(gov, "version_overlap", 1, ta.SEED)
+    for path in (gov, full_copy("research"), audited_stores("bench").path):
+        ctx = load_audit_ctx(path, docs=None, as_of=DAY)
+        for wide in (False, True):
+            for run in (f for c, f in CHECKS.items() if c not in ("value_conflict", "stale_part")):
+                for f in run(replace(ctx, include_superseded=wide)):
+                    assert not f.evidence or documents(f.subject, []) <= documents({}, f.evidence)
+                    seen.add(f.check)
+    assert seen >= {"dead_reference", "open_ended", "unverified_field", "duplicate_unit",
+                    "version_overlap"}, seen
+
+
 def test_a_finding_without_evidence_gives_a_waiver_without(store_copy):
     path = store_copy("drawbridge")
     ctx = load_audit_ctx(path, docs=None, as_of=DAY)
@@ -898,11 +1094,21 @@ def test_a_finding_without_evidence_gives_a_waiver_without(store_copy):
     # it names no document: it is there for those who have the finding
     sync(path, {other})
     assert statuses(path, ANN) == {} and statuses(path, STEWARD) == {pid: "approved"}
+    # and all its documents: a part of them is not what it was decided on
+    third = next(d for d in ctx.store.doc_ids() if d not in (row.doc_id, other)
+                 and ca.in_force(ctx.envelopes[d], DAY))
+    _reject(path, BRIDGES, {"doc_id": third, "problems": ["duplicate key"], "key": {
+        k: row.row[k] for k in load_contracts()[BRIDGES].key}})
+    sync(path, {third})
+    wide = propose(path, caller_of(path, STEWARD), waiver(f, STEWARD))
+    assert "value_conflict" in {f.check for f in findings(path, ANN)}
+    assert statuses(path, ANN) == {pid: "approved"}
+    assert set(statuses(path, STEWARD)) == {pid, wide}
     # for nobody else while no finding can be worked out: a refusal would tell of it
     ta._ingest(path)
     sync(path, {other})
     assert statuses(path, ANN) == {} == statuses(path, STEWARD)
-    assert statuses(path) == {pid: "approved"}
+    assert statuses(path) == {pid: "approved", wide: "open"}
 
 
 @pytest.mark.parametrize("check,who,why", [
@@ -1067,6 +1273,43 @@ def test_show_of_set_end_says_search_still_returns_the_document(valid, path, cap
     assert "graph" not in effect_note(path, valid["set_end"])
 
 
+@pytest.mark.parametrize("kind", ["retire", "set_end"])
+def test_show_after_an_ingest_prints_all_but_the_before_and_after(kind, valid, path, capsys):
+    """The units are of the older snapshot until the next build; what was proposed and decided is
+    in the store all the same."""
+    p = valid[kind]
+    pid = approve(path, p)
+    ta._ingest(path)
+    sync(path)
+    for who, why in (([], "adr units build"), (["--as", STEWARD], "adr units build"),
+                     (["--as", ANN], cp.REFUSED)):
+        code, out, err = curate(capsys, path, "show", pid, *who)
+        assert (code, err) == (0, "")
+        target, = p.target.values()
+        assert target in out and "  | yes\n" in out and all(s.quote in out for s in p.evidence)
+        assert "before and after are not available: " in out and why in out
+        assert "before:" not in out and "after:" not in out
+        assert ("search still returns" in out) == (kind == "set_end")
+
+
+def test_a_text_of_many_lines_adds_no_line_to_its_block(valid, path, capsys):
+    store, p = Store.open(path), valid["add_unit"]
+    text = store.text(p.target["doc_id"])
+    at = text.index("Blanketing means")
+    body = text[at:text.index("\n", text.index("\n", at) + 1)]
+    assert body.count("\n") == 1
+    p = p.model_copy(update={"change": p.change | {"body": body}, "evidence": [
+        cm.Span(doc_id=p.target["doc_id"], start=at, end=at + len(body), quote=body)]})
+    pid = propose(path, caller_of(path, ANN), p)
+    whole = f"  | body: {json.dumps(body)}"
+    second = f"  | {body.splitlines()[1]}"
+    listed, shown = (curate(capsys, path, *args)[1].splitlines() for args in (
+        ["list"], ["show", pid]))
+    assert whole in listed and second not in listed
+    said = shown[:next(n for n, line in enumerate(shown) if line.startswith("quote of"))]
+    assert whole in said and f"  | {json.dumps(body)}" in said and second not in said
+
+
 def test_list_filters_and_gives_json(valid, path, capsys):
     one = approve(path, valid["retire"])
     two = propose(path, caller_of(path, BOB), by(valid["review"], BOB,
@@ -1098,9 +1341,7 @@ def test_a_decision_on_an_unknown_proposal_writes_no_file(path):
 
 
 def test_terminal_control_characters_are_escaped_in_show(valid, path, capsys):
-    p = valid["add_unit"].model_copy(update={
-        "change": {"type": "concept", "title": "Strong \x1b[2J\u202e\x9b", "body": CONTROL},
-        "reason": CONTROL})
+    p = valid["add_unit"].model_copy(update={"reason": CONTROL})
     pid = propose(path, caller_of(path, ANN), p)
     decide(path, caller_of(path, STEWARD), pid, "approve", CONTROL, NOW)
     outs = [curate(capsys, path, *args)[1] for args in (
@@ -1110,7 +1351,7 @@ def test_terminal_control_characters_are_escaped_in_show(valid, path, capsys):
         assert all(ch == "\n" or ch.isprintable() for ch in out)
     # each line of a text is in a block of its own, so none reads as the command's own words
     lines = outs[0].splitlines()
-    assert lines.count("  | next") >= 3 and "next" not in lines
+    assert lines.count("  | next") == 2 and "next" not in lines
     assert json.loads(outs[2])[0]["proposal"]["reason"] == CONTROL
 
 

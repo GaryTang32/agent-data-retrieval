@@ -38,7 +38,7 @@ from adr_store.curation.checks import (
     load_audit_ctx,
     parts,
 )
-from adr_store.curation.checks.common import UNREADABLE
+from adr_store.curation.checks.common import DAMAGED, UNREADABLE
 from adr_store.curation.model import Check, Finding, Proposal, canonical, read_stewards
 from adr_store.curation.state import (
     CURATION_DIR,
@@ -48,6 +48,7 @@ from adr_store.curation.state import (
     read_state,
     serving,
 )
+from adr_store.curation.waivers import WaiverReader, documents
 from adr_store.records import _HEX64
 from adr_store.store import Store, StoreError, _write_once
 from adr_store.tables import overlay as tables_overlay
@@ -55,8 +56,6 @@ from adr_store.tables import overlay as tables_overlay
 REFUSED = ("this store cannot be audited for you now, or there is none here; a steward's or the "
            "operator's audit says why")
 _TRIES = 3
-# what a damaged text raises in a check, the first to read it; anything else there is a bug
-_DAMAGED_TEXT = (StoreError, OSError, UnicodeDecodeError)
 
 
 class AuditRefused(StoreError):
@@ -145,7 +144,7 @@ class _Loaded:
     view: str
     ids: Ids
     tables: str | None
-    waivers: list[Proposal]     # of the decision set in force
+    waivers: list[Proposal]     # of the decision set in force, those that show to the caller
 
 
 def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, snapshot: str | None,
@@ -195,7 +194,7 @@ def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, snaps
             continue
         try:
             findings += stale if c == "stale_part" else CHECKS[c](got.ctx)
-        except _DAMAGED_TEXT as e:
+        except DAMAGED as e:
             if not steward:
                 raise AuditRefused(REFUSED) from e
             not_run[c] = _reason(e, store_path)
@@ -237,12 +236,17 @@ def _load(store_path: Path, docs: frozenset[str] | None, steward: bool, as_of: d
     if docs is not None and acl.split_chain(acl.chains(ctx.store), docs) is not None:
         raise StoreError("the caller sees some versions of a document and not the others, as the "
                          "snapshot of the units in use holds them")
+    waivers = [] if ids.curation is None else [
+        p for p in load_set(store_path, ids.curation).proposals if p.kind == "waive"]
+    if docs is not None and not steward:
+        reader = WaiverReader(store, docs, lambda seen: load_audit_ctx(
+            store_path, docs=seen, as_of=as_of, ids=ids, read_golden=False))
+        # `_waived` has a rule of its own for those without evidence
+        waivers = [p for p in waivers if not p.evidence or reader.shows(p)]
     return _Loaded(
         ctx=ctx, snapshot=store.snapshot_id,
         view=acl.view_id(store.doc_ids() if docs is None else docs), ids=ids,
-        tables=tables_overlay.read_head(store_path),
-        waivers=[] if ids.curation is None else [
-            p for p in load_set(store_path, ids.curation).proposals if p.kind == "waive"])
+        tables=tables_overlay.read_head(store_path), waivers=waivers)
 
 
 def _no_golden(ctx: AuditCtx) -> str | None:
@@ -286,18 +290,29 @@ def _coverage(ctx: AuditCtx) -> Coverage:
 
 def _waived(findings: list[Finding], waivers: list[Proposal], docs: frozenset[str] | None
             ) -> set[str]:
-    """The ids of the findings that a waiver hides. With `docs`, only a waiver whose evidence lies
-    in them counts: a proposal is visible to who sees all its evidence (§9), and one that is not
-    must not show by hiding a finding. One without evidence does not say which documents it was
-    decided on; it counts when its finding is about one document, which they see. For a finding of
-    a group it does not, whether or not a member is hidden, so that this tells them nothing."""
-    about = {f.finding_id: f.subject.get("doc_id") for f in findings}
+    """The ids of the findings that a waiver hides. A waiver counts for a reader when it holds all
+    the evidence that the finding has in their view, and a quote of every document it names there:
+    a steward may have approved one on fewer documents, and that does not settle the wider finding.
+    One that a reader who is no steward cannot see is not among `waivers`, since it must not show
+    by hiding a finding (§9).
+
+    A waiver without evidence does not say what it was decided on. With `docs` (the reader is no
+    steward) it counts when its finding is about one document, which they see. For a finding of a
+    group it does not, whether or not a member is hidden, so that this tells them nothing."""
+    by_id = {f.finding_id: f for f in findings}
     out = set()
     for p in waivers:
         id_ = p.target.get("finding_id")
-        if isinstance(id_, str) and id_ in about and (docs is None or (
-                {s.doc_id for s in p.evidence} or {about[id_]}) <= docs):
-            out.add(id_)
+        f = by_id.get(id_) if isinstance(id_, str) else None
+        if f is None:
+            continue
+        if p.evidence:
+            counts = all(s in p.evidence for s in f.evidence) and (
+                documents(f.subject, []) <= documents({}, p.evidence))
+        else:
+            counts = docs is None or f.subject.get("doc_id") in docs
+        if counts:
+            out.add(f.finding_id)
     return out
 
 

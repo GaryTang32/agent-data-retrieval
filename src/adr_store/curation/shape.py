@@ -4,10 +4,12 @@ proposal's text is untrusted and a message may hold it."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from typing import Any, get_args
+from unicodedata import category
 
 from adr_store.curation.checks.common import is_text
 from adr_store.curation.model import Check, Kind, Proposal
@@ -43,6 +45,12 @@ def escaped(text: str) -> str:
                    for ch in text)
 
 
+def one_line(value: Any) -> str:
+    """A value of a proposal as one line of a block: a text of more lines is written as JSON, so
+    that no line of it reads as another value."""
+    return value if isinstance(value, str) and "\n" not in value else json.dumps(value)
+
+
 class CurationError(StoreError):
     """A proposal or decision is refused, for the one reason of the message."""
 
@@ -72,8 +80,10 @@ def is_id(v: Any) -> bool:
 
 
 def is_line(v: Any) -> bool:
-    """One line of text that is not blank."""
-    return is_text(v) and v.splitlines() == [v] and bool(v.strip())
+    """One line of text that is not blank and shows as it is: no control or format characters, so
+    none that a terminal obeys, that turn the direction of writing or that have no width."""
+    return is_text(v) and v.splitlines() == [v] and bool(v.strip()) and not any(
+        category(ch).startswith("C") for ch in v)
 
 
 def _one_of(*values: str) -> tuple[Callable[[Any], bool], str]:
@@ -92,7 +102,7 @@ _VALUES: dict[str, tuple[Callable[[Any], bool], str]] = {
     "valid_to": (_is_date, "a date (YYYY-MM-DD)"),
     "resolved_ref": _TEXT, "label": _TEXT,
     "verdict": _one_of("verified", "null"),
-    "owner": (lambda v: v is None or is_line(v), "one line of text or null"),
+    "owner": (lambda v: v is None or is_line(v), "one line of plain text or null"),
     "reviewed_at": _DATE_OR_NULL, "review_due": _DATE_OR_NULL,
     "type": _one_of("concept", "faq"),
     "title": _TEXT,
@@ -124,6 +134,9 @@ def misshapen(p: Proposal) -> str | None:
         return "proposed_at is not a time in UTC"
     if not all(is_text(s.doc_id) and is_text(s.quote) for s in p.evidence):
         return "a quote of the evidence is not a text"
+    spans = [(s.doc_id, s.start, s.end) for s in p.evidence]
+    if again := next((s for s in spans if spans.count(s) > 1), None):
+        return f"the evidence lists {again[1]}-{again[2]} of document {again[0]} twice"
     return None
 
 

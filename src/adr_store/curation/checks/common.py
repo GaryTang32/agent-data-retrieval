@@ -67,6 +67,8 @@ STEWARD_ONLY: tuple[Check, ...] = ("stale_part", "stale_golden")   # shown to no
 # around other code it would hide a bug
 UNREADABLE = (StoreError, OSError, ValueError, KeyError, TypeError, AttributeError,
               RecursionError)
+# what a damaged text raises in a check, the first to read it; anything else there is a bug
+DAMAGED = (StoreError, OSError, UnicodeDecodeError)
 QUOTE_MAX = 400     # characters quoted of a whole unit, which can be a whole paper
 
 

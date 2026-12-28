@@ -7,6 +7,7 @@ from pathlib import Path
 
 from adr_store.curation.audit import Caller
 from adr_store.curation.model import Proposal
+from adr_store.curation.shape import one_line
 from adr_store.curation.state import read_state
 from adr_store.curation.view import View
 from adr_store.units.overlay import _model_fields
@@ -21,7 +22,7 @@ def before_after(store_path: Path, p: Proposal) -> tuple[str, str]:
         return (f"the audit reports finding {t['finding_id']} of {t['check']}",
                 f"the audit lists it as waived ({c['reason']})")
     if p.kind == "add_unit":
-        return "there is no such unit", f"{c['type']}: {c['title']}\n{c['body']}"
+        return "there is no such unit", f"{c['type']}: {c['title']}\n{one_line(c['body'])}"
     if p.kind == "resolve_ref":
         return (f"{t['canonical_ref']} cites {t['target_ref']}, which is not in its document",
                 f"{t['canonical_ref']} cites {t['target_ref']}, which is read as "

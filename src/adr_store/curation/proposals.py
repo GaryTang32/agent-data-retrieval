@@ -43,7 +43,7 @@ from adr_store.curation.shape import (
     utc_time,
 )
 from adr_store.curation.state import CURATION_DIR, _bytes, _sync, writing
-from adr_store.curation.view import REFUSED, View, open_store, reading
+from adr_store.curation.view import REFUSED, ProposalFileError, View, open_store, reading
 from adr_store.store import StoreError, _write_once
 
 __all__ = ["CHANGE", "REFUSED", "TARGET", "CurationError", "Entry", "Status", "before_after",
@@ -105,7 +105,7 @@ def log_path(store_path: Path) -> Path:
 
 def _read_proposals(store_path: Path) -> dict[str, Proposal]:
     """Every proposal by its id; each file must hold the bytes its name is the hash of. A file of
-    another name (a temporary one that a stop left) is none."""
+    another name (a temporary one that a stop left) is none. ProposalFileError for a damaged one."""
     try:
         names = sorted(os.listdir(_dir(store_path)))
     except FileNotFoundError:
@@ -118,12 +118,15 @@ def _read_proposals(store_path: Path) -> dict[str, Proposal]:
         if name == pid or not is_id(pid):
             continue
         file = _dir(store_path) / name
-        data = _bytes(file)
-        if data is None or hashlib.sha256(data).hexdigest() != pid:
-            raise StoreError(f"{file}: its content does not hash to its name")
-        p = _record(Proposal, data, str(file))
-        if (problem := misshapen(p)) is not None:
-            raise StoreError(f"{file}: {problem}")
+        try:
+            data = _bytes(file)
+            if data is None or hashlib.sha256(data).hexdigest() != pid:
+                raise StoreError(f"{file}: its content does not hash to its name")
+            p = _record(Proposal, data, str(file))
+            if (problem := misshapen(p)) is not None:
+                raise StoreError(f"{file}: {problem}")
+        except StoreError as e:
+            raise ProposalFileError(str(e)) from e
         out[pid] = p
     return out
 

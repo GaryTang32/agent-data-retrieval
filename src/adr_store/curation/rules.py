@@ -7,17 +7,21 @@ finding is one of the units in use, as `adr audit` reports it, with or without
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Iterable
 from datetime import date
+from itertools import groupby
 
 from adr_store.applicability import chain_of
 from adr_store.curation.checks import CHECKS
 from adr_store.curation.checks.references import references
 from adr_store.curation.model import Kind, Proposal, Span
 from adr_store.curation.shape import CurationError, day, is_line, misshapen
-from adr_store.curation.view import View, about
+from adr_store.curation.view import View
+from adr_store.curation.waivers import documents
 from adr_store.units.ecfr import provisions
 from adr_store.units.overlay import _model_fields
+from adr_store.units.tools_units import labels
 
 LABEL_MAX = 120
 
@@ -47,10 +51,27 @@ def _quotes_from(view: View, p: Proposal, doc_id: str, *, versions: bool = False
                                 f"from {s.doc_id}")
 
 
-def _one_label(what: str, text: str) -> None:
-    if not (is_line(text) and len(text) <= LABEL_MAX and any(ch.isalnum() for ch in text)):
+def label_key(label: str) -> str:
+    """Labels of one key are the same label: case and the width of a space do not count."""
+    return " ".join(label.casefold().split())
+
+
+def _one_label(what: str, text: str, evidence: list[Span]) -> None:
+    """`text` can be a label, and a quote holds it, whatever its case, as whole words."""
+    if not (is_line(text) and text == text.strip() and len(text) <= LABEL_MAX
+            and any(ch.isalnum() for ch in text)):
         raise CurationError(f"the {what} must be one line of 1 to {LABEL_MAX} characters with a "
-                            f"letter or digit")
+                            f"letter or digit, without spaces around it or characters that do "
+                            f"not show")
+    words = re.compile(rf"(?<!\w){re.escape(text.casefold())}(?!\w)")
+    if evidence and not any(words.search(s.quote.casefold()) for s in evidence):
+        raise CurationError(f"no quote of the evidence holds the {what} as whole words")
+
+
+def _is_quoted(what: str, text: str, evidence: list[Span]) -> None:
+    """An added unit holds no text but the store's, as every other unit."""
+    if evidence and all(text != s.quote for s in evidence):
+        raise CurationError(f"the {what} must be one of the quotes of the evidence, word for word")
 
 
 def _waive(view: View, p: Proposal, as_of: date, deciding: bool) -> None:
@@ -97,13 +118,15 @@ def _resolve_ref(view: View, p: Proposal) -> None:
                             f"document {doc_id}")
     # as the units build resolves one: a section is there when a paragraph of it is
     to = p.change["resolved_ref"]
-    found = [x for x in provisions(view.store, doc_id)
-             if x.provision_id == to or x.provision_id.startswith(f"{to}(")]
-    if not found:
+    # a document may repeat an id: each run of its paragraphs is a place of its own
+    runs = [list(xs) for there, xs in groupby(
+        sorted(provisions(view.store, doc_id), key=lambda x: x.start),
+        key=lambda x: x.provision_id == to or x.provision_id.startswith(f"{to}(")) if there]
+    if not runs:
         raise CurationError(f"document {doc_id} holds no provision {to}")
     _quotes_from(view, p, doc_id)
-    start, end = min(x.start for x in found), max(x.end for x in found)
-    if not all(start <= s.start and s.end <= end for s in p.evidence):
+    if not all(any(xs[0].start <= s.start and s.end <= xs[-1].end for xs in runs)
+               for s in p.evidence):
         raise CurationError(f"the evidence must be quoted from {to}")
 
 
@@ -111,10 +134,10 @@ def _add_alias(view: View, p: Proposal) -> None:
     unit, label = view.unit(p.target["unit_id"]), p.change["label"]
     if unit.type != "concept":
         raise CurationError(f"unit {unit.unit_id} is not a concept")
-    _one_label("label", label)
+    if label_key(label) in map(label_key, labels(unit)):
+        raise CurationError(f"unit {unit.unit_id} already has the label {label}")
+    _one_label("label", label, p.evidence)
     _quotes_from(view, p, unit.doc_id, versions=True)
-    if not any(label.casefold() in s.quote.casefold() for s in p.evidence):
-        raise CurationError("no quote of the evidence holds the label")
 
 
 def _retire(view: View, p: Proposal) -> None:
@@ -143,10 +166,15 @@ def _add_unit(view: View, p: Proposal) -> None:
     doc_id = view.document(p.target["doc_id"])
     if p.change["type"] == "faq" and view.base.corpus != "bench":
         raise CurationError("an FAQ can be added to the bench corpus only")
+    title, body = p.change["title"], p.change["body"]
     if p.change["type"] == "concept":
-        _one_label("title", p.change["title"])
-    elif not is_line(p.change["title"]):
-        raise CurationError("the title must be one line of text")
+        _one_label("title", title, p.evidence)
+        _is_quoted("definition", body, p.evidence)
+    else:
+        if not is_line(title):
+            raise CurationError("the title must be one line of plain text")
+        _is_quoted("question", title, p.evidence)
+        _is_quoted("answer", body, p.evidence)
     _quotes_from(view, p, doc_id)
 
 
@@ -177,6 +205,13 @@ def answers(view: View, p: Proposal) -> None:
     if p.kind not in f.repair:
         raise CurationError(f"{p.kind} does not settle a finding of {f.check}: leave out what it "
                             f"answers")
-    if not about(f.subject, f.evidence) <= about(p.target, p.evidence):
+    ids = {d[:16]: d for d in view.docs}
+
+    def readers(docs: Iterable[str]) -> set[str]:
+        """The documents by what shares their access: the versions of one source do (P14)."""
+        return {chain_of(view.store.source(ids[d])) or d for d in docs}
+
+    if not readers(documents(f.subject, f.evidence)) <= readers(
+            documents(p.target, p.evidence)):
         raise CurationError("the finding is about documents that this proposal does not name, and "
                             "who sees the proposal need not see them: leave out what it answers")
