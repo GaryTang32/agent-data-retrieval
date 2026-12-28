@@ -446,7 +446,7 @@ def _and(names: list[str]) -> str:
 
 
 def _short(id_: str | None) -> str:
-    return "none" if id_ is None else _shown(id_)[:12]
+    return (_shown(id_) or "none")[:12]
 
 
 def _shown(id_: str | None) -> str | None:

@@ -466,8 +466,13 @@ def test_the_repeated_keys_of_the_tables_report_are_read(store_copy):
 
 
 def _put_rows(path, table: str, rows: list[RowRecord]) -> None:
-    """Put a tables build in force whose `table` holds `rows`, whatever they are."""
+    """Put a tables build of the store's snapshot in force whose `table` holds `rows`, whatever
+    they are."""
     m = to.load_manifest(path, to.read_head(path))
+    snapshot = Store.open(path).snapshot_id
+    if snapshot != m.snapshot:
+        shutil.copytree(path / "tables" / m.snapshot, path / "tables" / snapshot)
+        m = m.model_copy(update={"snapshot": snapshot})
     old = next(t for t in m.tables if t.table == table)
     data = b"".join(canonical_json(r) for r in rows)
     sha = hashlib.sha256(data).hexdigest()
@@ -485,21 +490,49 @@ def _bridges(path) -> list[RowRecord]:
     return to.load_rows(path, to.load_manifest(path, to.read_head(path)), BRIDGES)
 
 
-def test_rows_of_documents_that_the_units_snapshot_lacks_are_left_out(store_copy):
-    """After an ingest the tables can be built before the units: their rows of a new document have
-    no text and no dates in the snapshot that is audited (`stale_part` tells of the tables)."""
-    path = store_copy("drawbridge")
-    rows, new = _bridges(path), "f" * 64
+def _with_row_of(path, doc_id: str) -> list[RowRecord]:
+    """Put tables in force that hold and reject a row of `doc_id` too; the rows they had."""
+    rows = _bridges(path)
     row = next(r for r in rows if r.doc_id == uf.DOC_117_NEW)
     _put_rows(path, BRIDGES, [*rows, RowRecord(
-        doc_id=new, row=row.row | {"version": "2099-01-01", "bridge": "another"},
-        prov={c: p.model_copy(update={"doc_id": new}) for c, p in row.prov.items()
+        doc_id=doc_id, row=row.row | {"version": "2099-01-01", "bridge": "another"},
+        prov={c: p.model_copy(update={"doc_id": doc_id}) for c, p in row.prov.items()
               if not isinstance(p, list)})])
-    _reject(path, BRIDGES, {"doc_id": new, "problems": ["duplicate key"], "key": {
+    _reject(path, BRIDGES, {"doc_id": doc_id, "problems": ["duplicate key"], "key": {
         k: row.row[k] for k in load_contracts()[BRIDGES].key}})
+    return rows
+
+
+def test_rows_of_documents_that_the_units_snapshot_lacks_are_left_out(store_copy):
+    """After an ingest the tables can be built before the units: their rows of a new document have
+    no text and no dates in the snapshot that is audited. `stale_part` then reports the units."""
+    path = store_copy("drawbridge")
+    store = Store.open(path)
+    before = store.snapshot_id
+    (document, raw) = fr_doc("2026-09999")
+    store.add(document, raw)
+    after = store.commit()
+    rows = _with_row_of(path, document.doc_id)
     ctx = load_audit_ctx(path, docs=None, as_of=cf.AS_OF)
     assert run("value_conflict", ctx) == []
     assert ctx.tables[BRIDGES] == rows and ctx.duplicate_keys == {}
+    parts_ = {f.subject["part"]: (f.subject["expected"], f.subject["found"])
+              for f in run("stale_part", ctx)}
+    assert parts_["units"] == (after, before) and "tables" not in parts_
+
+
+@pytest.mark.parametrize("docs", [None, frozenset({uf.DOC_117_NEW})])
+@pytest.mark.parametrize("rejected", [False, True])
+def test_a_row_of_an_absent_document_is_damage_when_the_snapshots_agree(rejected, docs,
+                                                                        store_copy):
+    path = store_copy("drawbridge")
+    rows = _with_row_of(path, "f" * 64)
+    if rejected:
+        _put_rows(path, BRIDGES, rows)
+        _reject(path, BRIDGES, {"doc_id": "f" * 64, "problems": ["duplicate key"], "key": {
+            k: rows[0].row[k] for k in load_contracts()[BRIDGES].key}})
+    with pytest.raises(StoreError, match=f"{BRIDGES}.*not in.*snapshot.*adr tables build"):
+        load_audit_ctx(path, docs=docs, as_of=cf.AS_OF)
 
 
 @pytest.mark.parametrize("change", [{}, {"draw": None}, {"draw": "1"}])
@@ -738,6 +771,17 @@ def test_a_damaged_curation_state_is_reported(fault, gov_store_copy):
                                         "journal": "journal.json"}[fault]).write_text("{")
     f = only(stale_parts(gov_store_copy), "curation", None, new.curation)
     assert "damaged" in f.detail and {"base": "base.json is missing"}.get(fault, "json") in f.detail
+
+
+def test_decisions_applied_to_a_snapshot_without_a_name_are_reported(gov_store_copy):
+    store, old = Store.open(gov_store_copy), serving(gov_store_copy)
+    cx.apply(store, old, cx.curate(store, old, cx.DOC_OPEN, "2026-06-01"))
+    base = gov_store_copy / "curation" / "base.json"
+    base.write_text(json.dumps(json.loads(base.read_bytes()) | {"snapshot": ""}))
+    found = {f.subject["part"]: f for f in stale_parts(gov_store_copy)}
+    f = found["curation"]
+    assert (f.subject["expected"], f.subject["found"]) == (store.snapshot_id, None)
+    assert "applied to snapshot none and" in f.detail
 
 
 def test_a_move_under_way_is_not_stale(gov_store_copy, monkeypatch):

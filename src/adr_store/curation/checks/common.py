@@ -25,7 +25,7 @@ from adr_store.curation.model import (
 from adr_store.curation.state import Ids, curated_overlay_path, load_set, serving
 from adr_store.store import Store, StoreError
 from adr_store.tables import overlay as tables_overlay
-from adr_store.tables.contracts import Contract, _value_problems, load_contracts
+from adr_store.tables.contracts import Contract, load_contracts, value_problems
 from adr_store.tables.overlay import Manifest
 from adr_store.units import overlay as units_overlay
 from adr_store.units.envelope import Unit
@@ -37,9 +37,9 @@ class AuditCtx:
     """What an audit reads: the store at the units' snapshot, the units of one build, the
     applicability envelope of each document (none when the snapshot has no overlay) and the rows of
     the tables in force; with `docs`, only those of these documents. The tables can be of another
-    snapshot: rows of documents that the units' does not hold are left out. `duplicate_keys` are
-    the rows that a table of `value_conflict` rejected because an earlier one had their key (table
-    -> `{doc_id, key}`); `golden` the items of the corpus's golden file, all of them whatever
+    snapshot: rows of documents that the units' does not hold are then left out. `duplicate_keys`
+    are the rows that a table of `value_conflict` rejected because an earlier one had their key
+    (table -> `{doc_id, key}`); `golden` the items of the corpus's golden file, all of them whatever
     `docs` says (only a steward's audit shows `stale_golden`), `golden_missing` whether there is no
     such file, and `golden_error` why one that is there cannot be read (its items are then
     none)."""
@@ -81,10 +81,11 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
 
     Refuses (StoreError) a store without units, a units build that does not load, and one whose
     overlay is missing or another: the dates of the units and of the documents would then disagree,
-    and most findings would be false. A table report that cannot be read, or rows without the key
-    of their table's contract, are refused too: the check that reads them would be silent. What a
-    check reads is validated here, so that an error in a check is a bug. A golden file that cannot
-    be read stops only `stale_golden` (`golden_error`).
+    and most findings would be false. A table report that cannot be read, rows without the key
+    of their table's contract, or rows of a document that their own snapshot lacks, are refused
+    too: the check that reads them would be silent. What a check reads is validated here, so that
+    an error in a check is a bug. A golden file that cannot be read stops only `stale_golden`
+    (`golden_error`).
 
     A version's envelope names its neighbours in the chain whether or not `docs` holds them;
     access is given by chain (`acl.assign`), so a caller's documents hold a chain's versions all
@@ -96,12 +97,15 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
     m = units_overlay.load_units_manifest(store_path, ids.units)
     overlay = overlay_of(Path(store_path), m)
     store = Store.open(store_path, m.snapshot)
-    seen = frozenset(store.doc_ids()) if docs is None else docs & frozenset(store.doc_ids())
+    known = frozenset(store.doc_ids())
+    seen = known if docs is None else docs & known
     tables: dict[str, list] = {}
     duplicate_keys: dict[str, list[dict]] = {}
     if (tables_id := tables_overlay.read_head(store_path)) is not None:
         tm = tables_overlay.load_manifest(store_path, tables_id)
         contracts = load_contracts()
+        # tables of another snapshot may rightly hold documents that this one does not
+        own = known if tm.snapshot == m.snapshot else None
         for t in tm.tables:
             rows = tables_overlay.load_rows(store_path, tm, t.table)
             if t.table in config.curation_config().value_columns:
@@ -111,8 +115,12 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
                         raise StoreError(f"table {t.table}: a row lacks the key of the table's "
                                          f"contract ({problem}); build the tables again with "
                                          f"`adr tables build`")
+            if own is not None and any(r.doc_id not in own for r in rows):
+                raise StoreError(f"table {t.table}: a row is of a document that is not in the "
+                                 f"snapshot of the table; build the tables again with `adr "
+                                 f"tables build`")
             tables[t.table] = [r for r in rows if r.doc_id in seen]
-        duplicate_keys = _duplicate_keys(Path(store_path), tm, contracts, seen)
+        duplicate_keys = _duplicate_keys(Path(store_path), tm, contracts, seen, own)
     items, golden_error = None, None
     try:
         items = _golden_items(m.corpus, golden) if read_golden else []
@@ -148,7 +156,7 @@ def _key_problem(c: Contract, key: Any) -> str | None:
             v = key[col.name]
             if v is None:
                 return f"{col.name}: null"
-            if problems := _value_problems(col, v):
+            if problems := value_problems(col, v):
                 return problems[0]
             if isinstance(v, str) and not _is_text(v):
                 return f"{col.name}: not a text"
@@ -156,10 +164,11 @@ def _key_problem(c: Contract, key: Any) -> str | None:
 
 
 def _duplicate_keys(store_path: Path, m: Manifest, contracts: Mapping[str, Contract],
-                    docs: frozenset[str]) -> dict[str, list[dict]]:
+                    docs: frozenset[str], own: frozenset[str] | None) -> dict[str, list[dict]]:
     """The rows each table of `value_columns` rejected as a second row of a key (table ->
     `{doc_id, key}`, those of `docs`), from the reports beside the tables. A table that rejected
-    none is left out."""
+    none is left out. With `own`, the documents of the tables' snapshot, a row of any other
+    document is damage."""
     out: dict[str, list[dict]] = {}
     for t in m.tables:
         if not t.rejected or t.table not in config.curation_config().value_columns:
@@ -175,6 +184,9 @@ def _duplicate_keys(store_path: Path, m: Manifest, contracts: Mapping[str, Contr
             for r in again:
                 if not _is_text(r["doc_id"]):
                     raise ValueError("a rejected row has no doc_id")
+                if own is not None and r["doc_id"] not in own:
+                    raise ValueError("a rejected row is of a document that is not in the "
+                                     "snapshot of the table")
                 if problem := _key_problem(contracts[t.table], r["key"]):
                     raise ValueError(f"a rejected row: {problem}")
             rows = [{"doc_id": r["doc_id"], "key": r["key"]} for r in again if r["doc_id"] in docs]

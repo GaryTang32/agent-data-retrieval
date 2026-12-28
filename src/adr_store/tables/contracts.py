@@ -169,7 +169,7 @@ def _type_problem(typ: str, v: Any) -> str | None:
 type_problem = _type_problem  # public: the unit validator (Phase 4) delegates scalars to it
 
 
-def _value_problems(col: Column, v: Any) -> list[str]:
+def value_problems(col: Column, v: Any) -> list[str]:
     """Problems of one non-null value of `col`, each prefixed with the column name."""
     name = col.name
     if col.type.endswith("[]"):
@@ -259,7 +259,7 @@ def validate_row(c: Contract, rec: RowRecord) -> list[str]:
             if not col.nullable:
                 problems.append(f"{name}: null in a non-nullable column")
                 continue
-        elif found := _value_problems(col, value):
+        elif found := value_problems(col, value):
             problems.extend(found)
             continue
         elif stored_bytes(value) > MAX_VALUE_BYTES:
