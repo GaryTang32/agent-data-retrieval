@@ -434,7 +434,7 @@ READS = 13
 
 
 def read_during(case, plan) -> tuple[Ids, Base | None]:
-    """`_state`, with each (n, action) of `plan` done just before it opens file number n."""
+    """`read_state`, with each (n, action) of `plan` done just before it opens file number n."""
     real, opened = st._bytes, 0
 
     def read(path):
@@ -451,7 +451,7 @@ def read_during(case, plan) -> tuple[Ids, Base | None]:
 
     st._bytes = read
     try:
-        return st._state(case.s)
+        return st.read_state(case.s)
     finally:
         st._bytes = real
 

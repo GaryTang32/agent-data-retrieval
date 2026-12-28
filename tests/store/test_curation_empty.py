@@ -387,21 +387,21 @@ def test_a_call_takes_every_id_from_one_reading(curated, layers_on, monkeypatch)
     """A move that runs right after a call read the ids changes nothing in that call."""
     t = curated.tools()
     before = {k: outcome(c, t) for k, c in GOV_CALLS.items()}
-    real, reads = st._state, []
+    real, reads = st.read_state, []
 
     def then_move(*args, **kw):
         out = real(*args, **kw)
         reads.append(out[0])
         if len(reads) == 1:
             with pytest.MonkeyPatch.context() as m:
-                m.setattr(st, "_state", real)
+                m.setattr(st, "read_state", real)
                 curated.apply()
         return out
 
     for name, call in GOV_CALLS.items():
         reads.clear()
         with monkeypatch.context() as m:
-            m.setattr(st, "_state", then_move)
+            m.setattr(st, "read_state", then_move)
             assert outcome(call, t) == before[name], name
         assert reads == [curated.old], name
         assert serving(curated.path) == curated.new
@@ -412,7 +412,7 @@ def test_a_call_with_a_handle_reads_no_curation_state(curated, monkeypatch):
     def fail(*args, **kw):
         raise AssertionError("the handle names every id")
 
-    monkeypatch.setattr(st, "_state", fail)
+    monkeypatch.setattr(st, "read_state", fail)
     t = curated.tools()
     for name in ("search", "unit_search", "graph_find", "sql"):
         assert outcome(GOV_CALLS[name], t, handle=main_handle("gov"))["handle"] == \

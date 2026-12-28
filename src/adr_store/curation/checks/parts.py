@@ -20,13 +20,13 @@ from adr_store import handles
 from adr_store.curation.checks.common import (
     CHECKS,
     AuditCtx,
-    _overlay_of,
     by_id,
     finding,
+    overlay_of,
     overlay_place,
 )
 from adr_store.curation.model import Finding, set_of
-from adr_store.curation.state import CURATION_DIR, CurationStateError, _state, load_set
+from adr_store.curation.state import CURATION_DIR, CurationStateError, load_set, read_state
 from adr_store.graph.overlay import GRAPH_DIR, load_graph_manifest
 from adr_store.store import Store, StoreError
 from adr_store.tables.overlay import TABLES_DIR, load_manifest
@@ -63,7 +63,7 @@ def stale_parts(store_path: Path) -> list[Finding]:
         _head(store_path / d / "HEAD") for d in (TABLES_DIR, UNITS_DIR, GRAPH_DIR, CURATION_DIR))
     known_set, in_force = True, None        # the decision set in force for the snapshot
     try:
-        ids, base = _state(store_path)
+        ids, base = read_state(store_path)
         # it gives None for a HEAD that is absent and for one that names nothing
         units_id = ids.units or ("" if units_id == "" else None)
         graph_id = ids.graph or ("" if graph_id == "" else None)
@@ -153,7 +153,7 @@ def _overlay(store_path: Path, units: Any, stale: Callable[..., None]) -> None:
     """The applicability overlay, when it is not the one the units name: what the audit's context
     refuses."""
     try:
-        _overlay_of(store_path, units)
+        overlay_of(store_path, units)
         return
     except StoreError:
         path, command = overlay_place(store_path, units)
@@ -171,11 +171,11 @@ def _index(store_path: Path, snapshot: str, stale: Callable[..., None],
     path = store_path / "index" / "active.json"
     if not path.exists():
         return
-    rec = handles._read_meta(path) or {}
+    rec = handles.read_meta(path) or {}
     named = rec.get("fingerprint")
     system = rec.get("system")
     command = "`adr index`" if not isinstance(system, str) else f"`adr index --system {system}`"
-    if not isinstance(rec.get("snapshot"), str) or handles._active_index(
+    if not isinstance(rec.get("snapshot"), str) or handles.active_index(
             store_path, rec["snapshot"]) is None:
         damaged("index", named[:64] if isinstance(named, str) else None,
                 "index/active.json is not the record of a saved index", command)

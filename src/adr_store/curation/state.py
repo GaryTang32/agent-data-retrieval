@@ -19,10 +19,10 @@ before the first HEAD moves, and the HEADs are on disk before it is deleted, so 
 after a power failure.
 
 Every move has its own token, on disk in `MOVE` before its first HEAD, so a reader can tell that
-moves ran while it read even when they left the files as they were (`_state`). An undo leaves the
-undone move's token there: putting the earlier one back would hide the move. `move` and `recover`
-run one at a time, each waiting for the other's lock; readers take no lock. The units and graph
-gates also move their own HEAD, one file, without journal, token or lock.
+moves ran while it read even when they left the files as they were (`read_state`). An undo leaves
+the undone move's token there: putting the earlier one back would hide the move. `move` and
+`recover` run one at a time, each waiting for the other's lock; readers take no lock. The units and
+graph gates also move their own HEAD, one file, without journal, token or lock.
 
 `applicability.py`, `handles.py` and the units and graph builds import this module, so it imports
 nothing of the store but `store` and `curation.model`, and checks a build by its manifest's hash
@@ -156,7 +156,7 @@ def _check_id(id_: str) -> str:
     return id_
 
 
-def _set_path(store_path: Path, id_: str) -> Path:
+def set_path(store_path: Path, id_: str) -> Path:
     return _dir(store_path) / "sets" / f"{_check_id(id_)}.json"
 
 
@@ -173,7 +173,7 @@ def curated_overlay_path(store_path: Path, snapshot: str, curation_id: str) -> P
 def write_set(store_path: Path, s: DecisionSet) -> str:
     """Write the decision set once; returns its curation id."""
     id_ = curation_id(s)
-    path = _set_path(store_path, id_)
+    path = set_path(store_path, id_)
     try:
         _write_once(path, canonical(s))
     except StoreError as e:
@@ -186,7 +186,7 @@ def write_set(store_path: Path, s: DecisionSet) -> str:
 
 def load_set(store_path: Path, curation_id: str) -> DecisionSet:
     """The decision set `curation_id`; refused (CurationStateError) unless its hash is the id."""
-    path = _set_path(store_path, curation_id)
+    path = set_path(store_path, curation_id)
     data = _bytes(path)
     if data is None:
         raise CurationStateError(f"{path} is missing")
@@ -216,7 +216,7 @@ def _read_files(store_path: Path) -> tuple[bytes | None, ...]:
     return _bytes(head), _build_head(units), _build_head(graph), _bytes(base)
 
 
-def _state(store_path: Path) -> tuple[Ids, Base | None]:
+def read_state(store_path: Path) -> tuple[Ids, Base | None]:
     """The ids and base in force, all of one move: the journal's old ones while there is a
     journal, otherwise what the files say when no move ran during the second reading of them.
 
@@ -251,7 +251,7 @@ def serving(store_path: Path, snapshot: str | None = None) -> Ids:
     """The ids every reader uses: one consistent set, also during a move. With `snapshot`, the
     curation id is left out when the set was applied to another snapshot (`in_force`), and a set
     without the base that says so is refused."""
-    ids, base = _state(store_path)
+    ids, base = read_state(store_path)
     if snapshot is None or ids.curation is None:
         return ids
     if base is None:
@@ -262,7 +262,7 @@ def serving(store_path: Path, snapshot: str | None = None) -> Ids:
 
 def read_base(store_path: Path) -> Base | None:
     """The base of the decision set in force (during a move, of the old one)."""
-    return _state(store_path)[1]
+    return read_state(store_path)[1]
 
 
 def in_force(store_path: Path, snapshot: str) -> str | None:
@@ -282,7 +282,7 @@ def _absent(store_path: Path, ids: Ids) -> list[str]:
     """The parts of `ids` whose manifest does not exist or does not hash to its id."""
     s = Path(store_path)
     found = {
-        "curation": lambda i: [_set_path(s, i)],
+        "curation": lambda i: [set_path(s, i)],
         "units": lambda i: (s / "units").glob(f"*/units-{i[:16]}.json"),
         "graph": lambda i: [s / "graph" / "builds" / i / "manifest.json"],
     }
@@ -327,7 +327,7 @@ def move(store_path: Path, new: Ids, base: Base | None) -> None:
                                      f"first")
         for head in _state_paths(store_path)[1:3]:
             _bytes(head)  # one that cannot be read is refused: the journal must name what it held
-        old, old_base = _state(store_path)
+        old, old_base = read_state(store_path)
         j = _Journal(uuid.uuid4().hex, old, new, old_base, base)
         path = _journal_path(store_path)
         part = path.with_name(f"{path.name}.part")

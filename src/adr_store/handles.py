@@ -111,9 +111,9 @@ from adr_store.curation.model import set_of
 from adr_store.curation.state import (
     CurationStateError,
     Ids,
-    _set_path,
     load_set,
     serving,
+    set_path,
 )
 from adr_store.graph import overlay as graph_overlay
 from adr_store.records import drop_empty
@@ -312,7 +312,8 @@ def file_sha256(path: Path) -> str | None:
     return _remember(_SHA, key, digest)
 
 
-def _read_meta(path: Path) -> dict | None:
+def read_meta(path: Path) -> dict | None:
+    """The JSON object in a file, or None when there is none (or the file is damaged)."""
     try:
         meta = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
@@ -322,7 +323,7 @@ def _read_meta(path: Path) -> dict | None:
 
 def index_meta(store_path: Path, fingerprint: str) -> dict | None:
     """The `meta.json` of a saved index, or None when there is none (or it is damaged)."""
-    meta = _read_meta(Path(store_path) / "index" / fingerprint / "meta.json")
+    meta = read_meta(Path(store_path) / "index" / fingerprint / "meta.json")
     if meta is None or not isinstance(meta.get("snapshot"), str) or \
             not isinstance(meta.get("dense"), bool) or \
             not isinstance(meta.get("settings"), dict) or \
@@ -384,7 +385,7 @@ def dedup_id(store_path: Path, snapshot: str, fingerprint: str) -> str | None:
 
 
 def tool_index_meta(store_path: Path, fingerprint: str) -> dict | None:
-    meta = _read_meta(Path(store_path) / "tools" / "index" / fingerprint / "meta.json")
+    meta = read_meta(Path(store_path) / "tools" / "index" / fingerprint / "meta.json")
     if meta is None or not isinstance(meta.get("dense"), bool) or \
             isinstance(meta.get("w_name"), bool) or not isinstance(meta.get("w_name"), int):
         return None
@@ -487,7 +488,7 @@ _SETS: OrderedDict[tuple, bool] = OrderedDict()
 def _set_loads(store_path: Path, curation: str) -> bool:
     """Whether the decision set `curation` loads (`state.load_set`); a success is reused while
     its file keeps its version."""
-    path = _set_path(store_path, curation)
+    path = set_path(store_path, curation)
     key = (str(path), _stat_key(path))
     with _LOCK:
         if key in _SETS:
@@ -574,9 +575,9 @@ def graph_head(store_path: Path, snapshot: str, ids: Ids | None = None) -> str |
 # -- the store now ---------------------------------------------------------------------------
 
 
-def _active_index(store_path: Path, snapshot: str) -> dict | None:
+def active_index(store_path: Path, snapshot: str) -> dict | None:
     """`index/active.json` when it is well formed, for `snapshot`, and names a saved index."""
-    rec = _read_meta(Path(store_path) / "index" / "active.json")
+    rec = read_meta(Path(store_path) / "index" / "active.json")
     if rec is None:
         return None
     try:
@@ -592,7 +593,7 @@ def _active_index(store_path: Path, snapshot: str) -> dict | None:
 
 
 def _active_tool_index(store_path: Path, tools: str | None) -> dict | None:
-    rec = _read_meta(Path(store_path) / "tools" / "index" / "active.json")
+    rec = read_meta(Path(store_path) / "tools" / "index" / "active.json")
     if rec is None or tools is None:
         return None
     try:
@@ -658,7 +659,7 @@ def current(store_path: Path, snapshot: str, *, index=_UNSET, applicability=_UNS
     if units is _UNSET:
         units = ids.units
     if index is _UNSET:
-        index = _active_index(store_path, snapshot)
+        index = active_index(store_path, snapshot)
     index_s = _valid(check_index, lambda: encode_index(index["fingerprint"],
                                                          index["system"], index["w"]))
     if applicability is _UNSET:

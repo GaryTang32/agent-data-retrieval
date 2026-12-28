@@ -81,7 +81,7 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
         raise StoreError(f"{store_path} has no units/HEAD; build and promote units first (`adr "
                          f"units build`, `adr units gate`)")
     m = units_overlay.load_units_manifest(store_path, ids.units)
-    overlay = _overlay_of(Path(store_path), m)
+    overlay = overlay_of(Path(store_path), m)
     tables: dict[str, list] = {}
     duplicate_keys: dict[str, list[dict]] = {}
     if (tables_id := tables_overlay.read_head(store_path)) is not None:
@@ -159,7 +159,7 @@ def _golden_items(corpus: str, path: Path | None) -> list[dict] | None:
     return list(out.values())
 
 
-def _overlay_of(store_path: Path, m: UnitsManifest) -> Applicability | None:
+def overlay_of(store_path: Path, m: UnitsManifest) -> Applicability | None:
     """The applicability overlay the units manifest names (for one that names none, the one there
     is)."""
     curation = set_of(m)
