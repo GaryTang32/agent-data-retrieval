@@ -1,21 +1,30 @@
 """`stale_part`: a part of the store built from another part than the store's own, or one that is
 damaged (Phase 6 spec §5). The audit's context refuses some of these stores, so `stale_parts`
 reads the HEADs and manifests itself and needs only the store's path; the check of `CHECKS` calls
-it with the path of the context's store.
+it with the path of the context's store. Whatever stands in a file it reads, it reports it.
 
 A part is judged only against parts that are sound. A part of another snapshot is reported for
 that alone, since whatever else it was built from is of that snapshot too, and nothing is compared
 with a damaged part or with one of another snapshot: once that one is right, the next audit says
 what follows from it. A part that was never built (no HEAD) is not stale, but a part built from it
-is."""
+is.
+
+The detail of a finding ends with the repair: the files to move away (paths in the store) and the
+commands to run, in order, each in backquotes, which stand nowhere else in it. In a command STORE
+is the store's directory, ID the id that the build before it printed, DIR a golden set and STEWARD
+who decides. No gate replaces a HEAD that names a build it cannot load, and no build replaces a
+file that holds other bytes than it writes, so both are moved away first. When parts that a build
+reads are reported too, the repair says that they come first."""
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from adr_store import applicability as ap
 from adr_store import handles
 from adr_store.curation.checks.common import (
     CHECKS,
@@ -26,108 +35,369 @@ from adr_store.curation.checks.common import (
     overlay_place,
 )
 from adr_store.curation.model import Finding, set_of
-from adr_store.curation.state import CURATION_DIR, CurationStateError, load_set, read_state
-from adr_store.graph.overlay import GRAPH_DIR, load_graph_manifest
+from adr_store.curation.state import (
+    CURATION_DIR,
+    CurationStateError,
+    curated_overlay_path,
+    load_set,
+    read_state,
+)
+from adr_store.graph.overlay import GRAPH_DIR, GraphManifest, load_graph_manifest
+from adr_store.records import _HEX64
+from adr_store.retrieval.lexical import check_w_bc
 from adr_store.store import Store, StoreError
-from adr_store.tables.overlay import TABLES_DIR, load_manifest
-from adr_store.units.overlay import UNITS_DIR, load_units_manifest
+from adr_store.tables import overlay as tables_overlay
+from adr_store.tables.overlay import TABLES_DIR
+from adr_store.tools import SYSTEMS
+from adr_store.units import overlay as units_overlay
+from adr_store.units.overlay import UNITS_DIR, UnitsManifest
 
-_BUILD = {"tables": "`adr tables build`, then `adr tables gate`",
-          "units": "`adr units build`, then `adr units gate`",
-          "graph": "`adr graph build`, then `adr graph promote`"}
-_APPLY = "`adr curate apply`"
+# what the build of a part reads, in the order in which the parts are repaired
+_READS = {"tables": ("applicability",), "units": ("applicability", "tables"),
+          "graph": ("applicability", "tables", "units", "index")}
+_APPLY = ("adr curate apply --store STORE --as STEWARD",)
+_DERIVE = ("adr applicability derive --store STORE",)
+_GRAPH_GOLD = {"gov": " --gold gov-graph", "research": " --gold research-graph"}
 
 
 def stale_parts(store_path: Path) -> list[Finding]:
-    """One finding per part (tables, units, graph, index, curation, applicability) that was built
-    from something else than what the store has, or is damaged (then nothing was expected and what
-    the damaged file names is given). During a move the ids are the old ones, as for every reader.
-    StoreError for a path that holds no store."""
+    """One finding per part (snapshot, tables, units, graph, index, curation, applicability) that
+    was built from something else than what the store has, or is damaged (then nothing was expected
+    and what the damaged file names is given). During a move the ids are the old ones, as for every
+    reader. A store whose own snapshot cannot be read gets that finding alone. StoreError only for
+    a path that holds no store."""
     store_path = Path(store_path)
-    snapshot = Store.open(store_path).snapshot_id
-    out: list[Finding] = []
-
-    # `of` is what the ids are of: a snapshot, the tables, units or decision set built from, the
-    # overlay the units name, or the HEAD (or record) itself when it is damaged
-    def stale(part: str, of: str, expected: str | None, found: str | None, why: str,
-              command: str) -> None:
-        out.append(finding("stale_part", {"part": part, "expected": expected, "found": found},
-                           also={"of": of}, evidence=[], detail=f"{part}: {why}; run {command}",
-                           repair=[]))
-
-    def damaged(part: str, found: str | None, why: str, command: str) -> None:
-        stale(part, "HEAD", None, found, f"what is in use is damaged ({why})", command)
-
-    # -- the ids in use
-    tables_id, units_id, graph_id, curation_id = (
-        _head(store_path / d / "HEAD") for d in (TABLES_DIR, UNITS_DIR, GRAPH_DIR, CURATION_DIR))
-    known_set, in_force = True, None        # the decision set in force for the snapshot
     try:
-        ids, base = read_state(store_path)
-        # it gives None for a HEAD that is absent and for one that names nothing
-        units_id = ids.units or ("" if units_id == "" else None)
-        graph_id = ids.graph or ("" if graph_id == "" else None)
-        curation_id = ids.curation
-        if curation_id is not None:
-            load_set(store_path, curation_id)
-            if base is None:
-                raise CurationStateError("curation/base.json is missing")
-            if base.snapshot == snapshot:
-                in_force = curation_id
-            else:
-                stale("curation", "snapshot", snapshot, base.snapshot,
-                      f"the decisions were applied to snapshot {_short(base.snapshot)} and are not "
-                      f"in force, the store is at {_short(snapshot)}", _APPLY)
-    except CurationStateError as e:
-        known_set = False
-        damaged("curation", (curation_id or "")[:64] or None, _reason(e, store_path), _APPLY)
+        snapshot = Store.open(store_path).snapshot_id
+    except (StoreError, ValueError, OSError, KeyError, TypeError, AttributeError) as e:
+        return [_no_snapshot(store_path, e)]
+    r = _Reading(store_path, snapshot)
+    r.read()
+    return r.findings()
 
-    # -- the builds
-    def build(part: str, id_: str | None, load: Callable[[Path, str], Any]) -> tuple[Any, bool]:
+
+@dataclass(frozen=True)
+class _Repair:
+    """Files to move away, then commands to run, then what the reader must know beside them."""
+
+    away: tuple[Path, ...] = ()
+    commands: tuple[str, ...] = ()
+    note: str = ""
+    builds: str = ""        # the part that the commands build
+    write: str = ""         # what to write into the store's HEAD, for which there is no command
+
+    def text(self, store_path: Path) -> str:
+        steps = []
+        if self.away:
+            steps.append("move " + _and([f"`{p.relative_to(store_path)}`" for p in self.away])
+                         + " away")
+        if self.write:
+            steps.append(f"write into `HEAD` {self.write}")
+        if self.commands:
+            steps.append("run " + ", then ".join(f"`{c}`" for c in self.commands))
+        return ", then ".join(steps) + (f" ({self.note})" if self.note else "")
+
+
+@dataclass(frozen=True)
+class _Fault:
+    """`of` is what the ids are of: a snapshot, the tables, units or decision set built from, the
+    overlay or the file of the set that the units name, or the HEAD (or record) itself when it is
+    damaged."""
+
+    part: str
+    of: str
+    expected: str | None
+    found: str | None
+    why: str
+    repair: _Repair
+
+
+@dataclass
+class _Reading:
+    """One reading of the parts of the store at `path`, whose snapshot is `snapshot`."""
+
+    path: Path
+    snapshot: str
+    faults: list[_Fault] = field(default_factory=list)
+
+    def findings(self) -> list[Finding]:
+        reported = {f.part for f in self.faults}
+        out = []
+        for f in self.faults:
+            first = [p for p in _READS.get(f.repair.builds, ()) if p in reported]
+            after = f"after the repair of {_and(first)}, " if first else ""
+            out.append(finding(
+                "stale_part", {"part": f.part, "expected": f.expected, "found": f.found},
+                also={"of": f.of}, evidence=[],
+                detail=f"{f.part}: {f.why}; {after}{f.repair.text(self.path)}", repair=[]))
+        return by_id(out)
+
+    def stale(self, part: str, of: str, expected: str | None, found: str | None, why: str,
+              repair: _Repair) -> None:
+        self.faults.append(_Fault(part, of, _shown(expected), _shown(found), why, repair))
+
+    def damaged(self, part: str, found: str | None, why: str | Exception, repair: _Repair
+                ) -> None:
+        if isinstance(why, Exception):
+            why = _reason(why, self.path)
+        self.stale(part, "HEAD", None, found, f"what is in use is damaged ({why})", repair)
+
+    # -- the parts
+
+    def read(self) -> None:
+        tables_id, units_id, graph_id, curation_id = (
+            _head(self.path / d / "HEAD") for d in (TABLES_DIR, UNITS_DIR, GRAPH_DIR,
+                                                    CURATION_DIR))
+        known_set, in_force = True, None        # the decision set in force for the snapshot
+        try:
+            ids, base = read_state(self.path)
+            # it gives None for a HEAD that is absent and for one that names nothing
+            units_id = ids.units or ("" if units_id == "" else None)
+            graph_id = ids.graph or ("" if graph_id == "" else None)
+            curation_id = ids.curation
+            if curation_id is not None:
+                load_set(self.path, curation_id)
+                if base is None:
+                    raise CurationStateError("curation/base.json is missing")
+                if base.snapshot == self.snapshot:
+                    in_force = curation_id
+                else:
+                    self.stale("curation", "snapshot", self.snapshot, base.snapshot,
+                               f"the decisions were applied to snapshot {_short(base.snapshot)} "
+                               f"and are not in force, the store is at {_short(self.snapshot)}",
+                               _Repair(commands=_APPLY))
+        except CurationStateError as e:
+            known_set = False
+            self.damaged("curation", curation_id, e, _Repair(commands=_APPLY))
+
+        tables, tables_known = self.build("tables", tables_id, tables_overlay.load_manifest)
+        units, units_known = self.build("units", units_id, units_overlay.load_units_manifest)
+        graph, _ = self.build("graph", graph_id, load_graph_manifest)
+        if units is not None:
+            # units are built without tables when those there are describe another corpus
+            if tables_known and not (units.tables_id is None and tables is not None
+                                     and tables.corpus != units.corpus):
+                self.built_on("units", units, "tables", tables_id, units.tables_id)
+            if known_set:
+                self.built_on("units", units, "decision set", in_force, set_of(units))
+                self.overlay(units)
+        else:
+            self.derived_overlay()
+        if graph is not None:
+            if units_known:
+                self.built_on("graph", graph, "units", units_id, graph.units_id)
+            if tables_known:
+                self.built_on("graph", graph, "tables", tables_id, graph.tables_id)
+            if known_set:
+                self.built_on("graph", graph, "decision set", in_force, set_of(graph))
+        self.index()
+
+    def build(self, part: str, id_: str | None, load: Any) -> tuple[Any, bool]:
         """(The manifest of the build in use, None unless it is sound and of the store's snapshot;
         whether other parts can be compared with this one: it is sound, or absent.)"""
         if id_ is None:
             return None, True
         try:
-            m = load(store_path, id_)
+            if re.fullmatch(_HEX64, id_) is None:
+                raise StoreError(f"{part}/HEAD names no build")
+            m = load(self.path, id_)
         except (StoreError, ValueError, OSError) as e:
-            damaged(part, id_[:64] or None, _reason(e, store_path), _BUILD[part])
+            self.damaged(part, id_, e, self.build_first(part, id_))
             return None, False
-        if m.snapshot != snapshot:
-            stale(part, "snapshot", snapshot, m.snapshot,
-                  f"the build in use is of snapshot {_short(m.snapshot)}, the store is at "
-                  f"{_short(snapshot)}", _BUILD[part])
+        if m.snapshot != self.snapshot:
+            self.stale(part, "snapshot", self.snapshot, m.snapshot,
+                       f"the build in use is of snapshot {_short(m.snapshot)}, the store is at "
+                       f"{_short(self.snapshot)}", self.rebuild(part, m))
             return None, False
         return m, True
 
-    tables, tables_known = build("tables", tables_id, load_manifest)
-    units, units_known = build("units", units_id, load_units_manifest)
-    graph, _ = build("graph", graph_id, load_graph_manifest)
+    def built_on(self, part: str, m: Any, of: str, expected: str | None, found: str | None
+                 ) -> None:
+        if expected == found:
+            return
+        if of == "decision set":
+            repair = _Repair(commands=_APPLY)
+        elif expected is None and found is not None:    # its HEAD is gone: `part` may be right
+            repair = self.build_first(of, found)
+        else:
+            repair = self.rebuild(part, m)
+        self.stale(part, of, expected, found, f"the build in use is of {of} {_short(found)}, in "
+                   f"use now: {_short(expected)}", repair)
 
-    def built_on(part: str, of: str, expected: str | None, found: str | None,
-                 command: str) -> None:
-        if expected != found:
-            stale(part, of, expected, found, f"the build in use is of {of} {_short(found)}, in "
-                  f"use now: {_short(expected)}", command)
+    def rebuild(self, part: str, m: Any) -> _Repair:
+        """Replace a sound build `m`, on which the gate compares the new one with it, unless the
+        gate cannot run `m`: it asks units at the snapshot of the store, and a graph with its
+        units."""
+        runs = part != "units" or m.snapshot == self.snapshot
+        if isinstance(m, GraphManifest) and m.units_id is not None:
+            units = handles.units_manifest(self.path, m.units_id)
+            runs = units is not None and units.snapshot == m.snapshot
+        note = "the gate needs a current ACL snapshot (adr acl sync)" if part == "units" and runs \
+            else ""
+        return _Repair(() if runs else (self.path / part / "HEAD",),
+                       self.derive_first(m) + _commands(part, m, first=not runs), note, builds=part)
 
-    if units is not None:
-        # units are built without tables when those there are describe another corpus
-        if tables_known and not (units.tables_id is None and tables is not None
-                                 and tables.corpus != units.corpus):
-            built_on("units", "tables", tables_id, units.tables_id, _BUILD["units"])
-        if known_set:
-            built_on("units", "decision set", in_force, set_of(units), _APPLY)
-            _overlay(store_path, units, stale)
-    if graph is not None:
-        if units_known:
-            built_on("graph", "units", units_id, graph.units_id, _BUILD["graph"])
-        if tables_known:
-            built_on("graph", "tables", tables_id, graph.tables_id, _BUILD["graph"])
-        if known_set:
-            built_on("graph", "decision set", in_force, set_of(graph), _APPLY)
-    _index(store_path, snapshot, stale, damaged)
-    return by_id(out)
+    def build_first(self, part: str, id_: str) -> _Repair:
+        """Build the part anew in the place of the build `id_`, which is damaged or which no HEAD
+        names any more: nothing is left for the gate to compare with."""
+        away, m = [self.path / part / "HEAD"], None
+        if re.fullmatch(_HEX64, id_) is not None:
+            if part == "graph":
+                away.append(self.path / GRAPH_DIR / "builds" / id_)
+            else:
+                m = _manifest(self.path, part, id_)
+                away += self.altered(part, id_, m)
+        note = "" if m is not None else {
+            "tables": "with --with-extraction if the build in use had the extraction tables",
+            "units": "with --with-passes and the model passes of the build in use, if it had any",
+            "graph": ""}[part]
+        return _Repair(tuple(p for p in away if p.exists()),
+                       self.derive_first(m) + _commands(part, m, first=True), note, builds=part)
 
+    def derive_first(self, m: Any) -> tuple[str, ...]:
+        """The command for an overlay when `m` was built with one and the snapshot has none yet
+        (after an ingest): a build would go on without, and nothing say so later."""
+        had = getattr(m, "applicability", None) is not None
+        return _DERIVE if had and not ap.overlay_path(self.path, self.snapshot).exists() else ()
+
+    def altered(self, part: str, id_: str, m: Any) -> list[Path]:
+        """The files of the build that a rebuild would not replace: the manifest, or those it
+        lists that are not as it says."""
+        if m is None:
+            return sorted((self.path / part).glob(f"*/{part}-{id_[:16]}.json"))
+        files = {self.path / part / m.snapshot / f.file: f.sha256
+                 for f in (m.tables if part == "tables" else m.units)}
+        return [p for p, sha in files.items() if _sha256(p) != sha]
+
+    def overlay(self, units: UnitsManifest) -> None:
+        """The applicability overlay, when it is not the one the units name: what the audit's
+        context refuses."""
+        set_ = set_of(units)
+        if set_ is not None:
+            try:
+                load_set(self.path, set_)
+            except CurationStateError as e:     # which overlay is theirs is not known then
+                self.stale("curation", "set", set_, None,
+                           f"the units in use are of decision set {_short(set_)}, which cannot be "
+                           f"read ({_reason(e, self.path)})", _Repair(commands=_APPLY))
+                return
+        try:
+            overlay_of(self.path, units)
+            return
+        except (StoreError, OSError) as e:
+            problem = e
+        path = overlay_place(self.path, units)[0]
+        away = (path,) if path.exists() else ()
+        found = _sha256(path)
+        if units.applicability is None:
+            self.damaged("applicability", found, problem, _Repair(away, _DERIVE))
+            return
+        curated = set_ is not None and path == curated_overlay_path(self.path, units.snapshot, set_)
+        self.stale("applicability", "overlay", units.applicability, found,
+                   f"the units in use were built with the overlay {_short(units.applicability)}, "
+                   f"and {path.relative_to(self.path)} is "
+                   f"{_short(found) if found else 'unreadable' if away else 'missing'}",
+                   _Repair(away, _APPLY) if curated else _Repair(
+                       away, _DERIVE, "if the units still name another one after that, "
+                       "build them again"))
+
+    def derived_overlay(self) -> None:
+        """The overlay the next units build reads, when no units say which it should be."""
+        try:
+            ap.load_overlay(self.path, self.snapshot)
+        except (StoreError, OSError) as e:
+            path = ap.overlay_path(self.path, self.snapshot)
+            self.damaged("applicability", _sha256(path), e, _Repair((path,), _DERIVE))
+
+    def index(self) -> None:
+        active = self.path / "index" / "active.json"
+        if not active.exists():
+            return
+        rec = handles.read_meta(active) or {}
+        commands, note = _index_command(rec)
+        named = rec.get("fingerprint") if isinstance(rec.get("fingerprint"), str) else None
+        directory = active.with_name(named) if named and re.fullmatch(_HEX64, named) else None
+        if not isinstance(rec.get("snapshot"), str) or handles.active_index(
+                self.path, rec["snapshot"]) is None:
+            broken = directory is not None and directory.exists() and handles.index_meta(
+                self.path, named) is None
+            self.damaged("index", named, f"{directory.relative_to(self.path)}/meta.json is not "
+                         f"the record of an index" if broken else
+                         "index/active.json is not the record of a saved index",
+                         _Repair((active,) if active.is_dir() else (directory,) if broken else (),
+                                 commands, note))
+            return
+        own = handles.index_meta(self.path, named)["snapshot"]
+        for of in (rec["snapshot"], own):
+            if of != self.snapshot:
+                # a saved index is loaded, not built again
+                self.stale("index", "snapshot", self.snapshot, of, f"the index in use is of "
+                           f"snapshot {_short(of)}, the store is at {_short(self.snapshot)}",
+                           _Repair((directory,) if rec["snapshot"] == self.snapshot else (),
+                                   commands, note))
+                return
+
+
+# -- the repairs ----------------------------------------------------------------------------------
+
+def _commands(part: str, m: Any, *, first: bool) -> tuple[str, str]:
+    """Build the part as `m` was built (None: not known) and promote it; `first`: there is no HEAD
+    then, and so nothing for the gate to compare with."""
+    build, promote = f"adr {part} build --store STORE", "--store STORE --candidate ID"
+    if part == "tables":
+        return (build + (" --with-extraction" if m is not None and m.extraction else ""),
+                f"adr tables gate {promote} --gold DIR --max-flips 0")
+    if part == "units":
+        return (build + (f" --with-passes {','.join(sorted(m.passes))}"
+                         if m is not None and m.passes else ""),
+                f"adr units gate {promote}{'' if first else ' --gold DIR'} --max-flips 0")
+    return build, f"adr graph promote {promote}" + (
+        "" if first else _GRAPH_GOLD.get(m.corpus, ""))
+
+
+def _index_command(rec: dict) -> tuple[tuple[str], str]:
+    """The command that makes the index `rec` (`index/active.json`) again, and what the operator
+    must supply when `rec` does not say it."""
+    system, lexical, w = rec.get("system"), rec.get("lexical_only"), rec.get("w")
+    try:
+        w_bc = check_w_bc(rec.get("w_bc"))
+        known = (isinstance(system, str) and system in SYSTEMS and isinstance(lexical, bool)
+                 and (lexical or type(w) in (int, float) and 0 <= w <= 1)
+                 and (SYSTEMS[system].tune_w_bc or w_bc == 0))
+    except ValueError:
+        known = False
+    if known:
+        return (f"adr index STORE --system {system} --w-bc {w_bc} "
+                + ("--lexical-only" if lexical else f"--weight {w}"),), ""
+    return ("adr index STORE --system SYSTEM SETTINGS",), (
+        f"index/active.json does not say how the index was built, so you must supply it: SYSTEM is "
+        f"one of {', '.join(SYSTEMS)}, SETTINGS its --w-bc N with --weight W or --lexical-only, or "
+        f"the --tuning run they come from")
+
+
+def _no_snapshot(store_path: Path, e: Exception) -> Finding:
+    """The finding of a store whose HEAD or snapshot cannot be read; `e` again when there is no
+    store."""
+    head, snapshots = _head(store_path / "HEAD"), store_path / "snapshots"
+    if head is None and not snapshots.is_dir():
+        raise e
+    r = _Reading(store_path, "")
+    ingest = ("adr ingest",), "of the documents the store was made from"
+    if head and re.fullmatch(_HEX64, head):
+        file = store_path / "snapshots" / f"{head}.json"
+        away = tuple(p for p in (store_path / "HEAD", file) if p.exists())
+        r.damaged("snapshot", head, e, _Repair(away, *ingest))
+    elif not any(snapshots.glob("*.json")):
+        r.damaged("snapshot", head, "HEAD does not name a snapshot, and there is none", _Repair(
+            (store_path / "HEAD",) if head is not None else (), *ingest))
+    else:
+        r.damaged("snapshot", head, "HEAD does not name a snapshot", _Repair(
+            write="the id of the snapshot to serve, the name of its file in snapshots/",
+            away=(store_path / "HEAD",) if (store_path / "HEAD").is_dir() else ()))
+    return r.findings()[0]
+
+
+# -- files ----------------------------------------------------------------------------------------
 
 def _head(path: Path) -> str | None:
     """What a HEAD file names: None when there is no file, "" when it is empty or unreadable."""
@@ -139,52 +409,45 @@ def _head(path: Path) -> str | None:
         return ""
 
 
+def _sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _manifest(store_path: Path, part: str, id_: str) -> Any:
+    """The manifest of a tables or units build whose other files may be damaged, or None."""
+    path_of, model = {
+        "tables": (tables_overlay.manifest_path, tables_overlay.Manifest),
+        "units": (units_overlay.units_manifest_path, UnitsManifest)}[part]
+    try:
+        path = path_of(store_path, id_)
+        return None if path is None else model.model_validate_json(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+
+
+# -- text -----------------------------------------------------------------------------------------
+
+def _and(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
 def _short(id_: str | None) -> str:
-    return "none" if id_ is None else id_[:12]
+    return "none" if id_ is None else _shown(id_)[:12]
+
+
+def _shown(id_: str | None) -> str | None:
+    """What a file names, as a finding can show it: a damaged one can hold any text."""
+    return (id_ or "").encode("utf-8", "replace").decode()[:64].replace("`", "'") or None
 
 
 def _reason(e: Exception, store_path: Path) -> str:
     """The message of an error, with paths as the store sees them: a report must not depend on
     how the store's path was written."""
-    return str(e).replace(f"{store_path}/", "").replace(str(store_path), "the store")
-
-
-def _overlay(store_path: Path, units: Any, stale: Callable[..., None]) -> None:
-    """The applicability overlay, when it is not the one the units name: what the audit's context
-    refuses."""
-    try:
-        overlay_of(store_path, units)
-        return
-    except StoreError:
-        path, command = overlay_place(store_path, units)
-    found = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
-    where = path.relative_to(store_path)
-    stale("applicability", "overlay", units.applicability, found,
-          f"the units in use were built with the applicability overlay "
-          f"{_short(units.applicability)}, and {where} is "
-          f"{'missing' if found is None else _short(found)}",
-          f"`{command}`" if found is None else f"`{command}` after moving that file away")
-
-
-def _index(store_path: Path, snapshot: str, stale: Callable[..., None],
-           damaged: Callable[..., None]) -> None:
-    path = store_path / "index" / "active.json"
-    if not path.exists():
-        return
-    rec = handles.read_meta(path) or {}
-    named = rec.get("fingerprint")
-    system = rec.get("system")
-    command = "`adr index`" if not isinstance(system, str) else f"`adr index --system {system}`"
-    if not isinstance(rec.get("snapshot"), str) or handles.active_index(
-            store_path, rec["snapshot"]) is None:
-        damaged("index", named[:64] if isinstance(named, str) else None,
-                "index/active.json is not the record of a saved index", command)
-        return
-    for of in (rec["snapshot"], handles.index_meta(store_path, named)["snapshot"]):
-        if of != snapshot:
-            stale("index", "snapshot", snapshot, of, f"the index in use is of snapshot "
-                  f"{_short(of)}, the store is at {_short(snapshot)}", command)
-            return
+    return str(e).replace(f"{store_path}/", "").replace(str(store_path), "the store").replace(
+        "`", "'")
 
 
 def stale_part(ctx: AuditCtx) -> list[Finding]:

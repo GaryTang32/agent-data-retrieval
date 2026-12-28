@@ -171,9 +171,11 @@ def overlay_of(store_path: Path, m: UnitsManifest) -> Applicability | None:
         problem = "it is missing"
     except StoreError as e:
         problem = str(e)
-    raise StoreError(f"{path} is not the applicability overlay {m.applicability[:12]} that the "
-                     f"units in use were built with ({problem}); move the file away if it is "
-                     f"there and restore it with `{command} --store {store_path}`")
+    what = ("cannot be read, and the units in use name no overlay" if m.applicability is None else
+            f"is not the applicability overlay {m.applicability[:12]} that the units in use were "
+            f"built with")
+    raise StoreError(f"{path} {what} ({problem}); move the file away if it is there and restore it "
+                     f"with `{command} --store {store_path}`")
 
 
 def overlay_place(store_path: Path, m: UnitsManifest) -> tuple[Path, str]:

@@ -59,6 +59,7 @@ from adr_store.records import canonical_json
 from adr_store.store import Store, StoreError, snapshot_bytes, write_atomic
 from adr_store.tables import overlay as tables_overlay
 from adr_store.tables.contracts import load_contracts
+from adr_store.tables.overlay import TableFile
 from adr_store.tables.parse import base_key
 from adr_store.tables.provenance import RowRecord, sort_key
 from adr_store.units import overlay as units_overlay
@@ -177,6 +178,20 @@ def _put_lines(directory: Path, old: Any, name: str, lines: list[bytes], count: 
     return new
 
 
+def _put_rejected(directory: Path, t: TableFile, more: list[dict]) -> TableFile:
+    """Write the report of the table file `t` with `more` rejected rows, in the order of the
+    build; the manifest's entry of the file."""
+    if not more:
+        return t
+    path = (directory / t.file).with_suffix(".report.json")
+    report = json.loads(path.read_bytes())
+    report["rejected"] = sorted([*report["rejected"], *more], key=lambda r: (
+        json.dumps(r["key"], sort_keys=True), r["doc_id"], r["problems"]))
+    write_atomic(path, (json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False)
+                        + "\n").encode("utf-8"))
+    return t.model_copy(update={"rejected": len(report["rejected"])})
+
+
 def _put_head(copy: Path, part: str, id_: str) -> None:
     write_atomic(copy / part / "HEAD", f"{id_}\n".encode())
 
@@ -207,14 +222,16 @@ def _put_graph(copy: Path, old_id: str, new: GraphManifest) -> str:
 
 def repoint(copy: Path, *, units: list[Unit] | None = None,
             envelopes: Mapping[str, Envelope] | None = None,
-            rows: Mapping[str, list[RowRecord]] | None = None) -> None:
+            rows: Mapping[str, list[RowRecord]] | None = None,
+            rejected: Mapping[str, list[dict]] | None = None) -> None:
     """Replace the copy's units (all of them), envelopes (all) or tables' rows (of the tables
-    named) and move every id that follows: the tables manifest names the overlay; the units
-    manifest and the table records name the tables, and the manifest the overlay; the graph
-    manifest names the units and the tables. Each HEAD then names its new manifest. The graph is
-    not built again: its build directory is copied under the new id. A part the store does not
-    have, or whose content stays the same, is left alone. Bindings are not re-pointed: no audit
-    check reads them. ValueError for a store that `_scratch` refuses."""
+    named), add `rejected` rows to the reports of tables, and move every id that follows: the
+    tables manifest names the overlay; the units manifest and the table records name the tables,
+    and the manifest the overlay; the graph manifest names the units and the tables. Each HEAD then
+    names its new manifest. The graph is not built again: its build directory is copied under the
+    new id. A part the store does not have, or whose content stays the same, is left alone.
+    Bindings are not re-pointed: no audit check reads them. ValueError for a store that `_scratch`
+    refuses."""
     copy = _scratch(copy)
     ids = serving(copy)
     m = units_overlay.load_units_manifest(copy, ids.units)
@@ -235,6 +252,7 @@ def repoint(copy: Path, *, units: list[Unit] | None = None,
         files = [t if rows is None or t.table not in rows else
                  _put_lines(directory, t, t.table, [canonical_json(r) for r in rows[t.table]],
                             "rows") for t in tm.tables]
+        files = [_put_rejected(directory, t, (rejected or {}).get(t.table, [])) for t in files]
         new = tm.model_copy(update={
             "applicability": moved.get(tm.applicability, tm.applicability), "tables": files})
         if new != tm:
@@ -529,15 +547,18 @@ def _without(u: Unit, gone: set[str]) -> Unit:
 
 
 def _in_force_again(c: _Copy, keep: dict[str, Unit], docs: set[str],
-                    rows: dict[str, list[RowRecord]]) -> None:
+                    rows: dict[str, list[RowRecord]],
+                    rejected: dict[str, list[dict]] | None = None) -> None:
     """Superseded documents `docs` that never ended, as if they had not been recognised as
     versions. Of each only the units `keep` (by the id they had) stay, and in the drawbridge
-    tables the `rows`: its others would repeat what is in force, which is another fault."""
+    tables the `rows`: its others would repeat what is in force, which is another fault.
+    `rejected` as in `repoint`."""
     gone = {u.unit_id for u in c.units if u.doc_id in docs} - {u.unit_id for u in keep.values()}
     units = [_without(keep[u.unit_id], gone) if u.unit_id in keep else u for u in c.units
              if u.unit_id in keep or u.doc_id not in docs]
     envelopes = _unlinked(c.envelopes, docs, None)
-    repoint(c.path, units=_relinked(units, c, envelopes), envelopes=envelopes, rows=rows)
+    repoint(c.path, units=_relinked(units, c, envelopes), envelopes=envelopes, rows=rows,
+            rejected=rejected)
 
 
 def _plant_version_overlap(c: _Copy, rng: random.Random, n: int) -> list[dict]:
@@ -823,7 +844,7 @@ class _Draw:
     new: RowRecord
     differ: list[str]       # the compared columns in which they differ
 
-    def named(self, column: str) -> dict:
+    def named(self, column: str | None) -> dict:
         return {"table": self.table, "key": self.key, "column": column}
 
 
@@ -850,6 +871,54 @@ def _draws(c: _Copy, superseded: bool) -> list[_Draw]:
             if live and old and (superseded is (len(live) == 1)):
                 out.append(_Draw(t.table, json.loads(key), old[0], live[0], [
                     x for x in columns if old[0].row[x] != live[0].row[x]]))
+    return out
+
+
+@dataclass(frozen=True)
+class _Again:
+    """A second row of the key of a stored one, as the report of its table names it when the build
+    rejects it: for that, or for another reason (`problem`)."""
+
+    table: str
+    key: list
+    row: dict
+    problem: str = "duplicate key"
+
+    def named(self) -> dict:
+        return {"table": self.table, "key": self.key, "column": None}
+
+
+def _repeatable(c: _Copy, in_force: bool, problem: str = "duplicate key") -> list[_Again]:
+    """One stored row per draw of the drawbridge tables, of a document that is (or is not) in
+    force, to be rejected a second time; of no draw that has a rejected row."""
+    tables_id = tables_overlay.read_head(c.path)
+    if tables_id is None:
+        return []
+    tm = tables_overlay.load_manifest(c.path, tables_id)
+    contracts, out = load_contracts(), []
+    for t in tm.tables:
+        if t.table not in curation_config().value_columns:
+            continue
+        columns = contracts[t.table].key
+        keys = [k for k in columns if k != "version"]
+        report = (c.path / tables_overlay.TABLES_DIR / tm.snapshot / t.file).with_suffix(
+            ".report.json")
+        used = {json.dumps([r["key"][k] for k in keys])
+                for r in json.loads(report.read_bytes())["rejected"]}
+        for r in tables_overlay.load_rows(c.path, tm, t.table):
+            key = json.dumps([r.row[k] for k in keys])
+            if key not in used and _in_force(c, r.doc_id) is in_force:
+                used.add(key)
+                out.append(_Again(t.table, json.loads(key), {
+                    "doc_id": r.doc_id, "key": {k: r.row[k] for k in columns},
+                    "problems": [problem]}, problem))
+    return out
+
+
+def _by_table(again: list[_Again]) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    for a in again:
+        out.setdefault(a.table, []).append(a.row)
     return out
 
 
@@ -900,32 +969,43 @@ def _plant_value_conflict(c: _Copy, rng: random.Random, n: int) -> list[dict]:
     """Rows of older versions, in force again, with one value or more that differs from the row in
     force: the one that has changed, or one the model misread. The other rows of those documents
     stay when they say what the row in force says, and are left out when they do not. (A row that
-    has changed in several columns is never drawn.)"""
-    pool = [(d, x) for d in _draws(c, superseded=True) if len(d.differ) < 2
+    has changed in several columns is never drawn.) And draws in force that the model read twice,
+    of which the build rejected the second row."""
+    pool: list[Any] = [(d, x) for d in _draws(c, superseded=True) if len(d.differ) < 2
             for x in d.differ or _misreadable(d)]
-    drawn = _draw(rng, n, "values with an older version", pool)
+    both = _draw(rng, n, "values with an older version, or rows to repeat", pool,
+                 _repeatable(c, in_force=True))
+    again = [a for a in both if isinstance(a, _Again)]
+    drawn = [a for a in both if not isinstance(a, _Again)]
     docs = {d.old.doc_id for d, _ in drawn}
     changed = _misread_values(drawn)
     same = {(d.table, canonical_json(d.old).decode()) for d in _draws(c, superseded=True)
             if not d.differ}
     rows = _with_values(c, changed, lambda table, r: r.doc_id in docs and (
         table, canonical_json(r).decode()) not in same | set(changed))
-    _in_force_again(c, {}, docs, rows)
-    return [d.named(x) for d, x in drawn]
+    _in_force_again(c, {}, docs, rows, _by_table(again))
+    return [a.named() if isinstance(a, _Again) else a[0].named(a[1]) for a in both]
 
 
 def _near_value_conflict(c: _Copy, rng: random.Random, n: int) -> list[dict]:
-    """Columns in which two rows of one draw, both in force, have one value; and values of an
-    older version, not in force, that differ from the one in force."""
+    """Columns in which two rows of one draw, both in force, have one value; values of an older
+    version, not in force, that differ from the one in force; a draw of which an older version was
+    read twice; and one in force of which another row was rejected for another reason."""
     both = [(d, x) for d in _draws(c, superseded=False)
             for x in curation_config().value_columns[d.table] if x not in d.differ]
     versions = [(d, x) for d in _draws(c, superseded=True)
                 for x in dict.fromkeys([*d.differ, *_misreadable(d)])]
-    drawn = _draw(rng, n, "values that only look in conflict", both, versions)
-    old = [(d, x) for d, x in drawn if not _in_force(c, d.old.doc_id)]
-    if old:
-        repoint(c.path, rows=_with_values(c, _misread_values(old)))
-    return [d.named(x) for d, x in drawn]
+    old_again = _repeatable(c, in_force=False)
+    old_again = rng.sample(old_again, (len(old_again) + 1) // 2)    # a draw is drawn once
+    wrong = [a for a in _repeatable(c, True, "section: expected text, found null")
+             if a.named() not in [o.named() for o in old_again]]
+    drawn = _draw(rng, n, "values that only look in conflict", both, versions, old_again, wrong)
+    again = [a for a in drawn if isinstance(a, _Again)]
+    old = [a for a in drawn if not isinstance(a, _Again) and not _in_force(c, a[0].old.doc_id)]
+    if old or again:
+        repoint(c.path, rows=_with_values(c, _misread_values(old)) if old else None,
+                rejected=_by_table(again))
+    return [a.named() if isinstance(a, _Again) else a[0].named(a[1]) for a in drawn]
 
 
 # -- stale_part --------------------------------------------------------------------------------

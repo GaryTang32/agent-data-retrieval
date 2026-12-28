@@ -3,14 +3,24 @@ spec §5; criteria A1 and A2)."""
 
 import hashlib
 import json
+import re
+import shlex
 import shutil
-from datetime import date
+from contextlib import contextmanager, suppress
+from datetime import UTC, date, datetime
+from itertools import combinations
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from adr_eval.models import GoldenItem, load_items
+from adr_eval.cache import Cache
+from adr_eval.golden import graph as golden_graph
+from adr_eval.golden.units import ProcedureItem
+from adr_eval.llm import CachedStubClient
+from adr_eval.models import GoldenItem, Provenance, load_items
 from adr_eval.probes import curation_faults as cf
+from adr_store import acl, cli, tools
 from adr_store import applicability as ap
 from adr_store.curation import config as cc
 from adr_store.curation import model as cm
@@ -20,6 +30,7 @@ from adr_store.curation.checks.parts import stale_parts
 from adr_store.curation.state import serving
 from adr_store.graph.overlay import load_graph_manifest
 from adr_store.store import Store, StoreError, write_atomic
+from adr_store.tables import extract
 from adr_store.tables import overlay as to
 from adr_store.tables.contracts import load_contracts, validate_row
 from adr_store.tables.provenance import RowRecord, null_prov, reslice, value_prov
@@ -367,6 +378,50 @@ def test_a_rejection_that_a_hidden_document_caused_is_not_told():
                                                      repeated=both[1:]))
 
 
+def rejected_rows(path) -> list[dict]:
+    """The rows the reports of the tables in force list as rejected: each is counted by the
+    manifest and has the key of a stored row."""
+    m, out = to.load_manifest(path, to.read_head(path)), []
+    for t in m.tables:
+        report = json.loads((path / "tables" / m.snapshot / t.file).with_suffix(
+            ".report.json").read_bytes())
+        assert len(report["rejected"]) == t.rejected
+        rows = [r.row for r in to.load_rows(path, m, t.table)]
+        for r in report["rejected"]:
+            assert any(all(row[k] == v for k, v in r["key"].items()) for row in rows)
+        out += report["rejected"]
+    return out
+
+
+def test_both_kinds_of_value_conflict_are_planted(store_copy):
+    """Two values of one draw, and a draw of which the tables build rejected a second row; the
+    near misses made after them add no finding."""
+    path = store_copy("drawbridge")
+    planted = cf.plant(path, "value_conflict", 20, SEED)
+    found = run("value_conflict", load_audit_ctx(path, docs=None, as_of=cf.AS_OF))
+    assert len(found) == 20 and all(sum(names(f, p) for f in found) == 1 for p in planted)
+    again = sum(p.key["column"] is None for p in planted)
+    assert 5 < again < 15
+    assert [r["problems"] for r in rejected_rows(path)] == [["duplicate key"]] * again
+    near = cf.near_misses(path, "value_conflict", 8, SEED)
+    assert {p.key["column"] is None for p in near} == {True, False}
+    assert run("value_conflict", load_audit_ctx(path, docs=None, as_of=cf.AS_OF)) == found
+
+
+def test_a_rejected_row_that_is_no_conflict_is_a_near_miss(store_copy):
+    """One rejected for another reason, and a second row of a draw in an older version. (The one
+    older version here is in force again in a copy with planted conflicts.)"""
+    path = store_copy("drawbridge")
+    near = cf.near_misses(path, "value_conflict", 16, SEED)
+    ctx = load_audit_ctx(path, docs=None, as_of=cf.AS_OF)
+    assert run("value_conflict", ctx) == []
+    rejected = rejected_rows(path)
+    assert len(rejected) == sum(p.key["column"] is None for p in near)
+    twice = [r for r in rejected if r["problems"] == ["duplicate key"]]
+    assert 0 < len(twice) < len(rejected)
+    assert all(ctx.envelopes[r["doc_id"]].superseded_by for r in twice)
+
+
 def test_value_conflict_is_silent_without_the_drawbridge_tables(gov_store):
     ctx = load_audit_ctx(gov_store.path, docs=None, as_of=cf.AS_OF)
     assert ctx.tables and BRIDGES not in ctx.tables and ctx.duplicate_keys == {}
@@ -424,7 +479,7 @@ def test_a_tables_report_that_cannot_be_read_is_refused(fault, store_copy):
 # -- stale_part ------------------------------------------------------------------------------------
 
 BUILT = {"tables": "adr tables build", "units": "adr units build", "graph": "adr graph build",
-         "index": "adr index --system p1-struct", "curation": "adr curate apply",
+         "index": "adr index STORE --system p1-struct", "curation": "adr curate apply",
          "applicability": "adr applicability derive"}
 
 
@@ -482,6 +537,7 @@ def test_a_damaged_head_is_reported(part, text, found, gov_store_copy):
     (gov_store_copy / HEADS[part]).write_bytes(text)
     f = only(stale_parts(gov_store_copy), part, None, found)
     assert f.subject["of"] == "HEAD" and "damaged" in f.detail
+    assert found == "0" * 64 or f"{part}/HEAD" in f.detail.split(";")[0]
 
 
 @pytest.mark.parametrize("part", ["tables", "units", "graph"])
@@ -508,7 +564,24 @@ def test_a_part_that_was_never_built_is_not_stale(gov_store_copy):
     # but what the units and the graph were built on is missed
     tables = to.read_head(gov_store_copy)
     (gov_store_copy / "tables" / "HEAD").unlink()
-    only(stale_parts(gov_store_copy), "units", None, tables)
+    f, = stale_parts(gov_store_copy)
+    assert (f.subject["part"], f.subject["expected"], f.subject["found"]) == (
+        "units", None, tables)
+    assert "adr tables build" in f.detail
+
+
+@pytest.mark.parametrize("part", ["tables", "units"])
+def test_the_named_repair_of_a_head_that_is_gone_builds_that_part(part, gov_store_copy, procedures,
+                                                                  capsys, tmp_path):
+    """Not the parts built from it: the graph has no build without units."""
+    (gov_store_copy / part / "HEAD").unlink()
+    found = stale_parts(gov_store_copy)
+    assert {f.subject["part"] for f in found} == {"tables": {"units", "graph"},
+                                                  "units": {"graph"}}[part]
+    assert all(f"adr {part} build" in f.detail and "after the repair" not in f.detail
+               for f in found)
+    repair(gov_store_copy, found[0], capsys, tmp_path / "away")
+    assert stale_parts(gov_store_copy) == []
 
 
 def test_units_built_beside_the_tables_of_another_corpus_are_not_stale(gov_store_copy):
@@ -588,7 +661,7 @@ def test_builds_without_the_set_in_force_are_reported(gov_store_copy):
     found = stale_parts(gov_store_copy)
     assert {(f.subject["part"], f.subject["expected"], f.subject["found"]) for f in found} == {
         ("units", new.curation, None), ("graph", new.curation, None)}
-    assert all("adr curate apply" in f.detail for f in found)
+    assert all("; run `adr curate apply" in f.detail for f in found)
     # and builds of a set that is no longer in force
     cs.move(gov_store_copy, cs.Ids(None, new.units, new.graph), None)
     found = stale_parts(gov_store_copy)
@@ -627,6 +700,452 @@ def test_a_move_under_way_is_not_stale(gov_store_copy, monkeypatch):
             cx.apply(store, old, new)
     assert (gov_store_copy / "units" / "HEAD").read_text().strip() == new.units
     assert serving(gov_store_copy) == old and stale_parts(gov_store_copy) == []
+
+
+# -- damage: every file the check reads
+
+def curated(path) -> tuple[cs.Ids, cs.Ids]:
+    """Apply a set that ends a document to the copy; the ids before and after."""
+    store, old = Store.open(path), serving(path)
+    new = cx.curate(store, old, cx.DOC_OPEN, "2026-06-01")
+    cx.apply(store, old, new)
+    return old, new
+
+
+def files_read(path) -> dict[str, Path]:
+    """Every file of a copy that `stale_parts` reads, one of each kind; those of the curation only
+    when a set was applied to it."""
+    snapshot, ids, tables = Store.open(path).snapshot_id, serving(path), to.read_head(path)
+    index = json.loads((path / "index" / "active.json").read_bytes())["fingerprint"]
+    build = path / "graph" / "builds" / ids.graph
+    files = {
+        "store HEAD": path / "HEAD", "snapshot": path / "snapshots" / f"{snapshot}.json",
+        "tables HEAD": path / "tables" / "HEAD",
+        "tables": path / "tables" / snapshot / f"tables-{tables[:16]}.json",
+        "table": path / "tables" / snapshot / to.load_manifest(path, tables).tables[0].file,
+        "units HEAD": path / "units" / "HEAD",
+        "units": path / "units" / snapshot / f"units-{ids.units[:16]}.json",
+        "unit file": path / "units" / snapshot / uo.load_units_manifest(
+            path, ids.units).units[0].file,
+        "graph HEAD": path / "graph" / "HEAD", "graph": build / "manifest.json",
+        "shard": next(iter(sorted((build / "shards").iterdir()))),
+        "active index": path / "index" / "active.json", "index": path / "index" / index
+        / "meta.json",
+        "overlay": ap.overlay_path(path, snapshot)}
+    return files if ids.curation is None else files | {
+        "curated overlay": cs.curated_overlay_path(path, snapshot, ids.curation),
+        "curation HEAD": path / "curation" / "HEAD", "set": cs.set_path(path, ids.curation),
+        "base": path / "curation" / "base.json", "journal": path / "curation" / "journal.json",
+        "token": path / "curation" / "MOVE"}
+
+
+FILES = ["store HEAD", "snapshot", "tables HEAD", "tables", "table", "units HEAD", "units",
+         "unit file", "graph HEAD", "graph", "shard", "active index", "index", "overlay",
+         "curated overlay", "curation HEAD", "set", "base", "journal", "token"]
+FAULTS = ["missing", "empty", "truncated", "wrong shape", "other fields", "a directory"]
+# what a reader cannot tell from a store that is whole: a part that was never built, a file that is
+# only there during a move, a token of any bytes, and an overlay that the units in use do not name
+WHOLE = {("graph HEAD", "missing"), ("active index", "missing"), ("journal", "missing"),
+         *(("token", f) for f in FAULTS if f != "a directory"), *(("overlay", f) for f in FAULTS)}
+
+# files that are read only when another file is there
+READ_BY = {"graph": "graph HEAD", "shard": "graph HEAD", "index": "active index"}
+
+
+@contextmanager
+def damaged(file: Path, fault: str):
+    kept = file.read_bytes() if file.is_file() else None
+    file.unlink(missing_ok=True)
+    if fault == "a directory":
+        file.mkdir()
+    elif fault != "missing":
+        file.write_bytes({"empty": b"", "truncated": (kept or b'{"token": "x"')[:-9],
+                          "wrong shape": b"[]\n", "other fields": b'{"a": 1}\n'}[fault])
+    yield
+    file.rmdir() if fault == "a directory" else file.unlink(missing_ok=True)
+    if kept is not None:
+        file.write_bytes(kept)
+
+
+def test_the_files_of_a_store_are_all_listed(gov_store_copy, monkeypatch):
+    curated(gov_store_copy)
+    files = files_read(gov_store_copy)
+    assert list(files) == FILES
+    real, read = Path.open, set()
+
+    def spy(self, *args, **kw):
+        read.add(self)
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(Path, "open", spy)
+    assert stale_parts(gov_store_copy) == []
+    # of the unit, table and graph files one stands for all; a gov store reads one index
+    kinds = {p.relative_to(gov_store_copy).parts[0] for p in read}
+    assert kinds == {p.relative_to(gov_store_copy).parts[0] for p in files.values()}
+    listed = set(files.values()) - {files["journal"], files["overlay"]}
+    assert listed <= read and {p.parent for p in read} <= {
+        p.parent for p in files.values()} | {files["graph"].parent / "cross"}
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+@pytest.mark.parametrize("file", FILES)
+def test_no_damaged_file_stops_the_check(file, fault, gov_store_copy):
+    curated(gov_store_copy)
+    with damaged(files_read(gov_store_copy)[file], fault):
+        found = stale_parts(gov_store_copy)
+        assert bool(found) != ((file, fault) in WHOLE)
+        for f in found:
+            assert str(gov_store_copy) not in f.model_dump_json()
+        with suppress(StoreError):              # the audit itself may refuse the store
+            load_audit_ctx(gov_store_copy, docs=None, as_of=cf.AS_OF)
+    assert stale_parts(gov_store_copy) == []
+
+
+@pytest.mark.parametrize("second", FAULTS)
+@pytest.mark.parametrize("first", FAULTS)
+def test_no_two_damaged_files_stop_the_check(first, second, gov_store_copy):
+    curated(gov_store_copy)
+    for a, b in combinations(files_read(gov_store_copy).items(), 2):
+        with damaged(a[1], first), damaged(b[1], second):
+            ids = [f.finding_id for f in stale_parts(gov_store_copy)]
+        assert len(set(ids)) == len(ids), (a[0], b[0])
+        whole = {(a[0], first), (b[0], second)} & WHOLE
+        never_built = first == second == "missing" and (a[0], b[0]) == ("units HEAD", "graph HEAD")
+        assert ids or len(whole) == 2 or never_built or any(
+            (READ_BY.get(n), "missing") in whole for n in (a[0], b[0])), (a[0], b[0])
+
+
+@pytest.mark.parametrize("data", [b"[]", b"{}", b"null", b'{"snapshot": "x"}', b"\xff"])
+@pytest.mark.parametrize("part", ["snapshot", "tables", "units", "graph", "curation"])
+def test_a_file_of_the_wrong_shape_under_its_own_id_is_reported(part, data, gov_store_copy):
+    path = gov_store_copy
+    curated(path)
+    id_, snapshot = hashlib.sha256(data).hexdigest(), Store.open(path).snapshot_id
+    head, file = {
+        "snapshot": ("HEAD", path / "snapshots" / f"{id_}.json"),
+        "tables": ("tables/HEAD", path / "tables" / snapshot / f"tables-{id_[:16]}.json"),
+        "units": ("units/HEAD", path / "units" / snapshot / f"units-{id_[:16]}.json"),
+        "graph": ("graph/HEAD", path / "graph" / "builds" / id_ / "manifest.json"),
+        "curation": ("curation/HEAD", cs.set_path(path, id_))}[part]
+    file.parent.mkdir(exist_ok=True)
+    file.write_bytes(data)
+    (path / head).write_text(id_ + "\n")
+    f = next(f for f in stale_parts(path) if f.subject["part"] == part)
+    assert (f.subject["expected"], f.subject["found"], f.subject["of"]) == (None, id_, "HEAD")
+
+
+@pytest.mark.parametrize("change", [
+    {"snapshot": 5}, {"fingerprint": "\ud800"}, {"fingerprint": "../../units"}, {"system": None},
+    {"system": "`rm`"}, {"w": 2}, {"w": float("nan")}, {"w_bc": -1}, {"w_bc": True},
+    {"snapshot": "\ud800"}, {"lexical_only": None}, {"rerank": 1}])
+def test_a_field_of_the_active_index_can_hold_anything(change, gov_store_copy):
+    file = gov_store_copy / "index" / "active.json"
+    file.write_text(json.dumps(json.loads(file.read_bytes()) | change))
+    for f in stale_parts(gov_store_copy):
+        assert f.subject["part"] == "index" and f.model_dump_json()
+
+
+def test_the_set_of_the_units_in_use_is_missing(gov_store_copy):
+    """The curation directory is gone, or another set is in force and the units' own is gone."""
+    path = gov_store_copy
+    old, new = curated(path)
+    store = Store.open(path)
+    other = cx.curate(store, old, cx.DOC_OPEN, "2026-07-01")
+    # HEAD names `other`, the units and graph in use are of `new`
+    cs.move(path, cs.Ids(other.curation, new.units, new.graph),
+            cs.Base(store.snapshot_id, old.units, old.graph))
+    assert {f.subject["part"] for f in stale_parts(path)} == {"units", "graph"}
+    cs.set_path(path, new.curation).unlink()
+    gone = ("curation", new.curation, None)
+    found = {(f.subject["part"], f.subject["expected"], f.subject["found"]): f
+             for f in stale_parts(path)}
+    assert set(found) == {gone, ("units", other.curation, new.curation),
+                          ("graph", other.curation, new.curation)}
+    assert "missing" in found[gone].detail and "adr curate apply" in found[gone].detail
+    assert found[gone].subject["of"] == "set"
+    shutil.rmtree(path / "curation")
+    assert {(f.subject["part"], f.subject["expected"], f.subject["found"])
+            for f in stale_parts(path)} == {gone, ("units", None, new.curation),
+                                            ("graph", None, new.curation)}
+    with pytest.raises(StoreError, match="is missing"):
+        load_audit_ctx(path, docs=None, as_of=cf.AS_OF)
+
+
+def without_overlay(path) -> None:
+    """The units and graph of the copy again, as built before there was an overlay."""
+    ids = serving(path)
+    m = uo.load_units_manifest(path, ids.units)
+    units = cf._put_manifest(path, "units", "units", m, m.model_copy(update={
+        "applicability": None}))
+    cf._put_head(path, "units", units)
+    cf._put_head(path, "graph", cf._put_graph(path, ids.graph, load_graph_manifest(
+        path, ids.graph).model_copy(update={"units_id": units})))
+
+
+def test_a_damaged_overlay_beside_units_that_name_none_is_reported(gov_store_copy):
+    path = gov_store_copy
+    without_overlay(path)
+    assert stale_parts(path) == []
+    overlay = ap.overlay_path(path, Store.open(path).snapshot_id)
+    overlay.write_bytes(b"{}\n")
+    f = only(stale_parts(path), "applicability", None, hashlib.sha256(b"{}\n").hexdigest())
+    assert f.subject["of"] == "HEAD" and "damaged" in f.detail
+    with pytest.raises(StoreError, match="name no overlay"):
+        load_audit_ctx(path, docs=None, as_of=cf.AS_OF)
+
+
+# -- the repair a finding names
+
+def repair(path, f: cm.Finding, capsys, away: Path) -> None:
+    """Do what the detail says: move the files it names away, then run its commands, of which
+    STORE, ID (what the last build printed) and DIR (a golden set without items) are filled in."""
+    named = re.findall(r"`([^`]+)`", f.detail)
+    assert named, f.detail
+    for name in [n for n in named if not n.startswith("adr ")]:
+        away.mkdir(exist_ok=True)
+        (path / name).rename(away / f"{len(list(away.iterdir()))}")
+    built = None
+    gold = path.parent / "gold"
+    gold.mkdir(exist_ok=True)
+    (gold / "items.jsonl").touch()
+    config = path.parent / "gov-config.json"
+    config.write_text(json.dumps(uf.UNITS_GOV_CONFIG))
+    for command in [n for n in named if n.startswith("adr ")]:
+        argv = [{"STORE": str(path), "ID": built, "DIR": str(gold)}.get(a, a)
+                for a in shlex.split(command)[1:]]
+        if argv[0] == "applicability":          # the fixtures' overlay is not of the shipped config
+            argv += ["--gov-config", str(config)]
+        capsys.readouterr()
+        code = cli.main(argv)
+        out = capsys.readouterr()
+        assert code == 0, (command, out.err)
+        built = out.out.split("\n")[0].split()[0].rstrip(":,")
+
+
+def filled_in(f: cm.Finding, what: str, by: str) -> cm.Finding:
+    assert f.detail.count(what) == 1
+    return f.model_copy(update={"detail": f.detail.replace(what, by)})
+
+
+def with_passes(f: cm.Finding) -> cm.Finding:
+    """The finding with the option its note asks for."""
+    assert "with --with-passes and the model passes of the build in use" in f.detail
+    return filled_in(f, "adr units build", "adr units build --with-passes procedure")
+
+
+@pytest.fixture
+def procedures(audited_stores, monkeypatch):
+    """The model client of `adr units build --with-passes`: the replies the fixtures were built
+    with."""
+    cache = Cache(audited_stores("gov").path.with_name("gov-llm"))
+    monkeypatch.setattr(extract, "metered_client", lambda *a, **kw: CachedStubClient(
+        "stub", cache, cx.procedure_reply))
+
+
+@pytest.mark.parametrize("fault", ["truncated", "missing", "a directory"])
+@pytest.mark.parametrize("file,part", [
+    ("tables", "tables"), ("table", "tables"), ("units", "units"), ("unit file", "units"),
+    ("graph", "graph"), ("shard", "graph"), ("index", "index"), ("overlay", "applicability")])
+def test_the_named_repair_of_a_damaged_file_repairs_it(file, part, fault, gov_store_copy,
+                                                       procedures, capsys, tmp_path):
+    """The rebuild has the id of the build it replaces, so nothing else is to do."""
+    path = gov_store_copy
+    f = files_read(path)[file]
+    kept = f.read_bytes()
+    f.unlink()
+    if fault == "a directory":
+        f.mkdir()
+    elif fault == "truncated":
+        f.write_bytes(kept[:-9])
+    found, = stale_parts(path)
+    assert found.subject["part"] == part
+    away = [path / n for n in re.findall(r"`([^`]+)`", found.detail) if not n.startswith("adr ")]
+    assert fault == "missing" or any(f.is_relative_to(a) for a in away)
+    if file == "units":                         # which passes it had is not known any more
+        found = with_passes(found)
+    repair(path, found, capsys, tmp_path / "away")
+    assert stale_parts(path) == []
+
+
+@pytest.mark.parametrize("fault", ["empty", "wrong shape", "a directory", "gone build"])
+@pytest.mark.parametrize("part", ["tables", "units", "graph"])
+def test_the_named_repair_of_a_damaged_head_repairs_it(part, fault, gov_store_copy, procedures,
+                                                       capsys, tmp_path):
+    head = gov_store_copy / part / "HEAD"
+    head.unlink()
+    if fault == "a directory":
+        head.mkdir()
+    else:
+        head.write_text({"empty": "", "wrong shape": "[]\n", "gone build": "0" * 64}[fault])
+    found, = stale_parts(gov_store_copy)
+    if part == "units":
+        found = with_passes(found)
+    repair(gov_store_copy, found, capsys, tmp_path / "away")
+    assert stale_parts(gov_store_copy) == []
+
+
+def gold_of(path, part: str) -> None:
+    """One gold case for the gate of the part: a gate compares a build with a HEAD on no less."""
+    (path.parent / "gold").mkdir(exist_ok=True)
+    text = ""
+    if part == "units":
+        text = ProcedureItem(
+            id="gov-procedures-001", corpus="gov-procedures", snapshot="s", question="a notice",
+            gold="IRM 1.1", evidence=[], split="dev", status="auto_verified",
+            provenance=Provenance(model="m", prompt_hash="p", seed=1,
+                                  created=datetime(2026, 12, 28, tzinfo=UTC))
+            ).model_dump_json() + "\n"
+    elif part == "graph":
+        directory = golden_graph.graph_dir("gov")       # `--gold gov-graph`, redirected in tests
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "items.jsonl").write_text(golden_graph.GraphItem(
+            item_id="gov-graph-001", corpus="gov", template="amends_between",
+            params={"part": "117", "start": "2020-01-01", "end": "2026-12-01"}, question="q",
+            answer_type="fr_document", gold_ids=[], gold_evidence=[], as_of=None, split="dev",
+            prompt_version="p").model_dump_json() + "\n")
+    (path.parent / "gold" / "items.jsonl").write_text(text)
+
+
+def repair_all(path, capsys, away: Path) -> list[str]:
+    """Do what the findings say, one part at a time, in the order they give; the parts."""
+    order, done = ["applicability", "tables", "units", "index", "graph"], []
+    while found := stale_parts(path):
+        f = min(found, key=lambda f: order.index(f.subject["part"]))
+        done.append(f.subject["part"])
+        assert len(done) < 8, f.detail
+        gold_of(path, done[-1])
+        if "adr units gate" in f.detail and "--gold" in f.detail:
+            assert "the gate needs a current ACL snapshot (adr acl sync)" in f.detail
+            acl.sync(path)
+        repair(path, f, capsys, away)
+    return done
+
+
+def test_the_named_repairs_after_an_ingest_make_the_store_whole(gov_store_copy, procedures, capsys,
+                                                                tmp_path):
+    """Its validity too: the new snapshot has no applicability overlay until one is derived, and
+    tables and units are built without one when there is none."""
+    store = Store.open(gov_store_copy)
+    before = uo.load_units_manifest(gov_store_copy, serving(gov_store_copy).units)
+    assert before.applicability is not None
+    store.add(*fr_doc("2026-09999"))
+    after = store.commit()
+    assert repair_all(gov_store_copy, capsys, tmp_path / "away") == [
+        "tables", "units", "index", "graph"]
+    units = uo.load_units_manifest(gov_store_copy, serving(gov_store_copy).units)
+    assert units.snapshot == after and units.applicability is not None
+    assert load_audit_ctx(gov_store_copy, docs=None, as_of=cf.AS_OF).envelopes
+
+
+@pytest.mark.parametrize("kind", [k for k in cf.STALE if k != "tables-snapshot"])
+def test_the_named_repair_of_a_stale_part_repairs_it(kind, gov_store_copy, procedures, capsys,
+                                                     tmp_path):
+    """(The tables gate reads the overlay of the old snapshot, which `make_stale` makes up.)"""
+    cf.make_stale(gov_store_copy, [kind], SEED)
+    assert repair_all(gov_store_copy, capsys, tmp_path / "away")[0] == kind.split("-")[0]
+
+
+@pytest.mark.parametrize("fault", ["snapshot", "own record", "fingerprint"])
+def test_the_named_repair_of_the_index_repairs_it(fault, gov_store_copy, capsys, tmp_path):
+    path, active = gov_store_copy, gov_store_copy / "index" / "active.json"
+    record = json.loads(active.read_bytes())
+    if fault == "snapshot":
+        cf.make_stale(path, ["index-snapshot"], SEED)
+    elif fault == "own record":
+        meta = path / "index" / record["fingerprint"] / "meta.json"
+        write_atomic(meta, json.dumps(json.loads(meta.read_bytes()) | {
+            "snapshot": "0" * 64}).encode())
+    else:
+        active.write_text(json.dumps(record | {"fingerprint": "0" * 64}))
+    found, = stale_parts(path)
+    repair(path, found, capsys, tmp_path / "away")
+    assert stale_parts(path) == [] and json.loads(active.read_bytes())["fingerprint"] == record[
+        "fingerprint"]
+
+
+@pytest.mark.parametrize("change,command", [
+    ({}, "adr index STORE --system p1-struct --w-bc 0 --lexical-only"),
+    ({"system": "p1-struct-bc", "w_bc": 3, "w": 0.9, "lexical_only": False},
+     "adr index STORE --system p1-struct-bc --w-bc 3 --weight 0.9"),
+    ({"system": "p1-struct-bc", "w_bc": 2, "w": 1.0, "lexical_only": False},
+     "adr index STORE --system p1-struct-bc --w-bc 2 --weight 1.0")])
+def test_the_index_command_has_the_settings_of_the_active_index(change, command, gov_store_copy):
+    file = gov_store_copy / "index" / "active.json"
+    file.write_text(json.dumps(json.loads(file.read_bytes()) | change | {"fingerprint": "0" * 64}))
+    found, = stale_parts(gov_store_copy)
+    assert f"run `{command}`" in found.detail
+    parsed = cli._parser().parse_args(shlex.split(command)[1:])
+    settings, _, w, _, _ = tools.Tools(gov_store_copy)._settings(
+        parsed.system, parsed.lexical_only, parsed.w_bc, parsed.weight, None)
+    assert (settings.w_bc, w) == (change.get("w_bc", 0), change.get("w"))
+
+
+@pytest.mark.parametrize("change", [
+    None, {"system": "p9"}, {"w_bc": None}, {"w_bc": "2"}, {"system": "p1-struct", "w_bc": 2},
+    {"w": None, "lexical_only": False}, {"w": 7, "lexical_only": False}, {"lexical_only": "no"}])
+def test_the_operator_is_told_what_the_active_index_does_not_say(change, gov_store_copy, capsys,
+                                                                 tmp_path):
+    """`--system` is required, so there is no bare `adr index`."""
+    file = gov_store_copy / "index" / "active.json"
+    file.write_text("{" if change is None else json.dumps(
+        json.loads(file.read_bytes()) | {"fingerprint": "0" * 64} | change))
+    found, = stale_parts(gov_store_copy)
+    assert "SYSTEM" in found.detail and "you must supply" in found.detail
+    assert "--w-bc" in found.detail and "--weight" in found.detail
+    repair(gov_store_copy, filled_in(found, "SYSTEM SETTINGS", "p1-struct --lexical-only"),
+           capsys, tmp_path / "away")
+    assert stale_parts(gov_store_copy) == []
+
+
+@pytest.mark.parametrize("fault", ["HEAD", "HEAD missing", "snapshot", "snapshot missing",
+                                   "both missing"])
+def test_a_store_without_its_snapshot_is_reported(fault, gov_store_copy, capsys, tmp_path):
+    """Nothing can be compared then: it is the one finding."""
+    path = gov_store_copy
+    id_ = Store.open(path).snapshot_id
+    file = path / "HEAD" if "HEAD" in fault else path / "snapshots" / f"{id_}.json"
+    file.unlink() if "missing" in fault else file.write_bytes(b"{")
+    if fault == "both missing":
+        (path / "HEAD").unlink()
+    found, = stale_parts(path)
+    s = found.subject
+    assert (s["part"], s["expected"], s["found"]) == (
+        "snapshot", None, {"HEAD": "{", "HEAD missing": None, "both missing": None}.get(fault, id_))
+    named = re.findall(r"`([^`]+)`", found.detail)
+    if "HEAD" in fault:
+        assert "snapshots" in found.detail and named == ["HEAD"]
+        (path / "HEAD").write_text(id_ + "\n")
+    else:
+        assert named == {"snapshot": ["HEAD", f"snapshots/{id_}.json"],
+                         "snapshot missing": ["HEAD"], "both missing": []}[fault] + ["adr ingest"]
+        for name in named[:-1]:
+            (path / name).unlink()
+        store = Store.create(path)              # what `adr ingest` does
+        for document, raw in cx.AUDIT_DOCS:
+            store.add(document, raw)
+        store.commit()
+    assert stale_parts(path) == []
+
+
+def test_the_repair_of_a_part_waits_for_what_it_is_built_from(gov_store_copy, procedures, capsys,
+                                                              tmp_path):
+    path = gov_store_copy
+    for part in ("tables", "units", "graph"):
+        (path / part / "HEAD").write_text("no id\n")
+    (path / "index" / "active.json").write_text("{")
+    ap.overlay_path(path, Store.open(path).snapshot_id).write_bytes(b"{}")
+    found = {f.subject["part"]: f for f in stale_parts(path)}
+    assert set(found) == {"applicability", "tables", "units", "index", "graph"}
+    assert "after the repair" not in found["applicability"].detail + found["index"].detail
+    assert "; after the repair of applicability, move" in found["tables"].detail
+    assert "; after the repair of applicability and tables, move" in found["units"].detail
+    assert "; after the repair of applicability, tables, units and index, move" in found[
+        "graph"].detail
+    found["units"] = with_passes(found["units"])
+    found["index"] = filled_in(found["index"], "SYSTEM SETTINGS", "p1-struct --lexical-only")
+    for part in ("applicability", "tables", "units", "index", "graph"):
+        repair(path, found[part], capsys, tmp_path / "away")
+    assert stale_parts(path) == []
 
 
 def test_a_path_without_a_store_is_refused(tmp_path):
