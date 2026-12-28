@@ -1,0 +1,52 @@
+{
+  "a": {
+    "graph": null,
+    "run": "research-graph-p2-default-test-p5-20261216T074323",
+    "system": "p2-default",
+    "system_config_sha256": "17393f9345e9204acf6067453c6ffdf9219fd981c1e988fc6da2226d1dc0b9c7"
+  },
+  "b": {
+    "graph": "5957a36d99e1f1c50c3e526ca00c515e148e6cb09e3082ea718b390200b7beb1",
+    "run": "research-graph-p5-communities-test-p5-20261216T102454",
+    "system": "p5-communities",
+    "system_config_sha256": "b2c0fb869f8958f96cfb622aeb9ae778ee5d8c96019d2cc677c775878bca62cb"
+  },
+  "difference": "b - a",
+  "format": "p5-compare@1",
+  "headline": "recall",
+  "l5_items": false,
+  "margin": 0.02,
+  "metrics": {
+    "recall": {
+      "ci": [
+        0.0,
+        0.0
+      ],
+      "diff": 0.0,
+      "mean_a": 0.44482758620689655,
+      "mean_b": 0.44482758620689655,
+      "n": 58
+    },
+    "tokens": {
+      "ci": [
+        0.0,
+        0.0
+      ],
+      "diff": 0.0,
+      "mean_a": 2000.0,
+      "mean_b": 2000.0,
+      "n": 58
+    }
+  },
+  "n_items": 58,
+  "resamples": 10000,
+  "seed": 20261108,
+  "set": "research-graph",
+  "source": "p5-retrieval@1",
+  "split": "test",
+  "tokens": {
+    "median_a": 2000.0,
+    "median_b": 2000.0,
+    "ratio": 1.0
+  }
+}

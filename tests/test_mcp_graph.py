@@ -164,8 +164,15 @@ def test_layers_select_the_graph_tools():
         set(mcp_server.TOOL_NAMES) - {"related"}
     assert set(mcp_server.served_tools({**on, "graph_tools": "off"}, all_layers=True)) == \
         set(mcp_server.TOOL_NAMES)
-    assert json.loads(mcp_server.LAYERS_PATH.read_text(encoding="utf-8")) == {
-        "graph_tools": "on", "ppr": "on", "communities": "on", "tree": "on", "pages": "on"}
+    # the shipped switches are the recorded verdicts (§16.2): only a kept layer is on, and
+    # `adr mcp` serves no graph tool of a dropped one
+    shipped = json.loads(mcp_server.LAYERS_PATH.read_text(encoding="utf-8"))
+    recorded = json.loads((REPO / "results" / "phase5" / "verdicts.json").read_text(
+        encoding="utf-8"))
+    assert shipped == {k: {"kept": "on", "dropped": "off"}.get(v["verdict"], "not_measured")
+                       for k, v in recorded.items()}
+    assert set(shipped.values()) == {"off"}
+    assert set(mcp_server.served_tools(shipped)) == core - set(mcp_server.TREE_TOOLS)
     with pytest.raises(ValueError):
         mcp_server.check_layers({**on, "ppr": "maybe"})
     with pytest.raises(ValueError):

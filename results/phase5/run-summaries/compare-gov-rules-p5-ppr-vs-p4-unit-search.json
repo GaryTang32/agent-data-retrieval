@@ -1,0 +1,92 @@
+{
+  "a": {
+    "graph": null,
+    "run": "gov-rules-p4-unit-search-test-p5-20261216T074638",
+    "system": "p4-unit-search",
+    "system_config_sha256": "719c3fcdea10e309e60cc5be2ab8fccbf0adec9fcb4fcb6798b99495ffa60861"
+  },
+  "b": {
+    "graph": "855bc0db74f1c6d0ee719db0e9ca09338f42dff969ffa655a5f8153ab3cc50e7",
+    "run": "gov-rules-p5-ppr-test-p5-20261228T094342",
+    "system": "p5-ppr",
+    "system_config_sha256": "fd27ce2b477bc62b4c90e9f886abb91dbf1139cef762f7a1d1b03eedc35a09b2"
+  },
+  "difference": "b - a",
+  "format": "p5-compare@1",
+  "headline": "recall",
+  "l5_items": false,
+  "margin": 0.02,
+  "metrics": {
+    "closure_recall": {
+      "ci": [
+        -0.3,
+        0.2
+      ],
+      "diff": -0.03333333333333333,
+      "mean_a": 0.3333333333333333,
+      "mean_b": 0.3,
+      "n": 15
+    },
+    "mrr": {
+      "ci": [
+        -0.3909425678627486,
+        -0.1476235332481986
+      ],
+      "diff": -0.27173958026702344,
+      "mean_a": 0.7354612152849547,
+      "mean_b": 0.4637216350179313,
+      "n": 81
+    },
+    "recall": {
+      "ci": [
+        -0.43209876543209874,
+        -0.18518518518518517
+      ],
+      "diff": -0.30864197530864196,
+      "mean_a": 0.9382716049382716,
+      "mean_b": 0.6296296296296297,
+      "n": 81
+    },
+    "recall@10": {
+      "ci": [
+        -0.08641975308641975,
+        0.08641975308641975
+      ],
+      "diff": 0.0,
+      "mean_a": 0.8888888888888888,
+      "mean_b": 0.8888888888888888,
+      "n": 81
+    },
+    "tokens": {
+      "ci": [
+        0.0,
+        0.0
+      ],
+      "diff": 0.0,
+      "mean_a": 2000.0,
+      "mean_b": 2000.0,
+      "n": 81
+    },
+    "tokens@10": {
+      "ci": [
+        14243.231790123456,
+        29039.64382716049
+      ],
+      "diff": 21091.123456790123,
+      "mean_a": 942.5802469135803,
+      "mean_b": 22033.703703703704,
+      "n": 81
+    }
+  },
+  "n_items": 81,
+  "resamples": 10000,
+  "seed": 20261108,
+  "set": "gov-rules",
+  "source": "p5-retrieval@1",
+  "split": "test",
+  "tokens": {
+    "median_a": 2000.0,
+    "median_b": 2000.0,
+    "ratio": 1.0
+  }
+}

@@ -5,7 +5,8 @@
 > harness, a recorded baseline, the Phase 1 evidence store with its `adr` tools, Phase 2:
 > applicability filters, permissions, tools as data and an MCP server, and Phase 3, the typed
 > database (merged, #8): 13 of its 15 exit criteria pass, and two (Q2 and E1) fail. Phase 4,
-> knowledge units, is being designed; Phases 5–6 are not started. Interfaces, file formats and
+> knowledge units, is being designed; Phase 5's Part 5A is measured and keeps no layer; Phase 6 is
+> not started. Interfaces, file formats and
 > results may change without notice.
 
 An all-in-one toolkit that turns unstructured documents and tools into a data lake that AI
@@ -72,7 +73,7 @@ flowchart LR
 | 2. Permissions and applicability | Access control on every record, version and validity filters, tools as data, an MCP server | ✅ Merged (#7) ([results](results/phase2/README.md)) | 13 of 13 | `██████████` |
 | 3. Typed database | Grounded extraction into typed tables, guarded SQL, identical rebuilds | ✅ Merged (#8, [results](results/phase3/README.md)): 13 of 15 criteria pass; Q2 and E1 fail | 12 of 12 | `██████████` |
 | 4. Knowledge units | Rules, procedures and concepts as searchable records with citations | 🔄 In design | – | `░░░░░░░░░░` |
-| 5. Graph and navigation | Statement graph and navigation tree, kept only if they beat Phases 1–4 | Not started | – | `░░░░░░░░░░` |
+| 5. Graph and navigation | Statement graph and navigation tree, kept only if they beat Phases 1–4 | 🟡 Part 5A measured ([results](results/phase5/README.md)): the builds pass their checks, but K2 fails and all five layers are dropped (off by default). Part 5B not run | 16 of 16 | `██████████` |
 | 6. Closed loop and governance | Audits, gap mining, exporters, a public harness | Not started | – | `░░░░░░░░░░` |
 
 Phases 3 and 4 can run in parallel. "Steps" are the steps in each phase's implementation plan,
@@ -151,7 +152,7 @@ design targets taken from the research, not results.
 | **2. Permissions, applicability and tools as data** | Access-control principals on every row, version chains, validity and jurisdiction filters, deduplication, tool records ingested from MCP and OpenAPI. | **Merged** (#7). All 16 exit criteria pass, with synthetic tenants and a stdio-only MCP server ([results](results/phase2/README.md)) |
 | **3. Typed deterministic database** | Schema contracts, grounded extraction with span checks, entity resolution, a semantic layer with guarded SQL, zero-call rebuilds with identical checksums. | **Merged (#8).** 13 of 15 exit criteria pass; Q2 (accuracy on new drawbridge questions) and E1 (grounding of two columns) fail ([results](results/phase3/README.md)) |
 | **4. Knowledge units and enforcement** | Concepts, rule cards with citations, procedure records, FAQ and table records, executable rule bindings behind review and tests. | Not started |
-| **5. Graph and navigation layers** | Bitemporal statement graph with typed graph tools, markdown navigation tree, facet taxonomy. Each layer is kept only if it beats the earlier phases on accuracy or tokens. | Not started |
+| **5. Graph and navigation layers** | Bitemporal statement graph with typed graph tools, markdown navigation tree, facet taxonomy. Each layer is kept only if it beats the earlier phases on accuracy or tokens. | **Part 5A measured; no layer kept.** The graph agent answers 0.420 of the held-out graph questions exactly, against a 0.90 bar and 0.739 for the earlier tools ([results](results/phase5/README.md)). Part 5B not run |
 | **6. Closed loop, interoperability and governance** | Gap mining and audits, spec v1.0, exporters to external catalogs and graph stores, a public neutral harness. | Not started |
 
 The full roadmap with exit criteria is in

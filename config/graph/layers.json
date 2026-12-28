@@ -1,7 +1,7 @@
 {
-  "graph_tools": "on",
-  "ppr": "on",
-  "communities": "on",
-  "tree": "on",
-  "pages": "on"
+  "graph_tools": "off",
+  "ppr": "off",
+  "communities": "off",
+  "tree": "off",
+  "pages": "off"
 }

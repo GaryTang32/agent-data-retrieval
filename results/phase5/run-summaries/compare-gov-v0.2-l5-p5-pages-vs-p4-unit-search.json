@@ -1,0 +1,377 @@
+{
+  "a": {
+    "graph": null,
+    "run": "gov-v0.2-p4-unit-search-test-p5-20261216T103607",
+    "system": "p4-unit-search",
+    "system_config_sha256": "719c3fcdea10e309e60cc5be2ab8fccbf0adec9fcb4fcb6798b99495ffa60861"
+  },
+  "b": {
+    "graph": "855bc0db74f1c6d0ee719db0e9ca09338f42dff969ffa655a5f8153ab3cc50e7",
+    "run": "gov-v0.2-p5-pages-test-p5-20261216T103637",
+    "system": "p5-pages",
+    "system_config_sha256": "c06775f429be41a81544452e4ec3b05be1371368ca72a5e8d7649d2ab1ac3cfa"
+  },
+  "by_qtype": {
+    "factoid": {
+      "headline": "recall",
+      "metrics": {
+        "ndcg@10": {
+          "ci": [
+            -0.7219436242346876,
+            -0.09779073188775303
+          ],
+          "diff": -0.38350501760203876,
+          "mean_a": 0.42857142857142855,
+          "mean_b": 0.04506641096938983,
+          "n": 7
+        },
+        "recall": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 0.14285714285714285,
+          "mean_b": 0.14285714285714285,
+          "n": 7
+        },
+        "recall@10": {
+          "ci": [
+            -0.5714285714285714,
+            0.0
+          ],
+          "diff": -0.2857142857142857,
+          "mean_a": 0.42857142857142855,
+          "mean_b": 0.14285714285714285,
+          "n": 7
+        },
+        "tokens": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 2000.0,
+          "mean_b": 2000.0,
+          "n": 7
+        }
+      },
+      "n_items": 7,
+      "set": "gov-v0.2 factoid",
+      "tokens": {
+        "median_a": 2000.0,
+        "median_b": 2000.0,
+        "ratio": 1.0
+      }
+    },
+    "id_lookup": {
+      "headline": "recall",
+      "metrics": {
+        "ndcg@10": {
+          "ci": [
+            -1.0,
+            0.0
+          ],
+          "diff": -0.5,
+          "mean_a": 0.5,
+          "mean_b": 0.0,
+          "n": 2
+        },
+        "recall": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 0.0,
+          "mean_b": 0.0,
+          "n": 2
+        },
+        "recall@10": {
+          "ci": [
+            -1.0,
+            0.0
+          ],
+          "diff": -0.5,
+          "mean_a": 0.5,
+          "mean_b": 0.0,
+          "n": 2
+        },
+        "tokens": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 2000.0,
+          "mean_b": 2000.0,
+          "n": 2
+        }
+      },
+      "n_items": 2,
+      "set": "gov-v0.2 id_lookup",
+      "tokens": {
+        "median_a": 2000.0,
+        "median_b": 2000.0,
+        "ratio": 1.0
+      }
+    },
+    "insufficient": {
+      "headline": "recall",
+      "metrics": {
+        "ndcg@10": {
+          "ci": null,
+          "diff": null,
+          "mean_a": null,
+          "mean_b": null,
+          "n": 0
+        },
+        "recall": {
+          "ci": null,
+          "diff": null,
+          "mean_a": null,
+          "mean_b": null,
+          "n": 0
+        },
+        "recall@10": {
+          "ci": null,
+          "diff": null,
+          "mean_a": null,
+          "mean_b": null,
+          "n": 0
+        },
+        "tokens": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 2000.0,
+          "mean_b": 2000.0,
+          "n": 5
+        }
+      },
+      "n_items": 5,
+      "set": "gov-v0.2 insufficient",
+      "tokens": {
+        "median_a": 2000.0,
+        "median_b": 2000.0,
+        "ratio": 1.0
+      }
+    },
+    "overview": {
+      "headline": "recall",
+      "metrics": {
+        "ndcg@10": {
+          "ci": [
+            -0.11072107392856274,
+            0.0
+          ],
+          "diff": -0.036907024642854246,
+          "mean_a": 0.1,
+          "mean_b": 0.06309297535714575,
+          "n": 5
+        },
+        "recall": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 0.0,
+          "mean_b": 0.0,
+          "n": 5
+        },
+        "recall@10": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 0.2,
+          "mean_b": 0.2,
+          "n": 5
+        },
+        "tokens": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 2000.0,
+          "mean_b": 2000.0,
+          "n": 5
+        }
+      },
+      "n_items": 5,
+      "set": "gov-v0.2 overview",
+      "tokens": {
+        "median_a": 2000.0,
+        "median_b": 2000.0,
+        "ratio": 1.0
+      }
+    },
+    "policy_asof": {
+      "headline": "recall",
+      "metrics": {
+        "ndcg@10": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 0.0,
+          "mean_b": 0.0,
+          "n": 1
+        },
+        "recall": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 0.0,
+          "mean_b": 0.0,
+          "n": 1
+        },
+        "recall@10": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 0.0,
+          "mean_b": 0.0,
+          "n": 1
+        },
+        "tokens": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 2000.0,
+          "mean_b": 2000.0,
+          "n": 1
+        }
+      },
+      "n_items": 1,
+      "set": "gov-v0.2 policy_asof",
+      "tokens": {
+        "median_a": 2000.0,
+        "median_b": 2000.0,
+        "ratio": 1.0
+      }
+    },
+    "procedure": {
+      "headline": "recall",
+      "metrics": {
+        "ndcg@10": {
+          "ci": [
+            -0.75,
+            0.0
+          ],
+          "diff": -0.25,
+          "mean_a": 0.25,
+          "mean_b": 0.0,
+          "n": 4
+        },
+        "recall": {
+          "ci": [
+            -1.0,
+            0.0
+          ],
+          "diff": -0.5,
+          "mean_a": 0.5,
+          "mean_b": 0.0,
+          "n": 4
+        },
+        "recall@10": {
+          "ci": [
+            -0.75,
+            0.0
+          ],
+          "diff": -0.25,
+          "mean_a": 0.25,
+          "mean_b": 0.0,
+          "n": 4
+        },
+        "tokens": {
+          "ci": [
+            0.0,
+            0.0
+          ],
+          "diff": 0.0,
+          "mean_a": 2000.0,
+          "mean_b": 2000.0,
+          "n": 4
+        }
+      },
+      "n_items": 4,
+      "set": "gov-v0.2 procedure",
+      "tokens": {
+        "median_a": 2000.0,
+        "median_b": 2000.0,
+        "ratio": 1.0
+      }
+    }
+  },
+  "difference": "b - a",
+  "format": "p5-compare@1",
+  "headline": "recall",
+  "l5_items": true,
+  "margin": 0.02,
+  "metrics": {
+    "ndcg@10": {
+      "ci": [
+        -0.45018975629699015,
+        -0.08176870366541125
+      ],
+      "diff": -0.25626685507518643,
+      "mean_a": 0.2894736842105263,
+      "mean_b": 0.03320682913533987,
+      "n": 19
+    },
+    "recall": {
+      "ci": [
+        -0.2631578947368421,
+        0.0
+      ],
+      "diff": -0.10526315789473684,
+      "mean_a": 0.15789473684210525,
+      "mean_b": 0.05263157894736842,
+      "n": 19
+    },
+    "recall@10": {
+      "ci": [
+        -0.42105263157894735,
+        -0.05263157894736842
+      ],
+      "diff": -0.21052631578947367,
+      "mean_a": 0.3157894736842105,
+      "mean_b": 0.10526315789473684,
+      "n": 19
+    },
+    "tokens": {
+      "ci": [
+        0.0,
+        0.0
+      ],
+      "diff": 0.0,
+      "mean_a": 2000.0,
+      "mean_b": 2000.0,
+      "n": 24
+    }
+  },
+  "n_items": 24,
+  "resamples": 10000,
+  "seed": 20261108,
+  "set": "gov-v0.2",
+  "source": "p5-retrieval@1",
+  "split": "test",
+  "tokens": {
+    "median_a": 2000.0,
+    "median_b": 2000.0,
+    "ratio": 1.0
+  }
+}
