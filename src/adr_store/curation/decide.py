@@ -76,7 +76,7 @@ def decide(store_path: Path, caller: Caller, pid: str,
             open_store(path, caller)        # still at the snapshot of the caller's documents
             d = Decision(proposal_id=e.pid, action=action, steward=caller.name, note=note,
                          decided_at=timestamp(now), self_approved=own)
-            _append(log_path(path), canonical(d))
+            _append(log_path(path), canonical(d), "the decision")
     return d
 
 
@@ -121,9 +121,9 @@ def _no_conflict(e: Entry, visible: list[Entry]) -> None:
                                 f"({q.kind}) changes: withdraw that one first")
 
 
-def _append(path: Path, line: bytes) -> None:
-    """Append the line in one write, on disk when this returns, after cutting off a torn last
-    line; nothing of it stays when it cannot be written."""
+def _append(path: Path, line: bytes, what: str) -> None:
+    """Append the line, which holds `what`, in one write, on disk when this returns, after cutting
+    off a torn last line; nothing of it stays when it cannot be written."""
     whole = (_bytes(path) or b"").rfind(b"\n") + 1
     try:
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
@@ -140,7 +140,7 @@ def _append(path: Path, line: bytes) -> None:
             os.close(fd)
         _sync(path.parent)
     except OSError as e:
-        raise CurationError(f"the decision could not be written: {e.strerror or e}") from e
+        raise CurationError(f"{what} could not be written: {e.strerror or e}") from e
 
 
 def approved_set(store_path: Path) -> DecisionSet:

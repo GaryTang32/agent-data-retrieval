@@ -1,7 +1,7 @@
-"""The curation commands of `adr` (Phase 6 spec §5, §7): `adr audit` and `adr curate`. `cli.py`
-calls `register` and turns the errors of a command into its exit code; the work is in
-`adr_store.curation`. The text of proposals and decisions is untrusted: it is printed in blocks
-whose lines begin with `BLOCK`, escaped."""
+"""The curation commands of `adr` (Phase 6 spec §5-§7): `adr audit`, `adr gaps` and `adr curate`.
+`cli.py` calls `register` and turns the errors of a command into its exit code; the work is in
+`adr_store.curation`. The text of proposals, decisions, lookups and reported gaps is untrusted: it
+is printed in blocks whose lines begin with `BLOCK`, escaped."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import json
 import re
 import sys
 from collections import defaultdict
+from dataclasses import asdict
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import get_args
@@ -17,9 +18,10 @@ from typing import get_args
 from pydantic import ValidationError
 
 from adr_store.curation import audit as audit_mod
-from adr_store.curation import proposals
+from adr_store.curation import gaps, proposals
 from adr_store.curation.audit import AuditReport, Caller
 from adr_store.curation.decide import decide
+from adr_store.curation.gaps import GapReport
 from adr_store.curation.model import Check, Finding, Kind, Proposal, Span, proposal_id
 from adr_store.curation.proposals import CurationError, Entry, Status, escaped
 from adr_store.curation.shape import one_line
@@ -53,7 +55,45 @@ def register(subparsers) -> None:
                    help="write the report to <store>/curation/audits/, once")
     p.add_argument("--json", action="store_true", help="print the report as JSON")
     p.set_defaults(fn=_audit)
+    _register_gaps(subparsers)
     _register_curate(subparsers)
+
+
+def _register_gaps(subparsers) -> None:
+    p = subparsers.add_parser(
+        "gaps", help="list what callers looked for and the store could not answer (Phase 6)",
+        description="List the lookups that found nothing, from the store's log, with whether they "
+                    "do now, and the gaps that callers reported. A caller sees their own; a "
+                    "steward or the operator those of everybody, with the text of their questions. "
+                    "Nothing is written. Exit 0 whatever is found; 2 when refused.")
+    p.add_argument("--store", type=Path, default=None, help="store directory (required)")
+    p.add_argument("--as", dest="as_user", default=None, metavar="USER", help=AS_HELP)
+    p.add_argument("--since", type=_date, default=None, metavar="YYYY-MM-DD",
+                   help="only what was asked or reported from this day on, in UTC (that day "
+                        "included)")
+    p.add_argument("--until", type=_date, default=None, metavar="YYYY-MM-DD",
+                   help="only what was asked or reported up to the end of this day, in UTC (that "
+                        "day included)")
+    p.add_argument("--json", action="store_true", help="print the report as JSON")
+    p.set_defaults(fn=lambda a: _with_store(p, a, _gaps))
+    help_ = "record, as a steward, that a document is missing for the gap of a lookup"
+    q = p.add_subparsers(dest="action", metavar="request").add_parser(
+        "request", help=help_, description=f"{help_[0].upper()}{help_[1:]}. The callers who made "
+        "the lookup before see the note. It closes when the lookup succeeds.")
+    q.add_argument("gap", metavar="GAP",
+                   help="the id of the gap, or the first 8 or more characters of it")
+    # without a default, so that one given before `request` is kept
+    q.add_argument("--store", type=Path, default=argparse.SUPPRESS, help="store directory")
+    q.add_argument("--as", dest="as_user", default=argparse.SUPPRESS, metavar="USER",
+                   help=AS_HELP)
+    q.add_argument("--note", required=True, metavar="TEXT", help="what is missing")
+    q.set_defaults(fn=lambda a: _with_store(q, a, _request))
+
+
+def _with_store(p: argparse.ArgumentParser, a: argparse.Namespace, fn) -> int:
+    if a.store is None:
+        p.error("the following arguments are required: --store")
+    return fn(a)
 
 
 def _register_curate(subparsers) -> None:
@@ -211,6 +251,65 @@ def _date(s: str) -> date:
         return date.fromisoformat(s)
     except ValueError as e:
         raise argparse.ArgumentTypeError(f"not a date: {s!r} ({e})") from e
+
+
+def _gaps(a: argparse.Namespace) -> int:
+    r = gaps.gap_report(a.store, audit_mod.caller_of(a.store, a.as_user), since=a.since,
+                        until=a.until)
+    if a.json:
+        data = asdict(r)
+        if r.malformed is None:     # what only a steward is told is not named to others
+            del data["malformed"], data["failed"]
+            for g in data["lookups"]:
+                del g["section"]
+        print(json.dumps(data, indent=2))       # ASCII, as in `_list`
+    else:
+        _print_gaps(r)
+    return 0
+
+
+def _request(a: argparse.Namespace) -> int:
+    id_ = gaps.add_request(a.store, audit_mod.caller_of(a.store, a.as_user), a.gap, a.note,
+                           datetime.now(UTC))
+    print(f"requested a source for gap {id_}")
+    return 0
+
+
+def _print_gaps(r: GapReport) -> None:
+    rate = f" ({100 * r.open / r.total:.1f}%)" if r.total else ""
+    print(f"open: {r.open} of {r.total}{rate} lookups that found nothing and reported gaps")
+    if r.malformed:
+        print(f"skipped: {r.malformed} malformed line(s) of the log")
+    if r.failed:
+        print(f"unknown: {r.failed} could not be checked again, and count as open: a part of the "
+              f"store is damaged or not in use (`adr audit`), or its access lists are out of date "
+              f"(`adr acl sync`)")
+    missing = [g for g in r.lookups if g.section == "missing"]
+    access = [g for g in r.lookups if g.section == "access"]
+    for title, found in (
+            ("missing: {}", [g for g in missing if g.tool != "query_table"]),
+            ("schema suggestions: {} (a table or a field that callers asked for)",
+             [g for g in missing if g.tool == "query_table"]),
+            ("access: {} (found in documents that the caller does not see; not in the rate)",
+             access)):
+        if found:
+            print(title.format(len(found)))
+        for g in found:
+            times = g.first if g.first == g.last else f"{g.first} to {g.last}"
+            print(f"  {g.gap_id[:12]}  {g.state}  {g.tool}  {g.count} time(s) by {g.callers} "
+                  f"caller(s), {times}")
+            _print_block(_pairs({"key": g.key, "example": json.dumps(g.example)}))
+    if r.reported:
+        print(f"reported gaps: {len(r.reported)}")
+    for g in r.reported:
+        print(f"  {g.gap_id[:12]}  {g.state}  by {escaped(g.caller)} on {g.at}")
+        _print_block(_pairs({"question": g.question} | {
+            f"tried {n}": t for n, t in enumerate(g.tried, 1)}))
+    if r.requests:
+        print(f"source requests: {len(r.requests)}")
+    for q in r.requests:
+        print(f"  {q.gap_id[:12]}  {q.state}  on {q.at}")
+        _print_block(_pairs({"tool": q.tool, "key": q.key, "note": q.note}))
 
 
 def _audit(a: argparse.Namespace) -> int:

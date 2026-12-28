@@ -39,10 +39,11 @@ class ProposalFileError(StoreError):
 
 
 @contextmanager
-def reading(caller: Caller) -> Iterator[None]:
+def reading(caller: Caller, refused: str = REFUSED) -> Iterator[None]:
     """Turn what a damaged store raises into a refusal: with the reason for a steward or the
-    operator, and for anyone else the same words whatever the damage, as in an audit. A steward
-    gets these words too for a proposal's file, since they may not be able to see that proposal."""
+    operator, and for anyone else the same words, `refused`, whatever the damage, as in an audit.
+    A steward gets these words too for a proposal's file, since they may not be able to see that
+    proposal."""
     try:
         yield
     except CurationError:
@@ -51,7 +52,7 @@ def reading(caller: Caller) -> Iterator[None]:
         text = str(e) if isinstance(e, StoreError) else f"{type(e).__name__}: {e}"
         told = caller.name is None or (
             caller.steward and not isinstance(e, ProposalFileError))
-        raise CurationError(text if told else REFUSED) from e
+        raise CurationError(text if told else refused) from e
 
 
 def open_store(store_path: Path, caller: Caller) -> Store:

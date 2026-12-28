@@ -2514,12 +2514,16 @@ class Tools:
                 raise ToolError(NOT_PINNED.format(units_id[:12], self.store_path))
         fields["units"] = self._memo["units"] = units_id
         self._memo["unit_index"] = unit_index
-        emb = make_embedding_cache(self.emb_cache) if tuning["w"] < 1 else None
+        emb = self._unit_embedding() if tuning["w"] < 1 else None
         try:
             return tu.UnitSet.of(self.store_path, units_id, m, tuning, emb)
         except units_index.UnitVectorsMissing as e:
             raise ToolError(f"{e}; {NOT_PINNED.format(units_id[:12], self.store_path)}") \
                 from e
+
+    def _unit_embedding(self) -> EmbeddingCache:
+        """The embedding cache of a call's unit index; a new one hashes the model file."""
+        return make_embedding_cache(self.emb_cache)
 
     def _unit_scope(self, filters: dict, fields: dict
                     ) -> tuple[_Applied, frozenset[str] | None, frozenset[str] | None,
@@ -2569,6 +2573,12 @@ class Tools:
                     None)
         return ref, None if unit is None else tu.subpart(unit), None
 
+    def _nearest(self, key: str, concepts: list[Unit]) -> list[str]:
+        """The `NEAREST` labels of `concepts` closest to the base key `key`. It takes time by the
+        length of the term, so `curation.gaps`, which runs lookups again, leaves it out."""
+        labels = sorted({x for u in concepts for x in tu.labels(u)})
+        return sorted(labels, key=lambda x: (tu.edit_distance(key, base_key(x)), x))[:NEAREST]
+
     def define(self, term: str, context: str | None = None, *, as_of=None,
                include_superseded: bool = False,
                handle: handles_mod.Handle | dict | None = None) -> DefineResult:
@@ -2604,11 +2614,7 @@ class Tools:
             senses = [Sense(u.unit_id, u.body["pref_label"], dict(u.body["scope"]),
                             u.body["definition"]["text"], u.doc_id,
                             *u.body["definition"]["span"]) for u in sorted(found, key=rank)]
-            nearest = []
-            if not senses:
-                labels = sorted({x for u in concepts for x in tu.labels(u)})
-                nearest = sorted(labels, key=lambda x: (tu.edit_distance(key, base_key(x)), x)
-                                 )[:NEAREST]
+            nearest = [] if senses else self._nearest(key, concepts)
             res = DefineResult(term, senses, nearest, self.snapshot, us.units_id,
                                applied.filters.to_dict(), handle=self._result_handle())
             return res, [x.unit_id for x in senses], {}

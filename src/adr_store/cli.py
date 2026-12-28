@@ -74,7 +74,10 @@ debugging, the graph tools `adr graph find TEXT [--kind K]`, `adr graph neighbor
 QUERY [--type T]`, each with `--store`, `--as-of`, `--as USER` and `--json`; and the curation
 commands (Phase 6 spec §5, code in `adr_store.cli_curation`): `adr audit --store S [--as USER]
 [--check NAME ...] [--as-of DATE] [--include-superseded] [--save] [--json]` (the store's faults;
-it writes nothing without `--save` and exits 0 whatever it finds) and `adr curate propose KIND
+it writes nothing without `--save` and exits 0 whatever it finds), `adr gaps --store S [--as USER]
+[--since DATE] [--until DATE] [--json]` (spec §6: the lookups that found nothing, run again, and
+the gaps that callers reported; it writes nothing), `adr gaps request GAP --store S --as USER
+--note TEXT` (a steward's note that a document is missing) and `adr curate propose KIND
 --target JSON [--change JSON] [--evidence DOC:START:END ...] [--answers ID] [--reason TEXT]`,
 `adr curate approve|reject|withdraw ID --note TEXT`, `adr curate list [--status S] [--json]` and
 `adr curate show ID`, each with `--store S [--as USER]` (spec §7: proposals of repairs and the

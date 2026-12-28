@@ -135,9 +135,11 @@ class DecisionSet(_Record):
 
 
 class Stewards(_Record):
-    """`<store>/curation/stewards.json`: who decides on proposals and sees what only stewards do.
-    A steward is a person, named as the ACL names one (`user:<id>`): an agent, a system or a group
-    never is."""
+    """`<store>/curation/stewards.json`: who decides on proposals and sees what only stewards do:
+    the state of the store itself, and in `adr gaps` the lookups and reported gaps of every
+    caller, with the text of their questions. The role shows no document.
+    A steward is a person, named as the ACL names one (`user:<id>`): an agent, a system or a
+    group never is."""
 
     stewards: list[str]
     allow_self_approval: bool = False
