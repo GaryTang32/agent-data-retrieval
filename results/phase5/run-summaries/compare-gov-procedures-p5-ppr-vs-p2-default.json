@@ -1,0 +1,72 @@
+{
+  "a": {
+    "graph": null,
+    "run": "gov-procedures-p2-default-test-p5-20261216T074725",
+    "system": "p2-default",
+    "system_config_sha256": "308a6456aba1d8f8b3e6e5034af944b121a22175f14bfbe84dfdc21c35b06cb4"
+  },
+  "b": {
+    "graph": "855bc0db74f1c6d0ee719db0e9ca09338f42dff969ffa655a5f8153ab3cc50e7",
+    "run": "gov-procedures-p5-ppr-test-p5-20261228T094441",
+    "system": "p5-ppr",
+    "system_config_sha256": "fd27ce2b477bc62b4c90e9f886abb91dbf1139cef762f7a1d1b03eedc35a09b2"
+  },
+  "difference": "b - a",
+  "format": "p5-compare@1",
+  "headline": "hit@5",
+  "l5_items": false,
+  "margin": 0.02,
+  "metrics": {
+    "hit@1": {
+      "ci": [
+        -0.2682926829268293,
+        -0.024390243902439025
+      ],
+      "diff": -0.14634146341463414,
+      "mean_a": 0.34146341463414637,
+      "mean_b": 0.1951219512195122,
+      "n": 41
+    },
+    "hit@5": {
+      "ci": [
+        -0.1951219512195122,
+        0.04878048780487805
+      ],
+      "diff": -0.07317073170731707,
+      "mean_a": 0.6097560975609756,
+      "mean_b": 0.5365853658536586,
+      "n": 41
+    },
+    "rr": {
+      "ci": [
+        -0.2521488127359165,
+        -0.060754433262770885
+      ],
+      "diff": -0.15360628049717795,
+      "mean_a": 0.4775755167007134,
+      "mean_b": 0.32396923620353546,
+      "n": 41
+    },
+    "tokens": {
+      "ci": [
+        0.0,
+        0.0
+      ],
+      "diff": 0.0,
+      "mean_a": 2000.0,
+      "mean_b": 2000.0,
+      "n": 41
+    }
+  },
+  "n_items": 41,
+  "resamples": 10000,
+  "seed": 20261108,
+  "set": "gov-procedures",
+  "source": "p5-retrieval@1",
+  "split": "test",
+  "tokens": {
+    "median_a": 2000.0,
+    "median_b": 2000.0,
+    "ratio": 1.0
+  }
+}

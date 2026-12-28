@@ -1,0 +1,52 @@
+{
+  "a": {
+    "graph": null,
+    "run": "agent-nav-flat-test-20261228T091343",
+    "system": "flat",
+    "system_config_sha256": null
+  },
+  "b": {
+    "graph": null,
+    "run": "agent-nav-tree-test-20261228T084855",
+    "system": "tree",
+    "system_config_sha256": null
+  },
+  "difference": "b - a",
+  "format": "p5-compare@1",
+  "headline": "found",
+  "l5_items": false,
+  "margin": 0.02,
+  "metrics": {
+    "found": {
+      "ci": [
+        -0.28,
+        -0.08
+      ],
+      "diff": -0.17333333333333334,
+      "mean_a": 0.6133333333333333,
+      "mean_b": 0.44,
+      "n": 75
+    },
+    "tokens": {
+      "ci": [
+        -3094.88,
+        7777.1253333333325
+      ],
+      "diff": 2059.733333333333,
+      "mean_a": 25465.48,
+      "mean_b": 27525.213333333333,
+      "n": 75
+    }
+  },
+  "n_items": 75,
+  "resamples": 10000,
+  "seed": 20261108,
+  "set": "N",
+  "source": "agent",
+  "split": "test",
+  "tokens": {
+    "median_a": 20695.0,
+    "median_b": 24621.0,
+    "ratio": 1.189707658854796
+  }
+}

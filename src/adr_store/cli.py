@@ -24,7 +24,54 @@ stored input rejection), `adr tables gate` (the merge gate:
 evaluate a candidate against `tables/HEAD` on gold sets and promote it when it has at most
 `--max-flips` flips; exit 1 when refused), `adr tables show` (a build's manifest and its
 semantic layer; never its `.report.json` files), `adr query` and `adr sql` (the `query_table`
-and `sql` tools, with the filter flags and `--as USER` of `adr search`). `adr`
+and `sql` tools, with the filter flags and `--as USER` of `adr search`), and the knowledge
+units (Phase 4 spec §5.2, §6.6): `adr units build` (every unit type of the store's corpus as a
+candidate build, by code; `--units-for` when the store holds documents of several corpora;
+only `--with-passes` makes a model client, and `--with-passes procedure|rules` reads that
+pass's replies, by default from the cache only), `adr units compile --procedures` (the
+procedure pass over the procedures of one or more `--store`s with a model profile under the
+required `--max-calls`, every transport attempt counting; `--limit N` compiles the first N, the
+canary; it prints the procedures per store, writes the unhashed `procedure-pass-report.json`
+of each store and ends with the status, calls and budget units, or stops with exit 1 and
+nothing written at the cap or on a model failure that is no stored input rejection), `adr
+units compile --rules` (the rule enrichment of the binding sections of one gov `--store`, the
+same way; `--list` prints the sections and calls nothing, with no `--max-calls`; it writes the
+enrichment file and `rules-pass-report.json` with the binding compiler's report and, with
+`--facts ID`, E2 against both Phase 3 passes; a served model other than the profile's fails
+the run after writing them), `adr units show` (a build's manifest, counts per
+type and its reports), `adr units gate` (the units merge gate; without gold sets only a
+first promotion, with no `units/HEAD`, can pass; exit 1 when refused), the rule bindings
+(Phase 4 spec §12.2-§12.5): `adr bindings build --store S --facts ID [--units ID] --max-calls
+N` (needs the `[analysis]` extra; compiles the cached enrichment against the rule cards of the
+units build, default units/HEAD, tests, grids the agreement set against the reference
+evaluator and analyses the bindings, then writes the candidates and prints their id and the
+B1 and B2 totals), `adr units review --store S --candidates ID --generator P --max-calls N
+[--limit N]` (one review call per section with bindings; approved, tested and analysed draws
+are signed off and written as a bindings set whose id it prints; a served model other than
+the profile's fails the run after writing), `adr bindings promote --store S --bindings ID`
+(moves bindings/HEAD to a set whose every binding verifies and is signed off) and `adr
+bindings show`, the gate (Phase 4 spec §12.6, code in `adr_store.gate`): `adr gate serve
+--store S --bindings ID --log DIR --socket PATH --key-fd N` (the out-of-process gate; the key on
+an inherited file descriptor, never an argument), `adr gate verify --log DIR` (the hash chain
+and G1) and `adr gate replay --store S --log DIR` (G3), the statement graph
+(Phase 5 spec §5, code in `adr_store.graph`): `adr graph build --store S` (the graph of
+units/HEAD and tables/HEAD built by code as a candidate; graph/HEAD does not move; it
+prints its id and counts), `adr graph promote --store S --candidate ID [--gold NAME... |
+--draws] [--max-flips N]` (the graph merge gate, `adr_store.graph.gate`: the dev items of the
+named golden sets, or of the unphrased draw of the store's corpus, run through their plans on
+graph/HEAD and on the candidate; exit 1 when refused for flips), `adr graph stats --store S
+[--graph ID]` (nodes per kind and edges per predicate, default graph/HEAD) and, for
+debugging, the graph tools `adr graph find TEXT [--kind K]`, `adr graph neighbors NODE
+[--predicate P] [--direction D] [--history]` and `adr graph paths START --predicate P...
+[--end NODE] [--max-hops N]` (each with `--store`, `--as-of`, `--include-superseded`,
+`--known-at`, `--as USER` and `--json`); the navigation tree (spec
+§9.1, code in `adr_store.graph.tree`): `adr graph export-tree --store S [--as USER] --out DIR`
+(one view's tree as files, the bytes `browse` serves), `adr graph lint --store S [--as USER...]`
+(N1 over every view of the ACL directory, exit 1 on a failure) and `adr graph facets --store S
+[--as USER]` (F1: each candidate facet's coherence in the view); and the four unit tools
+(Phase 4 spec §11.2, code in `adr_store.tools`): `adr units define TERM`, `adr units rules
+[QUERY] [--rule-id ID]`, `adr units procedures [TASK] [--id ID --view V]` and `adr units search
+QUERY [--type T]`, each with `--store`, `--as-of`, `--as USER` and `--json`. `adr`
 is not a security boundary (Phase 2 spec §7.1): whoever can run it
 can read the store directory.
 
@@ -81,7 +128,7 @@ import os
 import stat
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 
@@ -93,6 +140,10 @@ from adr_eval.corpora.registry import NAMES, LocalFilesMissing, check_local_file
 from adr_eval.corpora.toolret import ToolRetMissing
 from adr_eval.runner import RunError, load_checked_corpus
 from adr_store import acl, applicability, dedup, mcp_server, tool_catalog, tool_records, tools
+from adr_store import tools_graph as tg_mod
+from adr_store.gate import server as gate_server
+from adr_store.graph import build as graph_build
+from adr_store.graph import overlay as graph_overlay
 from adr_store.store import (
     Added,
     ConformanceError,
@@ -108,6 +159,10 @@ from adr_store.tables import overlay as tables_overlay
 from adr_store.tables.engine import OPS, QUERY_LIMIT, contracts_of
 from adr_store.tables.loaders import FR_PREFIX, PAPERS_URI
 from adr_store.tables.semantic import describe
+from adr_store.units import build as units_build
+from adr_store.units import gate as units_gate_mod
+from adr_store.units import overlay as units_overlay
+from adr_store.units import procedure_pass
 
 UNKNOWN_LICENSES = frozenset({"", "unknown"})
 PROBLEMS_SHOWN = 5
@@ -1093,6 +1148,940 @@ def _tables_gate(a: argparse.Namespace) -> int:
     return 0 if r.promoted else EXIT_CONFORMANCE
 
 
+def _bench_uri() -> str:
+    """The URI prefix of bench documents (read when needed, not at import)."""
+    return json.loads((REPO_ROOT / "corpora" / "bench" / "config.json").read_text(
+        encoding="utf-8"))["documents"]["url"]
+
+
+def _units_corpus(a: argparse.Namespace) -> str:
+    """The corpus whose units to build: `--units-for`, else the one the store's documents are
+    of (Federal Register, eCFR or IRM documents: gov; the papers manifest: research; bench
+    documents: bench)."""
+    if a.units_for is not None:
+        return a.units_for
+    store = Store.open(a.store)
+    bench_uri = _bench_uri()
+    found = set()
+    for doc_id in store.doc_ids():
+        uri = store.source(doc_id).uri
+        if applicability.family_of(uri) != "unknown":
+            found.add("gov")
+        elif uri == PAPERS_URI:
+            found.add("research")
+        elif uri.startswith(bench_uri):
+            found.add("bench")
+    if len(found) != 1:
+        what = f"documents of {' and '.join(sorted(found))}" if found else \
+            "no gov, research or bench document it can tell"
+        raise _UsageError(f"{a.store}: the store holds {what}; give --units-for gov, "
+                          f"research or bench")
+    return found.pop()
+
+
+def _passes(text: str | None) -> tuple[str, ...]:
+    if not text:
+        return ()
+    names = tuple(p.strip() for p in text.split(","))
+    for p in names:
+        if p not in units_build.PASSES:
+            raise _UsageError(f"--with-passes: unknown model pass {p!r}; one of "
+                              f"{', '.join(units_build.PASSES)}")
+    return names
+
+
+def _print_units(m: units_overlay.UnitsManifest) -> None:
+    for f in m.units:
+        print(f"  {f.type:<13} v{f.contract_version}  {f.units:>7} unit(s)  {f.rejected:>5} "
+              f"rejected  {f.sha256[:12]}")
+
+
+def _units_build(a: argparse.Namespace) -> int:
+    """`adr units build`: a candidate units build (units/HEAD does not move). Only a build
+    with --with-passes makes a model client (and resolves a profile); the passes read their
+    replies under --max-calls (default 0: the cache only)."""
+    from adr_eval.llm import ModelError
+    from adr_eval.pipeline import BudgetExceeded, stop_status
+
+    corpus = _units_corpus(a)
+    passes = _passes(a.with_passes)
+    if "procedure" in passes and "procedure" not in units_build.CORPUS_TYPES[corpus]:
+        raise _UsageError(f"--with-passes procedure: the procedure pass fills procedure units "
+                          f"and corpus {corpus!r} has none")
+    if "rules" in passes and "rule_card" not in units_build.CORPUS_TYPES[corpus]:
+        raise _UsageError(f"--with-passes rules: the rules pass fills rule cards and corpus "
+                          f"{corpus!r} has none")
+    meter = None
+    try:
+        if passes:
+            generator = a.generator or eval_runner.load_config()["generator"]
+            meter = tables_extract.metered_client(a.max_calls, profile=generator)
+        res = units_build.build_units(a.store, corpus, passes=passes, client=meter)
+    except eval_runner.ProfileError as e:
+        raise tools.ToolError(str(e)) from e
+    except NotImplementedError as e:
+        raise tools.ToolError(str(e)) from e
+    except (BudgetExceeded, ModelError) as e:   # a stored input rejection never reaches here
+        print(stop_status(meter.budget if meter is not None else None, e))
+        return 1
+    m = units_overlay.load_units_manifest(a.store, res.units_id)
+    head = units_overlay.read_units_head(a.store)
+    if a.json:
+        print(json.dumps({"units_id": res.units_id, "manifest_path": str(res.manifest_path),
+                          "head": head, "manifest": m.model_dump(mode="json")}, indent=2,
+                         ensure_ascii=False))
+        return 0
+    print(res.units_id)
+    print(f"candidate units of {m.corpus} for snapshot {m.snapshot[:12]}: {len(m.units)} "
+          f"type(s), {sum(f.units for f in m.units)} unit(s), "
+          f"{sum(f.rejected for f in m.units)} rejected; tables "
+          f"{m.tables_id[:12] if m.tables_id else 'none'}; HEAD "
+          f"{'is this build' if head == res.units_id else head[:12] if head else 'none'}")
+    _print_units(m)
+    if head != res.units_id:
+        print(f"  not current until promoted: adr units gate --store {a.store} --candidate "
+              f"{res.units_id} --max-flips 0")
+    return 0
+
+
+def _compile_usage(message: str) -> None:
+    """An argparse-style usage error of `adr units compile` (exit 2)."""
+    print(f"adr units compile: error: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def _units_compile(a: argparse.Namespace) -> int:
+    """`adr units compile --procedures|--rules`: --list (rules only) calls nothing and needs
+    neither --generator nor --max-calls (preflight N6); every other run needs both."""
+    if not a.rules and (a.list or a.facts):
+        _compile_usage("--list and --facts go with --rules")
+    if not (a.rules and a.list):
+        missing = [f for f, v in (("--generator", a.generator), ("--max-calls", a.max_calls))
+                   if v is None]
+        if missing:
+            _compile_usage(f"the following arguments are required: {', '.join(missing)}")
+    return _units_compile_rules(a) if a.rules else _units_compile_procedures(a)
+
+
+def _units_compile_rules(a: argparse.Namespace) -> int:
+    """`adr units compile --rules`: the rule enrichment of the binding sections of one gov
+    store under --max-calls, then the binding compiler on it (no call) and, with --facts, E2
+    against both Phase 3 passes. --list prints the sections and calls nothing. The cap or a
+    model failure other than a stored input rejection stops it with exit 1 and nothing
+    written; otherwise it writes the enrichment file and `rules-pass-report.json`, and a
+    served model other than the profile's fails the run (exit 1) after writing them."""
+    from adr_eval.llm import ModelError
+    from adr_eval.pipeline import BudgetExceeded, stop_status
+    from adr_store.bindings import compile as bindings_compile
+    from adr_store.bindings import enrich
+
+    if len(a.store) != 1:
+        raise _UsageError("--rules takes one --store (the gov store with tables/HEAD)")
+    store = Store.open(a.store[0])
+    tables_id = tables_overlay.read_head(store.path)
+    if tables_id is None:
+        raise tools.ToolError(f"{store.path}: no tables/HEAD; the rules pass draws its pool "
+                              f"from the Phase 3 first-pass table")
+    pool = enrich.pools(store, tables_id)
+    groups = ("subpart_a", "closed_window", "notice")
+    sections = [(g, s) for g in groups for s in pool[g]]
+    print(f"{len(sections)} binding section(s): {len(pool['subpart_a'])} subpart A, "
+          f"{len(pool['closed_window'])} closed window, {len(pool['notice'])} notice")
+    if a.list:
+        for g, s in sections:
+            print(f"{g} {s}")
+        return 0
+    facts = tables_extract.load_facts(store.path, a.facts) if a.facts else None
+    if a.limit is not None:
+        print(f"canary: the first {a.limit} section(s)")
+    try:
+        meter = tables_extract.metered_client(a.max_calls, profile=a.generator)
+    except eval_runner.ProfileError as e:
+        raise tools.ToolError(str(e)) from e
+    workers = a.concurrency or eval_runner.load_config().get("concurrency", 1)
+    try:
+        items, report = enrich.enrich_all(store, meter, limit=a.limit, workers=workers)
+    except (BudgetExceeded, ModelError) as e:   # a stored input rejection never reaches here
+        print(stop_status(meter.budget, e))
+        return 1
+    enrichment_id, path = enrich.write_enrichment(store.path, store.snapshot_id, items)
+    _, cards = enrich.section_cards(store)
+    bindings, compiled = bindings_compile.compile_bindings(items, cards)
+    e2 = None
+    if facts is not None:
+        rows = tables_overlay.load_rows(store.path, tables_overlay.load_manifest(
+            store.path, tables_id), "drawbridge_bridges")
+        e2 = enrich.e2_agreement(items, rows, facts)
+    other = [m for m in report["served_models"] if m != meter.model]
+    run = {"generator": a.generator, "adapter": meter.name, "model": meter.model,
+           "max_calls": a.max_calls, "budget_units": meter.budget.calls,
+           "served_model_mismatch": bool(other), "store": str(store.path),
+           "enrichment_id": enrichment_id, "facts_id": a.facts, "compile": compiled, "e2": e2}
+    out = Path(store.path) / units_overlay.UNITS_DIR / store.snapshot_id / "rules-pass-report.json"
+    write_atomic(out, (json.dumps({**report, **run}, indent=2, sort_keys=True,
+                                  ensure_ascii=False) + "\n").encode("utf-8"))
+    d = compiled["draws"]
+    print(f"enrichment {enrichment_id}: {len(items)} section(s) in {path}")
+    print(f"bindings: {len(bindings)} from {d['compiled']} of {d['total']} draw(s); "
+          f"{d['failed']} draw(s) listed with no bindings; "
+          f"{len(compiled['sentence_qualifiers'])} draw(s) flagged for sentence qualifiers")
+    if e2 is not None:
+        for p in ("first", "second"):
+            shares = {c: e2[p][c]["share"] for c in ("notice_hours", "opens_on_signal",
+                                                     "closed_windows")}
+            print(f"E2 against the {p} pass: " + ", ".join(
+                f"{c} {'n/a' if v is None else f'{v:.3f}'}" for c, v in shares.items()))
+    print(f"report {out}")
+    calls = report["calls"]
+    served = ", ".join(report["served_models"]) or "none reported"
+    head = (f"served model mismatch: {', '.join(other)} != {meter.model}" if other
+            else "rules pass complete")
+    print(f"status: {head}; {calls['made']} model call(s) made, {calls['cached']} cached, "
+          f"{calls['failed']} failed; {meter.budget.calls} budget unit(s) of {a.max_calls} "
+          f"used; served {served}")
+    return 1 if other else 0
+
+
+def _units_compile_procedures(a: argparse.Namespace) -> int:
+    """`adr units compile --procedures`: the procedure pass over the procedures of every
+    --store, under --max-calls (every transport attempt counts). A model failure other than a
+    stored input rejection, or the cap, stops it with exit 1 and nothing written; the replies
+    made are cached, so a rerun resumes."""
+    from adr_eval.llm import ModelError
+    from adr_eval.pipeline import BudgetExceeded, stop_status
+    from adr_store.units.grounding import load_pass_config
+
+    stores = [Store.open(path) for path in a.store]
+    units = [procedure_pass.store_procedures(s) for s in stores]
+    for s, us in zip(stores, units, strict=True):
+        irm = sum(u.canonical_ref.startswith("IRM ") for u in us)
+        print(f"{s.path}: {len(us)} procedure(s): {irm} IRM, {len(us) - irm} bench")
+    if a.limit is not None:
+        print(f"canary: the first {a.limit} procedure(s)")
+    try:
+        meter = tables_extract.metered_client(a.max_calls, profile=a.generator)
+    except eval_runner.ProfileError as e:
+        raise tools.ToolError(str(e)) from e
+    cfg = load_pass_config("procedure")
+    workers = a.concurrency or eval_runner.load_config().get("concurrency", 1)
+    try:
+        _, report = procedure_pass.compile_procedures(stores, meter, cfg, limit=a.limit,
+                                                      workers=workers, units=units)
+    except (BudgetExceeded, ModelError) as e:   # a stored input rejection never reaches here
+        print(stop_status(meter.budget, e))
+        return 1
+    run = {"generator": a.generator, "adapter": meter.name, "model": meter.model,
+           "max_calls": a.max_calls, "budget_units": meter.budget.calls,
+           "run_calls": report["calls"], "run_served_models": report["served_models"],
+           "served_model_mismatch": any(m != meter.model for m in report["served_models"])}
+    common = {k: v for k, v in report.items()
+              if k not in ("stores", "calls", "served_models")}
+    for s in stores:
+        out = Path(s.path) / units_overlay.UNITS_DIR / s.snapshot_id / \
+            "procedure-pass-report.json"
+        write_atomic(out, (json.dumps({**common, **run, "store": str(s.path),
+                                       **report["stores"][str(s.path)]}, indent=2,
+                                      sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
+        print(f"report {out}")
+    calls = report["calls"]
+    served = ", ".join(report["served_models"]) or "none reported"
+    # the run checks the served model equals the profile's (global constraint): a mismatch
+    # keeps the report and the cached replies but fails the run
+    other = [m for m in report["served_models"] if m != meter.model]
+    head = (f"served model mismatch: {', '.join(other)} != {meter.model}" if other
+            else "procedure pass complete")
+    print(f"status: {head}; {calls['made']} model call(s) made, "
+          f"{calls['cached']} cached, {calls['failed']} failed; {meter.budget.calls} budget "
+          f"unit(s) of {a.max_calls} used; served {served}")
+    return 1 if other else 0
+
+
+def _units_show(a: argparse.Namespace) -> int:
+    head = units_overlay.read_units_head(a.store)
+    units_id = a.units or head
+    if units_id is None:
+        raise tools.ToolError(f"{a.store}: no current units (units/HEAD); run `adr units "
+                              f"build` and `adr units gate`, or give --units ID")
+    m = units_overlay.load_units_manifest(a.store, units_id)
+    reports = units_build.unit_reports(a.store, units_id)
+    if a.json:
+        print(json.dumps({"units_id": units_id, "head": head,
+                          "manifest": m.model_dump(mode="json"), "reports": reports},
+                         indent=2, ensure_ascii=False))
+        return 0
+    state = "HEAD" if units_id == head else "not HEAD"
+    print(f"units {units_id[:12]} ({state}) of {m.corpus} for snapshot {m.snapshot[:12]}; "
+          f"tables {m.tables_id[:12] if m.tables_id else 'none'}; applicability overlay "
+          f"{m.applicability[:12] if m.applicability else 'none'}; model passes "
+          f"{', '.join(m.passes) or 'none'}")
+    _print_units(m)
+    directory = a.store / units_overlay.UNITS_DIR / m.snapshot
+    for f in m.units:
+        print(f"  report {f.type}: {(directory / f.file).with_suffix('.report.json')}")
+    return 0
+
+
+def _print_graph_counts(g: graph_overlay.Graph) -> None:
+    """Nodes per kind and edges per predicate, each name then its count."""
+    kinds = Counter(n.kind for n in g.nodes.values())
+    preds = Counter(e.predicate for e in g.edges)
+    print(f"  nodes: {len(g.nodes)}")
+    for k, n in sorted(kinds.items()):
+        print(f"    {k:<20} {n}")
+    print(f"  edges: {len(g.edges)} ({len(g.manifest.cross)} cross shard(s))")
+    for k, n in sorted(preds.items()):
+        print(f"    {k:<20} {n}")
+
+
+def _graph_build(a: argparse.Namespace) -> int:
+    """`adr graph build`: the graph of units/HEAD (and tables/HEAD) by code, written as a
+    candidate whose parent is graph/HEAD; graph/HEAD does not move. With `--since GRAPH_ID`,
+    built incrementally from that build (`graph.incremental`), which is then its parent."""
+    from adr_store.graph import incremental
+
+    inputs = graph_build.graph_inputs(a.store)
+    head = graph_overlay.read_graph_head(a.store)
+    cost = None
+    if a.since is not None:
+        if a.since != head:     # recorded time (P9) and the merge gate compare with HEAD
+            raise tools.ToolError(f"--since {a.since[:12]} is not graph/HEAD "
+                                  f"({head[:12] if head else 'none'}); an incremental build "
+                                  f"starts from the current graph")
+        built, cost = incremental.build_incremental(inputs, a.since)
+        parent = a.since
+    else:
+        built, parent = graph_build.build_graph(inputs), head
+    graph_id, m = graph_overlay.write_graph(a.store, built, parent)
+    if a.json:
+        out = {"graph_id": graph_id, "head": head, "manifest": m.model_dump(mode="json")}
+        if cost is not None:
+            out["update"] = {"rows_recomputed": cost.rows_recomputed,
+                             "rows_total": cost.rows_total, "ratio": cost.ratio,
+                             "shards_rebuilt": list(cost.shards_rebuilt),
+                             "cross_rebuilt": list(cost.cross_rebuilt),
+                             "docs_processed": len(cost.docs_processed),
+                             "pages_total": cost.pages_total,
+                             "pages_changed": list(cost.pages_changed),
+                             "seconds": round(cost.seconds, 3)}
+        print(json.dumps(out, indent=2, ensure_ascii=False))
+        return 0
+    print(graph_id)
+    print(f"candidate graph of {m.corpus} for snapshot {m.snapshot[:12]} (units "
+          f"{m.units_id[:12] if m.units_id else 'none'}, tables "
+          f"{m.tables_id[:12] if m.tables_id else 'none'}): build {m.seq}, parent "
+          f"{parent[:12] if parent else 'none'}; {m.counts['shards']} shard(s); graph/HEAD "
+          f"{'is this build' if head == graph_id else head[:12] if head else 'none'} "
+          f"(a build never moves it)")
+    if cost is not None:
+        print(f"  incremental since {a.since[:12]}: {len(cost.shards_rebuilt)} shard(s) and "
+              f"{len(cost.cross_rebuilt)} cross shard(s) rebuilt, {len(cost.docs_processed)} "
+              f"document(s) processed; rows recomputed {cost.rows_recomputed} of "
+              f"{cost.rows_total} shard rows ({100 * cost.ratio:.2f}%) in {cost.seconds:.1f} s; "
+              f"pages recomputed globally {cost.pages_total}, {len(cost.pages_changed)} "
+              f"changed")
+    _print_graph_counts(graph_overlay.load_graph(a.store, graph_id))
+    return 0
+
+
+GRAPH_GOLD = ("gov-graph", "research-graph")
+
+
+def _graph_gold(name: str, corpus: str) -> list:
+    """The items of golden set `name`: `gov-graph` or `research-graph` (its committed or local
+    `items.jsonl`, `golden.graph.graph_dir`), else a path (a directory with items.jsonl, or
+    the file)."""
+    from adr_eval.golden import graph as graph_golden
+
+    if name in GRAPH_GOLD:
+        path = graph_golden.graph_dir(name.removesuffix("-graph")) / "items.jsonl"
+    else:
+        path = _gold_path(Path(name))
+    try:
+        items = graph_golden.load_items(path)
+    except (OSError, ValueError) as e:
+        raise tools.ToolError(f"cannot read the gold set {path}: {_one_line(e)}") from e
+    if bad := sorted({i.corpus for i in items} - {corpus}):
+        raise tools.ToolError(f"the gold set {path} holds {', '.join(bad)} items; the "
+                              f"candidate is a graph of {corpus}")
+    return items
+
+
+def _graph_promote(a: argparse.Namespace) -> int:
+    """`adr graph promote`: the graph merge gate (`graph.gate.graph_gate`) on the dev items of
+    `--gold` sets or of `--draws` (`golden.graph.draw_items` of the store's corpus, unphrased,
+    so the graph can be promoted before its golden set is phrased); without either only a
+    first promotion (no graph/HEAD), the HEAD itself or a corpus with no graph golden set
+    (bench: build checks only) can pass. Counts are printed, and the
+    ids of the flips."""
+    from adr_eval.golden import graph as graph_golden
+    from adr_store.graph.gate import GraphCase, graph_gate
+
+    corpus = graph_overlay.load_graph_manifest(a.store, a.candidate).corpus
+    items = []
+    if a.draws:
+        try:
+            items = graph_golden.draw_items(corpus, Store.open(a.store))
+        except (ValueError, graph_golden.GraphGoldenError) as e:
+            raise tools.ToolError(f"cannot draw graph items of {corpus}: {_one_line(e)}") from e
+    for name in a.gold or ():
+        items += _graph_gold(name, corpus)
+    cases = [GraphCase(i.item_id, i) for i in items]
+    n = sum(1 for i in items if i.split == "dev")
+    try:
+        r = graph_gate(a.store, a.candidate, cases, a.max_flips)
+    except ValueError as e:
+        raise tools.ToolError(str(e)) from e
+    if a.json:
+        print(json.dumps(dataclasses.asdict(r), indent=2, ensure_ascii=False))
+        return 0 if r.promoted else EXIT_CONFORMANCE
+    was = r.head_before[:12] if r.head_before else "none"
+    if r.promoted and r.head_before == a.candidate:
+        print(f"already HEAD: {a.candidate[:12]} is graph/HEAD; nothing to do")
+    elif r.promoted and r.note:
+        print(f"promoted: {a.candidate[:12]} is graph/HEAD (was {was}); {r.note}")
+    elif r.promoted and r.head_before is None:
+        print(f"promoted: {a.candidate[:12]} is graph/HEAD (was none); first promotion, no "
+              f"comparison")
+    else:
+        verdict = (f"promoted: {a.candidate[:12]} is graph/HEAD (was {was})" if r.promoted
+                   else f"refused: graph/HEAD stays {was}")
+        print(f"{verdict}; {len(r.flips)} flip(s) of {n} dev case(s) (at most {a.max_flips}), "
+              f"{len(r.gains)} gain(s)")
+        if r.flips:
+            print(f"  flips: {', '.join(r.flips)}")
+    return 0 if r.promoted else EXIT_CONFORMANCE
+
+
+def _graph_stats(a: argparse.Namespace) -> int:
+    """`adr graph stats`: counts per node kind and edge predicate of a graph build."""
+    head = graph_overlay.read_graph_head(a.store)
+    graph_id = a.graph or head
+    if graph_id is None:
+        raise tools.ToolError(f"{a.store}: no current graph (graph/HEAD); give --graph ID "
+                              f"(the id `adr graph build` printed)")
+    g = graph_overlay.load_graph(a.store, graph_id)
+    if a.json:
+        print(json.dumps({"graph_id": graph_id, "head": head,
+                          "nodes": dict(sorted(Counter(n.kind for n in g.nodes.values())
+                                               .items())),
+                          "edges": dict(sorted(Counter(e.predicate for e in g.edges)
+                                               .items())),
+                          "manifest": g.manifest.model_dump(mode="json")},
+                         indent=2, ensure_ascii=False))
+        return 0
+    m = g.manifest
+    print(f"graph {graph_id[:12]} ({'HEAD' if graph_id == head else 'not HEAD'}) of "
+          f"{m.corpus} for snapshot {m.snapshot[:12]}: build {m.seq}, units "
+          f"{m.units_id[:12] if m.units_id else 'none'}, tables "
+          f"{m.tables_id[:12] if m.tables_id else 'none'}, code {m.code_version}")
+    _print_graph_counts(g)
+    return 0
+
+
+def _graph_head(res, what: str) -> None:
+    f = res.applicability_filters
+    shown = f"as_of {f['as_of']}" if f["as_of"] else \
+        "include_superseded" if f["include_superseded"] else "default"
+    print(f"snapshot {res.snapshot[:12]}  graph {res.graph[:12]} (build {res.known_at})  "
+          f"filters {shown}  {what}")
+
+
+def _graph_kw(a: argparse.Namespace) -> dict:
+    return {"as_of": a.as_of, "include_superseded": a.include_superseded,
+            "known_at": a.known_at}
+
+
+def _graph_node_line(n) -> str:
+    docs = sorted({e["doc_id"][:12] for e in n.evidence})
+    return f"{n.node_id}  [{n.kind}]  {_cut(' | '.join(n.labels), 80)}" + (
+        f"  docs {', '.join(docs)}" if docs else "")
+
+
+def _graph_edge_line(e) -> str:
+    when = f"valid {e.valid_from or '-'}..{e.valid_to or '-'}  recorded {e.recorded_from}.." + (
+        str(e.recorded_to) if e.recorded_to is not None else "")
+    return f"{e.predicate:<18} {e.src} -> {e.dst}  {when}"
+
+
+def _graph_find(a: argparse.Namespace) -> int:
+    """`adr graph find`: the graph_find tool."""
+    res = _unit_tools(a).graph_find(a.text, a.kinds, **_graph_kw(a))
+    if a.json:
+        _print_json(res)
+        return 0
+    _graph_head(res, f"{len(res.nodes)} node(s){' (truncated)' if res.truncated else ''}")
+    for n, m in zip(res.nodes, res.match, strict=True):
+        print(f"  {m:<6} {_graph_node_line(n)}")
+    return 0
+
+
+def _graph_neighbors(a: argparse.Namespace) -> int:
+    """`adr graph neighbors`: the graph_neighbors tool (one page)."""
+    res = _unit_tools(a).graph_neighbors(a.node, a.predicates, direction=a.direction,
+                                         history=a.history, cursor=a.cursor, **_graph_kw(a))
+    if a.json:
+        _print_json(res)
+        return 0
+    _graph_head(res, f"{len(res.edges)} edge(s) {res.direction}")
+    print(f"  {_graph_node_line(res.node)}")
+    for e in res.edges:
+        print(f"    {_graph_edge_line(e)}")
+    if res.next_cursor is not None:
+        print(f"  next cursor: {res.next_cursor}")
+    return 0
+
+
+def _graph_paths(a: argparse.Namespace) -> int:
+    """`adr graph paths`: the graph_paths tool (one page)."""
+    res = _unit_tools(a).graph_paths(a.start, a.predicates, end=a.end, max_hops=a.max_hops,
+                                     cursor=a.cursor, **_graph_kw(a))
+    if a.json:
+        _print_json(res)
+        return 0
+    _graph_head(res, f"{len(res.paths)} path(s)")
+    for p in res.paths:
+        print("  " + " -> ".join(p["nodes"]) + "  (" + ", ".join(
+            e["predicate"] for e in p["edges"]) + ")")
+    if res.next_cursor is not None:
+        print(f"  next cursor: {res.next_cursor}")
+    return 0
+
+
+def _tree_kw(a: argparse.Namespace) -> dict:
+    return {"as_of": a.as_of, "include_superseded": a.include_superseded}
+
+
+def _graph_export_tree(a: argparse.Namespace) -> int:
+    """`adr graph export-tree`: one view's navigation tree written as files (P13), the bytes
+    `browse` serves that caller."""
+    from adr_store.graph import tree
+
+    tv = _unit_tools(a).tree_view(**_tree_kw(a))
+    try:
+        n = tree.export_tree(tv.view, tv.facets, a.out, store_path=tv.store_path)
+    except ValueError as e:
+        raise tools.ToolError(str(e)) from e
+    print(f"{n} file(s) of the tree of {a.as_user or 'every document (no ACL)'} written to "
+          f"{a.out} (graph {tv.graph[:12]}, snapshot {tv.snapshot[:12]})")
+    return 0
+
+
+def _lint_callers(a: argparse.Namespace) -> list[tuple[str | None, int]]:
+    """(caller, users sharing its view) to lint: the `--as` users, else one user of each
+    distinct view of the ACL directory, else no caller (no ACL state)."""
+    if a.as_users:
+        return [(u, 1) for u in a.as_users]
+    if not (Path(a.store) / "acl" / "HEAD").is_file():
+        return [(None, 0)]
+    from adr_eval.probes.equivalence import views
+
+    return [(v.caller, len(v.users)) for v in views(acl.read_head(a.store)[1])]
+
+
+def _graph_lint(a: argparse.Namespace) -> int:
+    """`adr graph lint` (N1): the navigation tree of each view checked by `graph.tree.lint`;
+    exit 1 when any check fails."""
+    from adr_store.graph import tree
+
+    rows = []
+    for caller, users in _lint_callers(a):
+        t = tools.Tools(a.store) if caller is None else tools.Tools(a.store, acl=True,
+                                                                    caller=caller)
+        tv = t.tree_view(**_tree_kw(a))
+        rows.append({"caller": caller, "users": users, "graph": tv.graph,
+                     **tree.lint(tv.view, tv.facets, tv.hidden_titles,
+                                 store_path=tv.store_path)})
+    ok = all(r["ok"] for r in rows)
+    if a.json:
+        print(json.dumps({"ok": ok, "views": rows}, indent=2))
+        return 0 if ok else 1
+    for r in rows:
+        print(f"{r['caller'] or '(no ACL)'}: {r['documents']} document(s), {r['directories']} "
+              f"directories, {r['pages']} index page(s) (largest {r['max_page_bytes']:,} B, "
+              f"{r['oversized']} over {tree.INDEX_LIMIT:,}), deepest document at level "
+              f"{r['max_level']} ({r['unreachable']} unreachable, {r['too_deep']} too deep), "
+              f"{r['links']} link(s) ({r['broken_links']} broken), {r['hidden_titles']} hidden "
+              f"title(s): {'pass' if r['ok'] else 'FAIL'}")
+    print(f"lint: {'pass' if ok else 'FAIL'} ({len(rows)} view(s))")
+    return 0 if ok else 1
+
+
+def _graph_facets(a: argparse.Namespace) -> int:
+    """`adr graph facets` (F1): each candidate facet's coherence at the root of the caller's
+    tree, passing or not, with the tests it fails."""
+    tv = _unit_tools(a).tree_view(**_tree_kw(a))
+    rows = [c.to_dict() for c in tv.facets]
+    if a.json:
+        print(json.dumps({"graph": tv.graph, "caller": a.as_user, "facets": rows}, indent=2))
+        return 0
+    print(f"facets of the tree of {a.as_user or 'every document (no ACL)'} (graph "
+          f"{tv.graph[:12]}): non-null >= 0.90, 2-50 values, top share <= 0.80, exclusive "
+          f"or multi-valued")
+    for r in rows:
+        verdict = "pass" if r["ok"] else "fail: " + ", ".join(r["failed"])
+        print(f"  {r['facet']:<14} non-null {r['non_null']:.3f}  values {r['n_values']:>3}  "
+              f"top share {r['top_share']:.3f}  {'exclusive' if r['exclusive'] else 'multi'}"
+              f"{' (declared multi)' if r['multi'] else ''}  {verdict}")
+    return 0
+
+
+def _units_gate(a: argparse.Namespace) -> int:
+    """`adr units gate`: with `--gold DIR` (unit golden sets), gov-rules items are rule cases
+    and procedure items procedure cases (`adr_eval.phase4.gold_cases`), each hit as
+    `user:auditor` on the build (`phase4.gate_hit`: every gold provision within the 2,000-token
+    budget of `p4-units`, or the gold section among the first five); without one only a first
+    promotion (no units/HEAD) can pass."""
+    units_overlay.load_units_manifest(a.store, a.candidate)
+    if a.gold:
+        from adr_eval import phase4
+        from adr_eval.runner import RunError
+
+        try:
+            cases = [c for d in a.gold for c in phase4.gold_cases(d)]
+        except (RunError, ValueError) as e:
+            raise tools.ToolError(str(e)) from e
+        hit = phase4.gate_hit
+    else:
+        cases = []
+
+        def hit(store_path, units_id, case):
+            raise AssertionError("no gold case to evaluate")
+
+    try:
+        r = units_gate_mod.units_gate(a.store, a.candidate, cases, a.max_flips, hit=hit)
+    except ValueError as e:
+        raise tools.ToolError(str(e)) from e
+    if a.json:
+        print(json.dumps(dataclasses.asdict(r), indent=2, ensure_ascii=False))
+    else:
+        was = r.current[:12] if r.current else "none"
+        verdict = (f"promoted: {r.candidate[:12]} is HEAD (was {was})" if r.promoted else
+                   f"refused: HEAD stays {was}")
+        print(f"{verdict}; {len(r.flips)} flip(s) of {r.n} case(s) (at most {a.max_flips}), "
+              f"{len(r.gains)} gain(s)")
+        if r.flips:
+            print(f"  flips: {', '.join(r.flips)}")
+    return 0 if r.promoted else EXIT_CONFORMANCE
+
+
+def _bindings_build(a: argparse.Namespace) -> int:
+    """`adr bindings build`: the candidate bindings of a gov store (preflight C5, C6). It needs
+    the `[analysis]` extra (z3), checked first. The enrichment is read under --max-calls
+    (0: the cache only); the cap or a model failure other than a stored input rejection stops
+    it with exit 1 and nothing written. It writes the candidates and their report, prints the
+    candidates id and the B1 and B2 totals; a served model other than the profile's fails the
+    run (exit 1) after writing them."""
+    from adr_eval.llm import ModelError
+    from adr_eval.pipeline import BudgetExceeded, stop_status
+    from adr_store.bindings import build as bb
+    from adr_store.bindings import manifest as bm
+
+    bb.analysis_module()          # "install the analysis extra" before any work
+    store = Store.open(a.store)
+    units_id = a.units or units_overlay.read_units_head(store.path)
+    if units_id is None:
+        raise tools.ToolError(f"{store.path}: no units/HEAD; give --units ID (the units build "
+                              f"whose rule cards the bindings cite)")
+    try:
+        meter = tables_extract.metered_client(a.max_calls, profile=a.generator)
+    except eval_runner.ProfileError as e:
+        raise tools.ToolError(str(e)) from e
+    try:
+        c = bb.build_candidates(store, meter, units_id=units_id, facts_id=a.facts)
+    except (BudgetExceeded, ModelError) as e:   # a stored input rejection never reaches here
+        print(stop_status(meter.budget, e))
+        return 1
+    other = [m for m in c.served_models if m != meter.model]
+    report = {**c.report, "generator": a.generator, "adapter": meter.name,
+              "model": meter.model, "max_calls": a.max_calls,
+              "budget_units": meter.budget.calls, "served_model_mismatch": bool(other)}
+    cid, path = bm.write_candidates(store.path, store.snapshot_id, units_id, c.tables_id,
+                                    c.bindings, facts_id=a.facts,
+                                    enrichment_id=c.enrichment_id,
+                                    agreement_pairs=c.agreement_pairs, report=report,
+                                    known_draws=c.known_draws)
+    b1, b2, st = c.report["b1"], c.report["b2"], c.report["statuses"]
+    print(f"candidates {cid}")
+    print(f"{len(c.bindings)} binding(s) of {b1['draws']} draw(s): {st['analysed']} analysed, "
+          f"{st['rejected']} rejected; units {units_id[:12]}, enrichment "
+          f"{c.enrichment_id[:12]}, facts {a.facts[:12]}")
+    print(f"B1: {b1['bindings_passed']} of {b1['bindings']} binding(s) passed their tests, "
+          f"{b1['draws_rejected_by_tests']} of {b1['draws']} draw(s) rejected whole; grid "
+          f"equal on {b1['grid_equal']} of {b1['agreement_draws']} agreement-set draw(s)")
+    print(f"B2: {b2['conflicts']} conflict(s), {b2['vacuous']} vacuous binding(s) over "
+          f"{b2['draws_analysed']} analysed draw(s); {b2['redundant']} redundant, "
+          f"{b2['draws_with_gaps']} draw(s) with gaps")
+    print(f"report {path.with_suffix('.report.json')}")
+    print(f"  review: adr units review --store {store.path} --candidates {cid} --generator "
+          f"claude_code_opus --max-calls N")
+    calls = c.report["calls"]
+    served = ", ".join(c.served_models) or "none reported"
+    head = (f"served model mismatch: {', '.join(other)} != {meter.model}" if other
+            else "bindings build complete")
+    print(f"status: {head}; {calls['made']} model call(s) made, {calls['cached']} cached, "
+          f"{calls['failed']} failed; {meter.budget.calls} budget unit(s) of {a.max_calls} "
+          f"used; served {served}")
+    return 1 if other else 0
+
+
+def _units_review(a: argparse.Namespace) -> int:
+    """`adr units review`: one review call per section with analysed candidate bindings
+    (builder note 16) under --max-calls (every transport attempt counts); approved, tested and
+    analysed bindings become signed_off, whole draws only (P48). The cap or a model failure
+    other than a stored input rejection stops it with exit 1 and nothing written; otherwise it
+    writes the signed-off set with its manifest and the review report, prints the bindings id
+    `adr bindings promote` takes (N16), and a served model other than the profile's fails the
+    run (exit 1) after writing them. Only the `claude_code_opus` profile is taken (exit 2
+    before any call otherwise), since the records are labelled `model-review:claude_code_opus`.
+    Beside the report it writes a local per-binding verdicts file (never committed)."""
+    from adr_eval.llm import ModelError
+    from adr_eval.pipeline import BudgetExceeded, stop_status
+    from adr_store.bindings import manifest as bm
+    from adr_store.bindings import review as br
+
+    if a.generator != br.REVIEW_PROFILE:   # the record says model-review:claude_code_opus (I2)
+        raise _UsageError(f"--generator {a.generator}: the binding review runs only under "
+                          f"the {br.REVIEW_PROFILE} profile (its records are labelled "
+                          f"{br.VERIFIER})")
+    store = Store.open(a.store)
+    m, cands = bm.load_candidates(store.path, a.candidates)
+    cards = units_overlay.load_units(store.path, units_overlay.load_units_manifest(
+        store.path, m.units_id), "rule_card")
+    sections = br.review_sections(cands)
+    print(f"{len(cands)} candidate binding(s); {len(sections)} section(s) with analysed "
+          f"bindings to review")
+    if a.limit is not None:
+        print(f"canary: the first {a.limit} section(s)")
+    try:
+        meter = tables_extract.metered_client(a.max_calls, profile=a.generator)
+    except eval_runner.ProfileError as e:
+        raise tools.ToolError(str(e)) from e
+    try:
+        out, report = br.review_all(store, cands, meter, limit=a.limit, cards=cards)
+    except (BudgetExceeded, ModelError) as e:   # a stored input rejection never reaches here
+        print(stop_status(meter.budget, e))
+        return 1
+    bindings_id, path = bm.write_bindings(store.path, m.snapshot, m.units_id, m.tables_id, out,
+                                          facts_id=m.facts_id, enrichment_id=m.enrichment_id,
+                                          agreement_pairs=m.agreement_pairs,
+                                          candidate_draws=m.draws,
+                                          known_draws=m.known_draws)
+    written = bm.load_bindings(store.path, bindings_id)[0]
+    other = [x for x in report["served_models"] if x != meter.model]
+    full = {**report, "generator": a.generator, "adapter": meter.name, "model": meter.model,
+            "max_calls": a.max_calls, "budget_units": meter.budget.calls,
+            "served_model_mismatch": bool(other), "candidates_id": a.candidates,
+            "bindings_id": bindings_id, "store": str(store.path)}
+    out_path = path.parent / f"review-{bindings_id[:16]}.report.json"
+    verdicts_path = path.parent / f"review-{bindings_id[:16]}.verdicts.jsonl"   # local only
+    write_atomic(verdicts_path, b"".join(
+        (json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
+        for r in br.verdict_records(out)))
+    full["verdicts_file"] = verdicts_path.name
+    write_atomic(out_path, (json.dumps(full, indent=2, sort_keys=True, ensure_ascii=False)
+                            + "\n").encode("utf-8"))
+    n = report["bindings"]
+    print(f"{report['sections_reviewed']} section(s) reviewed: {n['approved']} approved, "
+          f"{n['rejected_by_review']} rejected, {n['no_verdict']} without a verdict, "
+          f"{n['blocked']} blocked by their draw; {report['flagged']} flagged binding(s)")
+    inc, srv, unp = (report["incomplete_draws"], report["served_by_another_model"],
+                     report["review_unparseable"])
+    print(f"rejected unreviewed: {inc['draws']} incomplete draw(s); {unp['draws']} draw(s) of "
+          f"{unp['sections']} unparseable repl(ies); {srv['bindings']} binding(s) of "
+          f"{srv['sections']} section(s) served by another model")
+    for sec in report["sections"]:
+        print(f"  § {sec['section']}: {sec['bindings']} binding(s), {sec['flagged']} flagged, "
+              f"{sec['approved']} approved, {sec['rejected']} rejected, "
+              f"{sec['no_verdict']} without a verdict ({sec['outcome']})")
+    print(f"bindings {bindings_id}")
+    print(f"{written.bindings} signed-off binding(s) written; agreement set "
+          f"{len(written.agreement_set)} draw(s); {n['rejected']} rejected kept in the "
+          f"candidates; {n['not_reviewed']} not reviewed")
+    print(f"report {out_path}; verdicts {verdicts_path.name}")
+    print(f"  promote: adr bindings promote --store {store.path} --bindings {bindings_id}")
+    calls = report["calls"]
+    served = ", ".join(report["served_models"]) or "none reported"
+    head = (f"served model mismatch: {', '.join(other)} != {meter.model}" if other
+            else "review complete")
+    print(f"status: {head}; {calls['made']} model call(s) made, {calls['cached']} cached, "
+          f"{calls['failed']} failed; {meter.budget.calls} budget unit(s) of {a.max_calls} "
+          f"used; served {served}")
+    return 1 if other else 0
+
+
+def _bindings_promote(a: argparse.Namespace) -> int:
+    from adr_store.bindings import manifest as bm
+
+    bm.promote_bindings(a.store, a.bindings)
+    print(f"bindings/HEAD -> {a.bindings}")
+    return 0
+
+
+def _bindings_show(a: argparse.Namespace) -> int:
+    from collections import Counter
+
+    from adr_store.bindings import manifest as bm
+
+    head = bm.read_bindings_head(a.store)
+    bindings_id = a.bindings or head
+    if bindings_id is None:
+        raise tools.ToolError(f"{a.store}: no current bindings (bindings/HEAD); run `adr "
+                              f"units review` and `adr bindings promote`, or give --bindings ID")
+    m, bs = bm.load_bindings(a.store, bindings_id)
+    if a.json:
+        print(json.dumps({"bindings_id": bindings_id, "head": head,
+                          "manifest": m.model_dump(mode="json")}, indent=2,
+                         ensure_ascii=False))
+        return 0
+    state = "HEAD" if bindings_id == head else "not HEAD"
+    print(f"bindings {bindings_id[:12]} ({state}) for snapshot {m.snapshot[:12]}: "
+          f"{m.bindings} signed-off binding(s), {m.language}; units {m.units_id[:12]}, tables "
+          f"{m.tables_id[:12]}, facts {(m.facts_id or 'none')[:12]}, enrichment "
+          f"{(m.enrichment_id or 'none')[:12]}")
+    effects = Counter(b.effect for b in bs)
+    draws = {(b.target["selector"]["section"], b.target["selector"]["draw"]) for b in bs}
+    print(f"  {len(draws)} draw(s); {effects['forbid']} forbid, {effects['basis']} basis; "
+          f"agreement set {len(m.agreement_set)} draw(s)")
+    return 0
+
+
+def _gate_serve(a: argparse.Namespace) -> int:
+    return gate_server.serve(a.store, a.bindings, a.units, a.log, a.socket, a.key_fd,
+                             models=a.models, deadline=a.deadline,
+                             max_connections=a.max_connections, process_ends=True)
+
+
+def _gate_log_file(path: Path) -> Path:
+    from adr_store.gate import log as gate_log
+
+    return path / gate_log.LOG_NAME if path.is_dir() else path
+
+
+def _gate_verify(a: argparse.Namespace) -> int:
+    """`adr gate verify --log DIR`: exit 1 when the chain or G1 fails."""
+    from adr_store.gate import log as gate_log
+
+    ok, n, bad = gate_log.verify_chain(_gate_log_file(a.log), a.lines)
+    print(f"{n} line(s); " + ("the chain verifies and every line carries a rule id and "
+                              "version" if ok else f"FAILS at {bad}"))
+    return 0 if ok else 1
+
+
+def _gate_replay(a: argparse.Namespace) -> int:
+    """`adr gate replay --store S --log DIR`: exit 1 when a line replays differently (G3)."""
+    from adr_store.gate import log as gate_log
+
+    path = _gate_log_file(a.log)
+    n = len(gate_log.read_lines(path))
+    mism = gate_log.replay(path, a.store)
+    print(f"{n} line(s) replayed; {n - len(mism)} identical, {len(mism)} differ")
+    for m in mism[:20]:
+        print(f"  seq {m['seq']}: {', '.join(m['fields'])}")
+    return 0 if not mism else 1
+
+
+def _units_pin(a: argparse.Namespace) -> int:
+    """`adr units pin --store S`: pin the tuning file's entry in force for the store's
+    units/HEAD, with its dense vectors when its `w` is below 1 (idempotent; spec P42). For a
+    store whose tuning file changed other than by `adr-eval p4-tune`."""
+    head = units_overlay.read_units_head(a.store)
+    if head is None:
+        raise tools.ToolError(f"{a.store}: no units/HEAD to pin a tuning for")
+    emb = tools.make_embedding_cache(a.emb_cache if a.emb_cache is not None
+                                     else tools.DEFAULT_EMB_CACHE)
+    try:
+        tid = units_gate_mod.pin_promoted(a.store, head, emb)
+    except units_overlay.UnitsError as e:
+        raise tools.ToolError(str(e)) from e
+    print(f"units {head[:12]}: unit_index {tid[:12]} pinned")
+    return 0
+
+
+def _unit_tools(a: argparse.Namespace) -> tools.Tools:
+    """The tools of a unit command: with `--as USER`, as that caller with the ACL layer."""
+    if a.as_user is None:
+        return tools.Tools(a.store)
+    return tools.Tools(a.store, acl=True, caller=a.as_user)
+
+
+def _unit_head(res, what: str) -> None:
+    print(f"snapshot {res.snapshot[:12]}  units {res.units[:12]}  {what}")
+    f = res.applicability_filters
+    shown = f"as_of {f['as_of']}" if f["as_of"] else \
+        "include_superseded" if f["include_superseded"] else "default"
+    print(f"  filters {shown}")
+
+
+def _units_define(a: argparse.Namespace) -> int:
+    res = _unit_tools(a).define(a.term, a.context, as_of=a.as_of,
+                                include_superseded=a.include_superseded)
+    if a.json:
+        _print_json(res)
+        return 0
+    _unit_head(res, f"{len(res.senses)} sense(s) of {res.term!r}")
+    for k, x in enumerate(res.senses, 1):
+        print(f"{k}. {x.term}  [{x.scope['kind']} {x.scope['ref']}]  doc {x.doc_id[:12]} "
+              f"[{x.start}:{x.end}]")
+        print(f"   {x.definition}")
+    if not res.senses:
+        print(tools.NO_DEFINITION + (f"; nearest labels: {', '.join(res.nearest)}"
+                                     if res.nearest else ""))
+    return 0
+
+
+def _units_rules(a: argparse.Namespace) -> int:
+    res = _unit_tools(a).rule_lookup(a.query, rule_id=a.rule_id, part=a.part, as_of=a.as_of,
+                                     include_superseded=a.include_superseded,
+                                     closure=not a.no_closure, limit=a.limit)
+    if a.json:
+        _print_json(res)
+        return 0
+    more = f" (truncated at --limit {a.limit})" if res.truncated else ""
+    _unit_head(res, f"{len(res.cards)} rule card(s){more}, {res.excluded_by_filter} "
+                    f"document(s) excluded by the filters")
+    for c in res.cards:
+        print(f"{c.rule_id}  {c.modality}  version {c.rule_version}  doc {c.doc_id[:12]} "
+              f"[{c.start}:{c.end}]")
+        print(f"   {c.text}")
+        for e in c.closure:
+            print(f"   {e['relation']:<12} {e['ref']}  [{e['start']}:{e['end']}]  "
+                  f"{_cut(e['text'], 80)}")
+    return 0
+
+
+def _units_procedures(a: argparse.Namespace) -> int:
+    res = _unit_tools(a).procedure_lookup(a.task, id=a.id, view=a.view, as_of=a.as_of,
+                                          limit=a.limit)
+    if a.json:
+        _print_json(res)
+        return 0
+    if res.catalog is None:
+        print(res.rendering if isinstance(res.rendering, str) else
+              json.dumps(res.rendering, indent=2, ensure_ascii=False), end="")
+        if not isinstance(res.rendering, str):
+            print()
+        return 0
+    _unit_head(res, f"{len(res.catalog)} procedure(s)")
+    for e in res.catalog:
+        print(f"{e['rank']}. {e['canonical_ref']}  {e['title']}  ({e['unit_id']})")
+        if e["when_to_use"]:
+            print(f"   {_cut(e['when_to_use'], 200)}")
+    return 0
+
+
+def _units_search(a: argparse.Namespace) -> int:
+    res = _unit_tools(a).unit_search(a.query, a.types, as_of=a.as_of, limit=a.limit)
+    if a.json:
+        _print_json(res)
+        return 0
+    _unit_head(res, f"{len(res.hits)} unit(s) of {', '.join(res.types)}")
+    for h in res.hits:
+        print(f"{h['rank']:>3}. {h['score']:.4f}  {h['type']:<12} {h['canonical_ref']}  doc "
+              f"{h['doc_id'][:12]} [{h['start']}:{h['end']}]")
+        print(f"     {_cut(h['text'], 100)}")
+    return 0
+
+
 def _query_filters(a: argparse.Namespace) -> dict | None:
     if a.query_filters is None:
         return None
@@ -1146,7 +2135,8 @@ def _sql(a: argparse.Namespace) -> int:
 def _mcp(a: argparse.Namespace) -> int:
     """`adr mcp`: the server of `adr_store.mcp_server` (which imports the `mcp` package only
     when it builds the server, so the rest of `adr` runs without the `[mcp]` extra)."""
-    return mcp_server.serve(a.store, a.as_user, a.emb_cache)
+    return mcp_server.serve(a.store, a.as_user, a.emb_cache, layers=a.layers,
+                            all_layers=a.all_layers)
 
 
 def _non_negative(s: str) -> int:
@@ -1424,6 +2414,314 @@ def _parser() -> argparse.ArgumentParser:
     tbs.add_argument("--tables", default=None, metavar="ID", help="a tables id (default HEAD)")
     tbs.add_argument("--json", action="store_true", help="print the result as JSON")
     tbs.set_defaults(fn=_tables_show)
+    un = sub.add_parser("units", help="the knowledge units (Phase 4): build, gate and show",
+                        description="Knowledge units of the store's HEAD snapshot: `build` "
+                                    "writes a candidate build, `gate` promotes it to "
+                                    "units/HEAD through the units merge gate, `show` prints a "
+                                    "build. " + NOT_A_BOUNDARY)
+    un_sub = un.add_subparsers(dest="action", required=True)
+    unb = un_sub.add_parser("build", help="build the units of the store's HEAD snapshot (a "
+                                          "candidate: units/HEAD does not move)")
+    unb.add_argument("--store", type=Path, required=True, help="store directory")
+    unb.add_argument("--units-for", choices=tuple(units_build.CORPUS_TYPES), default=None,
+                     help="the corpus whose units to build (default: the one the store's "
+                          "documents are of)")
+    unb.add_argument("--with-passes", default=None, metavar="PASS[,PASS]",
+                     help=f"model passes whose replies fill model-written fields "
+                          f"({', '.join(units_build.PASSES)}); without it the build makes no "
+                          f"model client")
+    unb.add_argument("--generator", metavar="PROFILE", default=None,
+                     help="model profile in config/models.json of the passes (default: config "
+                          "generator)")
+    unb.add_argument("--max-calls", type=_non_negative, default=0,
+                     help="model calls the passes may make (default 0: cached replies only)")
+    unb.add_argument("--json", action="store_true", help="print the result as JSON")
+    unb.set_defaults(fn=_units_build)
+    unc = un_sub.add_parser("compile", help="run a model pass over the units of one or more "
+                                            "stores (cached; every transport attempt counts "
+                                            "against --max-calls)")
+    which = unc.add_mutually_exclusive_group(required=True)
+    which.add_argument("--procedures", action="store_true",
+                       help="the procedure pass: when_to_use, not_for, trigger_examples and "
+                            "problem_abstractions of every procedure")
+    which.add_argument("--rules", action="store_true",
+                       help="the rule enrichment of the 53 binding sections of one gov store "
+                            "(rule-card fields and draw parameters), then the binding compiler "
+                            "and E2 (no call)")
+    unc.add_argument("--store", type=Path, action="append", required=True,
+                     help="store directory; repeatable for --procedures")
+    unc.add_argument("--generator", metavar="PROFILE", default=None,
+                     help="model profile in config/models.json (required but with --list)")
+    unc.add_argument("--max-calls", type=_non_negative, default=None,
+                     help="model calls (transport attempts, retries included) this command may "
+                          "make; 0 reads cached replies only (required but with --list)")
+    unc.add_argument("--limit", type=_positive, default=None,
+                     help="compile only the first N procedures over the stores, or the first N "
+                          "binding sections, in order (the canary)")
+    unc.add_argument("--list", action="store_true",
+                     help="--rules: print the binding sections and call nothing")
+    unc.add_argument("--facts", metavar="ID", default=None,
+                     help="--rules: the Phase 3 second-pass facts id, for E2 (preflight C5)")
+    unc.add_argument("--concurrency", type=_positive, default=None,
+                     help="calls in flight at once (default: config concurrency)")
+    unc.set_defaults(fn=_units_compile)
+    unv = un_sub.add_parser("review", help="review candidate bindings: one model call per "
+                                           "section with bindings; approved, tested and "
+                                           "analysed draws are signed off and written")
+    unv.add_argument("--store", type=Path, required=True, help="store directory")
+    unv.add_argument("--candidates", required=True, metavar="ID",
+                     help="the candidates id `adr bindings build` printed")
+    unv.add_argument("--generator", metavar="PROFILE", required=True,
+                     help="model profile in config/models.json (the review profile, "
+                          "claude_code_opus)")
+    unv.add_argument("--max-calls", type=_non_negative, required=True,
+                     help="model calls (transport attempts, retries included) this command may "
+                          "make; 0 reads cached replies only")
+    unv.add_argument("--limit", type=_positive, default=None,
+                     help="review only the first N sections, in order (the canary)")
+    unv.set_defaults(fn=_units_review)
+    uns = un_sub.add_parser("show", help="a build's manifest, counts per type and reports "
+                                         "(default: units/HEAD)")
+    uns.add_argument("--store", type=Path, required=True, help="store directory")
+    uns.add_argument("--units", default=None, metavar="ID", help="a units id (default HEAD)")
+    uns.add_argument("--json", action="store_true", help="print the result as JSON (reports "
+                                                         "included)")
+    uns.set_defaults(fn=_units_show)
+    ung = un_sub.add_parser("gate", help="evaluate a candidate against units/HEAD on gold sets "
+                                         "and promote it when it has at most --max-flips flips")
+    ung.add_argument("--store", type=Path, required=True, help="store directory")
+    ung.add_argument("--candidate", required=True, help="the candidate's units id")
+    ung.add_argument("--gold", type=Path, action="append", default=[], metavar="DIR",
+                     help="a unit golden set directory (items.jsonl of gov-rules, "
+                          "gov-procedures or bench-procedures; repeatable), its dev and test "
+                          "items evaluated as user:auditor; without one only a first "
+                          "promotion (no units/HEAD) can pass")
+    ung.add_argument("--max-flips", type=_non_negative, required=True,
+                     help="cases HEAD hits that the candidate may miss")
+    ung.add_argument("--json", action="store_true", help="print the result as JSON")
+    ung.set_defaults(fn=_units_gate)
+    unp = un_sub.add_parser("pin", help="pin the unit-index tuning in force for units/HEAD "
+                                        "(and its dense vectors when w < 1); idempotent")
+    unp.add_argument("--store", type=Path, required=True, help="store directory")
+    unp.add_argument("--emb-cache", type=Path, default=None,
+                     help="embedding cache directory (used only when w < 1)")
+    unp.set_defaults(fn=_units_pin)
+
+    def unit_tool(name: str, help: str, fn) -> argparse.ArgumentParser:
+        p = un_sub.add_parser(name, help=help, description=f"{help}. {NOT_A_BOUNDARY}")
+        p.add_argument("--store", type=Path, required=True, help="store directory")
+        p.add_argument("--as-of", default=None, metavar="YYYY-MM-DD",
+                       help="only units of documents in force on this date (default: "
+                            "superseded documents excluded)")
+        p.add_argument("--as", dest="as_user", default=None, metavar="USER",
+                       help=AS_HELP + NOT_A_BOUNDARY)
+        p.add_argument("--json", action="store_true", help="print the result as JSON")
+        p.set_defaults(fn=fn)
+        return p
+
+    def unit_limit(p: argparse.ArgumentParser, default: int) -> None:
+        p.add_argument("--limit", type=_positive, default=default,
+                       help=f"at most this many (default {default}, at most "
+                            f"{tools.UNIT_LIMIT_MAX})")
+
+    und = unit_tool("define", "every visible definition of a term (the define tool)",
+                    _units_define)
+    und.add_argument("term")
+    und.add_argument("--context", default=None, metavar="REF",
+                     help="a canonical ref or unit id: senses whose scope holds it rank first")
+    und.add_argument("--include-superseded", action="store_true",
+                     help="keep senses of superseded documents")
+    unr = unit_tool("rules", "rule cards for a query, or the cards of a rule id (the "
+                             "rule_lookup tool)", _units_rules)
+    unr.add_argument("query", nargs="?", default=None)
+    unr.add_argument("--rule-id", default=None, metavar="ID",
+                     help="'33 CFR 117.1081(a)(2)', '§117.1081(a)(2)' or a section "
+                          "('117.1081')")
+    unr.add_argument("--part", default=None, help="only this CFR part ('33 CFR 117')")
+    unr.add_argument("--include-superseded", action="store_true",
+                     help="keep cards of superseded documents")
+    unr.add_argument("--no-closure", action="store_true", help="leave out each card's closure")
+    unit_limit(unr, 10)
+    unp = unit_tool("procedures", "procedure catalog entries for a task, or one procedure "
+                                  "rendered (the procedure_lookup tool)", _units_procedures)
+    unp.add_argument("task", nargs="?", default=None)
+    unp.add_argument("--id", default=None, help="a procedure's unit id or canonical ref")
+    unp.add_argument("--view", choices=tools.PROCEDURE_VIEWS, default="catalog",
+                     help="catalog (default), or for --id: skill, mermaid or ir")
+    unit_limit(unp, 5)
+    unq = unit_tool("search", "units of any type for a query (the unit_search tool)",
+                    _units_search)
+    unq.add_argument("query")
+    unq.add_argument("--type", dest="types", action="append", default=None,
+                     choices=tools.UNIT_TYPES, help="only this unit type (repeatable)")
+    unit_limit(unq, 10)
+    gr = sub.add_parser("graph", help="the statement graph (Phase 5): build, stats and the "
+                                      "graph tools",
+                        description="The statement graph of the store's units/HEAD and "
+                                    "tables/HEAD, built by code: `build` writes a candidate "
+                                    "(graph/HEAD does not move), `stats` prints counts per "
+                                    "node kind and edge predicate, `promote` runs the graph "
+                                    "merge gate, `find`, `neighbors` and "
+                                    "`paths` run the graph tools (for debugging), "
+                                    "`export-tree`, `lint` and `facets` write, check and "
+                                    "report a view's navigation tree. "
+                                    + NOT_A_BOUNDARY)
+    gr_sub = gr.add_subparsers(dest="action", required=True)
+    grb = gr_sub.add_parser("build", help="build the graph by code as a candidate (graph/HEAD "
+                                          "does not move)")
+    grb.add_argument("--store", type=Path, required=True, help="store directory")
+    grb.add_argument("--since", default=None, metavar="GRAPH_ID",
+                     help="build incrementally from graph/HEAD, which must be GRAPH_ID: only "
+                          "the shards the documents added or removed since then reach are "
+                          "rebuilt")
+    grb.add_argument("--json", action="store_true", help="print the result as JSON")
+    grb.set_defaults(fn=_graph_build)
+    grm = gr_sub.add_parser("promote", help="the graph merge gate: run the dev items' plans on "
+                                            "graph/HEAD and on a candidate and promote it when "
+                                            "it has at most --max-flips flips")
+    grm.add_argument("--store", type=Path, required=True, help="store directory")
+    grm.add_argument("--candidate", required=True, metavar="ID", help="the candidate's graph id")
+    grm_gold = grm.add_mutually_exclusive_group()
+    grm_gold.add_argument("--gold", nargs="+", default=None, metavar="NAME",
+                          help="golden sets: gov-graph or research-graph (committed or local "
+                               "items), or a directory with items.jsonl or the file; their dev "
+                               "items are run")
+    grm_gold.add_argument("--draws", action="store_true",
+                          help="run the dev items of the unphrased draw of the store's corpus "
+                               "(before the golden set is phrased)")
+    grm.add_argument("--max-flips", type=_non_negative, default=0,
+                     help="dev items exact on HEAD that the candidate may answer otherwise "
+                          "(default 0)")
+    grm.add_argument("--json", action="store_true", help="print the result as JSON")
+    grm.set_defaults(fn=_graph_promote)
+    grs = gr_sub.add_parser("stats", help="nodes per kind and edges per predicate of a graph "
+                                          "(default: graph/HEAD)")
+    grs.add_argument("--store", type=Path, required=True, help="store directory")
+    grs.add_argument("--graph", default=None, metavar="ID", help="a graph id (default HEAD)")
+    grs.add_argument("--json", action="store_true", help="print the result as JSON")
+    grs.set_defaults(fn=_graph_stats)
+
+    def graph_tool(name: str, help: str, fn) -> argparse.ArgumentParser:
+        p = gr_sub.add_parser(name, help=help, description=f"{help}. {NOT_A_BOUNDARY}")
+        p.add_argument("--store", type=Path, required=True, help="store directory")
+        p.add_argument("--as-of", default=None, metavar="YYYY-MM-DD",
+                       help="only documents in force on this date, and edges valid then "
+                            "(default: superseded documents and ended edges excluded)")
+        p.add_argument("--include-superseded", action="store_true",
+                       help="keep superseded documents and ended edges")
+        p.add_argument("--known-at", type=_positive, default=None, metavar="N",
+                       help="read the edges as graph build N asserted them (default: the "
+                            "current build)")
+        p.add_argument("--as", dest="as_user", default=None, metavar="USER",
+                       help=AS_HELP + NOT_A_BOUNDARY)
+        p.add_argument("--json", action="store_true", help="print the result as JSON")
+        p.set_defaults(fn=fn)
+        return p
+
+    grf = graph_tool("find", "the nodes a name resolves to (the graph_find tool)", _graph_find)
+    grf.add_argument("text")
+    grf.add_argument("--kind", dest="kinds", action="append", default=None,
+                     help="only nodes of this kind (repeatable)")
+    grn = graph_tool("neighbors", "one typed hop from a node (the graph_neighbors tool)",
+                     _graph_neighbors)
+    grn.add_argument("node", help="a node id")
+    grn.add_argument("--predicate", dest="predicates", action="append", default=None,
+                     help="only edges of this predicate (repeatable)")
+    grn.add_argument("--direction", choices=tg_mod.DIRECTIONS, default="out")
+    grn.add_argument("--history", action="store_true", help="add the invalidated edges")
+    grn.add_argument("--cursor", default=None, help="the next cursor of the previous page")
+    grp = graph_tool("paths", "typed walks from a node (the graph_paths tool)", _graph_paths)
+    grp.add_argument("start", help="a node id")
+    grp.add_argument("--predicate", dest="predicates", action="append", required=True,
+                     help="a predicate (repeatable; ^name follows it backwards); without "
+                          "--end, hop i follows the i-th")
+    grp.add_argument("--end", default=None, help="a node id: every path to it instead")
+    grp.add_argument("--max-hops", type=_positive, default=tg_mod.MAX_HOPS,
+                     help=f"at most this many hops (default and most {tg_mod.MAX_HOPS})")
+    grp.add_argument("--cursor", default=None, help="the next cursor of the previous page")
+
+    def tree_cmd(name: str, help: str, fn, *, many: bool = False) -> argparse.ArgumentParser:
+        p = gr_sub.add_parser(name, help=help, description=f"{help}. {NOT_A_BOUNDARY}")
+        p.add_argument("--store", type=Path, required=True, help="store directory")
+        p.add_argument("--as-of", default=None, metavar="YYYY-MM-DD",
+                       help="only documents in force on this date (default: superseded "
+                            "documents excluded)")
+        p.add_argument("--include-superseded", action="store_true",
+                       help="keep superseded documents")
+        if many:
+            p.add_argument("--as", dest="as_users", action="append", default=None,
+                           metavar="USER", help="lint this user's view (repeatable; default: "
+                                                "one user of every view of the ACL directory, "
+                                                "or every document without ACL state). "
+                                                + AS_HELP + NOT_A_BOUNDARY)
+        else:
+            p.add_argument("--as", dest="as_user", default=None, metavar="USER",
+                           help=AS_HELP + NOT_A_BOUNDARY)
+        p.set_defaults(fn=fn)
+        return p
+
+    gre = tree_cmd("export-tree", "write one view's navigation tree to a directory (the "
+                   "files browse serves)", _graph_export_tree)
+    gre.add_argument("--out", type=Path, required=True, help="an empty or absent directory")
+    grl = tree_cmd("lint", "check the navigation tree of every view (N1: index sizes, links, "
+                   "reachability, no hidden title)", _graph_lint, many=True)
+    grl.add_argument("--json", action="store_true", help="print the result as JSON")
+    grc = tree_cmd("facets", "the coherence of each candidate facet in a view (F1, P16)",
+                   _graph_facets)
+    grc.add_argument("--json", action="store_true", help="print the result as JSON")
+    bd = sub.add_parser("bindings", help="the rule bindings (Phase 4): build, promote and "
+                                         "show", description="Rule bindings of a gov store: "
+                        "`build` writes candidates (compiled, tested, analysed; needs the "
+                        "[analysis] extra), `adr units review` signs them off, `promote` moves "
+                        "bindings/HEAD, `show` prints a set. " + NOT_A_BOUNDARY)
+    bd_sub = bd.add_subparsers(dest="action", required=True)
+    bdb = bd_sub.add_parser("build", help="compile the cached enrichment into candidate bindings, "
+                                          "test them, compare the agreement set with the "
+                                          "reference on the grid, and analyse them (z3)")
+    bdb.add_argument("--store", type=Path, required=True, help="store directory")
+    bdb.add_argument("--facts", metavar="ID", required=True,
+                     help="the Phase 3 second-pass facts id the reference evaluator reads "
+                          "(preflight C5)")
+    bdb.add_argument("--units", metavar="ID", default=None,
+                     help="the units build whose rule cards the bindings cite (default "
+                          "units/HEAD; preflight C6)")
+    bdb.add_argument("--generator", metavar="PROFILE", default="claude_code_sonnet",
+                     help="model profile of the enrichment replies (default claude_code_sonnet)")
+    bdb.add_argument("--max-calls", type=_non_negative, required=True,
+                     help="model calls the enrichment may make; 0 reads cached replies only")
+    bdb.set_defaults(fn=_bindings_build)
+    bdp = bd_sub.add_parser("promote", help="move bindings/HEAD to a set whose every binding "
+                                            "verifies and is signed off")
+    bdp.add_argument("--store", type=Path, required=True, help="store directory")
+    bdp.add_argument("--bindings", metavar="ID", required=True, help="the bindings id")
+    bdp.set_defaults(fn=_bindings_promote)
+    bds = bd_sub.add_parser("show", help="a bindings manifest (default: bindings/HEAD)")
+    bds.add_argument("--store", type=Path, required=True, help="store directory")
+    bds.add_argument("--bindings", metavar="ID", default=None,
+                     help="a bindings id (default HEAD)")
+    bds.add_argument("--json", action="store_true", help="print the manifest as JSON")
+    bds.set_defaults(fn=_bindings_show)
+    gt = sub.add_parser("gate", help="the gate (Phase 4): serve, replay and verify its log",
+                        description="`serve` runs the out-of-process gate (Phase 4 §12.6) on a "
+                        "Unix socket with the HMAC key on an inherited file descriptor; "
+                        "`verify` checks a decision log's hash chain and that every line "
+                        "carries a rule id and version (G1); `replay` re-evaluates every "
+                        "line against the store (G3). " + NOT_A_BOUNDARY)
+    gt_sub = gt.add_subparsers(dest="action", required=True)
+    gts = gt_sub.add_parser("serve", help="run the gate until terminated")
+    gate_server.add_arguments(gts)
+    gts.set_defaults(fn=_gate_serve)
+    gtv = gt_sub.add_parser("verify", help="verify a decision log (hash chain, G1)")
+    gtv.add_argument("--log", type=Path, required=True, metavar="DIR",
+                     help="the log directory (gate.jsonl) or the log file")
+    gtv.add_argument("--lines", type=int, default=None, metavar="N",
+                     help="the number of lines the log must hold (detects deleted tail lines)")
+    gtv.set_defaults(fn=_gate_verify)
+    gtr = gt_sub.add_parser("replay", help="replay every line of a decision log (G3)")
+    gtr.add_argument("--store", type=Path, required=True, help="store directory")
+    gtr.add_argument("--log", type=Path, required=True, metavar="DIR",
+                     help="the log directory (gate.jsonl) or the log file")
+    gtr.set_defaults(fn=_gate_replay)
     tl = sub.add_parser("tools", help="the tool catalog (Phase 2): tool records as data")
     tl_sub = tl.add_subparsers(dest="action", required=True)
     ti = tl_sub.add_parser("ingest", help="add the tools of one source to a store's tool "

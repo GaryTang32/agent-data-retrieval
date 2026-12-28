@@ -1,0 +1,149 @@
+{
+  "a": {
+    "graph": null,
+    "run": "agent-graph-flat-test-20261218T050731",
+    "system": "flat",
+    "system_config_sha256": null
+  },
+  "b": {
+    "graph": null,
+    "run": "agent-graph-graph-test-20261218T044538",
+    "system": "graph",
+    "system_config_sha256": null
+  },
+  "by_stratum": {
+    "cap_bound": {
+      "headline": "exact",
+      "metrics": {
+        "exact": {
+          "ci": [
+            -0.47297297297297297,
+            -0.17567567567567569
+          ],
+          "diff": -0.32432432432432434,
+          "mean_a": 0.6486486486486487,
+          "mean_b": 0.32432432432432434,
+          "n": 74
+        },
+        "f1": {
+          "ci": [
+            -0.4308437283437283,
+            -0.15539269289269295
+          ],
+          "diff": -0.29418329418329414,
+          "mean_a": 0.7006435006435007,
+          "mean_b": 0.4064602064602065,
+          "n": 74
+        },
+        "tokens": {
+          "ci": [
+            -13462.480743243243,
+            -7497.983783783784
+          ],
+          "diff": -10288.121621621622,
+          "mean_a": 30440.216216216217,
+          "mean_b": 20152.094594594593,
+          "n": 74
+        }
+      },
+      "n_items": 74,
+      "set": "G cap_bound",
+      "tokens": {
+        "median_a": 26074.5,
+        "median_b": 17794.5,
+        "ratio": 0.6824483690962434
+      }
+    },
+    "within_caps": {
+      "headline": "exact",
+      "metrics": {
+        "exact": {
+          "ci": [
+            -0.4375,
+            -0.1875
+          ],
+          "diff": -0.3125,
+          "mean_a": 0.84375,
+          "mean_b": 0.53125,
+          "n": 64
+        },
+        "f1": {
+          "ci": [
+            -0.47239583333333335,
+            -0.2453125
+          ],
+          "diff": -0.3567708333333333,
+          "mean_a": 0.9098958333333333,
+          "mean_b": 0.553125,
+          "n": 64
+        },
+        "tokens": {
+          "ci": [
+            -7480.000390625,
+            -4526.175
+          ],
+          "diff": -5981.390625,
+          "mean_a": 23602.015625,
+          "mean_b": 17620.625,
+          "n": 64
+        }
+      },
+      "n_items": 64,
+      "set": "G within_caps",
+      "tokens": {
+        "median_a": 23968.0,
+        "median_b": 17574.0,
+        "ratio": 0.7332276368491322
+      }
+    }
+  },
+  "difference": "b - a",
+  "format": "p5-compare@1",
+  "headline": "exact",
+  "l5_items": false,
+  "margin": 0.02,
+  "metrics": {
+    "exact": {
+      "ci": [
+        -0.42028985507246375,
+        -0.21739130434782608
+      ],
+      "diff": -0.3188405797101449,
+      "mean_a": 0.7391304347826086,
+      "mean_b": 0.42028985507246375,
+      "n": 138
+    },
+    "f1": {
+      "ci": [
+        -0.415628586389456,
+        -0.22902819402819408
+      ],
+      "diff": -0.32320939929635584,
+      "mean_a": 0.797688060731539,
+      "mean_b": 0.4744786614351832,
+      "n": 138
+    },
+    "tokens": {
+      "ci": [
+        -10196.134601449276,
+        -6611.41829710145
+      ],
+      "diff": -8290.797101449276,
+      "mean_a": 27268.876811594204,
+      "mean_b": 18978.079710144928,
+      "n": 138
+    }
+  },
+  "n_items": 138,
+  "resamples": 10000,
+  "seed": 20261108,
+  "set": "G",
+  "source": "agent",
+  "split": "test",
+  "stratification": "the user's stratification (Task 15), pre-registered before the test run: within_caps when the item's plan answers it from what the graph arm is shown within G_MAX_CALLS replies, else cap_bound; reported beside K2 and L1, which read every test item (P25)",
+  "tokens": {
+    "median_a": 24291.5,
+    "median_b": 17696.0,
+    "ratio": 0.7284852726262273
+  }
+}

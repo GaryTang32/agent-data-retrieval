@@ -269,3 +269,62 @@ def test_claude_code_full_model_id_is_subscription_billed_not_api_priced():
     sub = Completion("x", 1_000_000, 0, "claude-sonnet-5-5", 0.1, False, provider="claude_code")
     api = Completion("x", 1_000_000, 0, "claude-sonnet-5-5", 0.1, False, provider="anthropic")
     assert cost_usd(sub, prices) == 0.0 and cost_usd(api, prices) == 3.0
+
+
+# -- a model refusal is the one input rejection of this adapter (P21, narrowed in Phase 5) -------
+
+def refusal(rc=1, **over):
+    env = {"stop_reason": "refusal", "is_error": rc != 0, "result": None} | over
+    return rc, envelope(**{"text": env.pop("result"), **env}), ""
+
+
+@pytest.mark.parametrize("outcome", [
+    refusal(),                                                   # exit 1, no result
+    refusal(result="API Error: unable to respond to this request"),
+    refusal(rc=0, is_error=True),
+    refusal(rc=0, result="partial text"),                        # exit 0, success-shaped
+])
+def test_a_refusal_is_one_attempt_and_an_input_rejection(tmp_path, sleeps, outcome):
+    fake, attempts = FakeRunner(outcome), []
+    cl = client(tmp_path, fake)
+    with pytest.raises(llm.InputRejected, match="stop_reason refusal"):
+        cl.complete("s", "u", max_tokens=5, before_attempt=lambda: attempts.append(1))
+    assert len(fake.calls) == len(attempts) == 1 and sleeps == []
+    assert not any(tmp_path.rglob("*.json"))                     # not asked to store it
+
+
+def test_a_refusal_is_stored_with_cache_failures_and_replays_without_a_call(tmp_path, sleeps):
+    fake = FakeRunner(refusal())
+    with pytest.raises(llm.CachedFailure) as first:
+        client(tmp_path, fake).complete("s", "u", max_tokens=5, cache_failures=True)
+    assert isinstance(first.value.__cause__, llm.InputRejected)
+    again, none = client(tmp_path, FakeRunner()), []
+    assert again.is_cached("s", "u", max_tokens=5, cache_failures=True)
+    with pytest.raises(llm.CachedFailure) as second:
+        again.complete("s", "u", max_tokens=5, cache_failures=True,
+                       before_attempt=lambda: none.append(1))
+    assert str(second.value) == str(first.value) and none == [] and len(fake.calls) == 1
+
+
+@pytest.mark.parametrize("stop_reason", ["end_turn", "refusal"])
+@pytest.mark.parametrize("rc", [0, 1])
+@pytest.mark.parametrize("text", ["You've hit your weekly limit \u00b7 resets 5pm",
+                                  "You've hit your cap"])
+def test_a_usage_limit_is_never_stored_as_a_refusal(tmp_path, sleeps, stop_reason, rc, text):
+    out = (rc, envelope(text, stop_reason=stop_reason, is_error=rc != 0), "")
+    cl = client(tmp_path, FakeRunner(out, out), max_retries=1)
+    with pytest.raises(llm.RetriesExhausted) as e:
+        cl.complete("s", "u", max_tokens=5, cache_failures=True)
+    if rc == 0 or "resets" in text:
+        assert isinstance(e.value.__cause__, llm.RateLimitedError)
+    assert len(cl._runner.calls) == 2 and not any(tmp_path.rglob("*.json"))
+
+
+@pytest.mark.parametrize("bad", [(1, "", "boom"), (1, envelope("overloaded", is_error=True), ""),
+                                 (1, "[]", ""), (1, envelope(None, stop_reason=None), "")])
+def test_other_failures_are_still_retried_and_never_stored(tmp_path, sleeps, bad):
+    fake = FakeRunner(bad, bad, bad)
+    with pytest.raises(llm.RetriesExhausted):
+        client(tmp_path, fake, max_retries=2).complete("s", "u", max_tokens=5,
+                                                       cache_failures=True)
+    assert len(fake.calls) == 3 and sleeps == [1, 2] and not any(tmp_path.rglob("*.json"))

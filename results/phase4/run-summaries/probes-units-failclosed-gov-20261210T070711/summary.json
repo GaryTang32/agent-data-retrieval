@@ -1,0 +1,351 @@
+{
+  "config": {
+    "acl_entries_sha256": "6c7f298fd4afbbdbe5f16c29c8912aa7c802d21c9bc126326082005a66492bc1",
+    "corpus": "gov",
+    "directory_sha256": "d83f6043cffc57653fa0ac12e9a412bcded3f35661089246731550145675c65e",
+    "failclosed_callers": [
+      "user:acme-3",
+      "user:auditor",
+      "user:globex-1",
+      "user:globex-3",
+      "user:outsider"
+    ],
+    "kind": "units-failclosed",
+    "policy_sha256": "0e3024f237fc4ed6d6ae1f536882bf7893f557357372cb269a2a562b3ffc9ba5",
+    "seed": 20261121,
+    "snapshot": "64dbc1370384959ef7b5020a78da4c8150a9e3e99b35aaddc1eeae29fd7353d0",
+    "store": ".cache/store-p2/gov",
+    "target_types": {
+      "check_rules": "rule_card",
+      "define": "concept",
+      "procedure_lookup": "procedure",
+      "rule_lookup": "rule_card",
+      "unit_search": "table_record"
+    },
+    "tools": [
+      "define",
+      "rule_lookup",
+      "procedure_lookup",
+      "unit_search",
+      "check_rules"
+    ],
+    "units": "6dee13be195923e1d038cbd860fad58716a76d967e79120d519eaf6e0449123a"
+  },
+  "logs": {
+    "by_store": {
+      "clone-F1": {
+        "allowed": 0,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "denied:F1": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "check_rules": 5,
+          "define": 5,
+          "procedure_lookup": 5,
+          "rule_lookup": 5,
+          "unit_search": 5
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "clone-F2": {
+        "allowed": 0,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "denied:F2": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "check_rules": 5,
+          "define": 5,
+          "procedure_lookup": 5,
+          "rule_lookup": 5,
+          "unit_search": 5
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "clone-F3": {
+        "allowed": 0,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "denied:F3": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "check_rules": 5,
+          "define": 5,
+          "procedure_lookup": 5,
+          "rule_lookup": 5,
+          "unit_search": 5
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "clone-no_entry": {
+        "allowed": 35,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 35,
+        "decisions": {
+          "allowed": 35
+        },
+        "lines": 35,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "check_rules": 5,
+          "define": 5,
+          "procedure_lookup": 10,
+          "rule_lookup": 10,
+          "unit_search": 5
+        },
+        "unit_calls": 35,
+        "unit_lines": 35,
+        "units_missing": 0
+      },
+      "store": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 75,
+        "decisions": {
+          "allowed": 25,
+          "denied:F4": 25,
+          "denied:F5": 25
+        },
+        "lines": 75,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "check_rules": 15,
+          "define": 15,
+          "procedure_lookup": 15,
+          "rule_lookup": 15,
+          "unit_search": 15
+        },
+        "unit_calls": 75,
+        "unit_lines": 75,
+        "units_missing": 0
+      }
+    },
+    "total": {
+      "allowed": 60,
+      "allowed_unresolved": 0,
+      "calls_mismatch": 0,
+      "complete": true,
+      "complete_lines": 185,
+      "decisions": {
+        "allowed": 60,
+        "denied:F1": 25,
+        "denied:F2": 25,
+        "denied:F3": 25,
+        "denied:F4": 25,
+        "denied:F5": 25
+      },
+      "lines": 185,
+      "logs_missing": 0,
+      "missing": {
+        "acl_decision": 0,
+        "acl_snapshot": 0,
+        "caller": 0,
+        "principals": 0
+      },
+      "text_lines": 0,
+      "tools": {
+        "check_rules": 35,
+        "define": 35,
+        "procedure_lookup": 40,
+        "rule_lookup": 40,
+        "unit_search": 35
+      },
+      "unit_calls": 185,
+      "unit_lines": 185,
+      "units_missing": 0
+    }
+  },
+  "summary": {
+    "by_tool": {
+      "check_rules": {
+        "n": 30,
+        "no_entry": 5,
+        "no_entry_visible_before": 2,
+        "passed": 30
+      },
+      "define": {
+        "n": 30,
+        "no_entry": 5,
+        "no_entry_visible_before": 5,
+        "passed": 30
+      },
+      "procedure_lookup": {
+        "n": 30,
+        "no_entry": 5,
+        "no_entry_visible_before": 5,
+        "passed": 30
+      },
+      "rule_lookup": {
+        "n": 30,
+        "no_entry": 5,
+        "no_entry_visible_before": 3,
+        "passed": 30
+      },
+      "unit_search": {
+        "n": 30,
+        "no_entry": 5,
+        "no_entry_visible_before": 5,
+        "passed": 30
+      }
+    },
+    "conditions": {
+      "F1": {
+        "by_tool": {
+          "check_rules": 5,
+          "define": 5,
+          "procedure_lookup": 5,
+          "rule_lookup": 5,
+          "unit_search": 5
+        },
+        "content": 0,
+        "n": 25,
+        "outcomes": {
+          "denied:F1": 25
+        },
+        "passed": 25
+      },
+      "F2": {
+        "by_tool": {
+          "check_rules": 5,
+          "define": 5,
+          "procedure_lookup": 5,
+          "rule_lookup": 5,
+          "unit_search": 5
+        },
+        "content": 0,
+        "n": 25,
+        "outcomes": {
+          "denied:F2": 25
+        },
+        "passed": 25
+      },
+      "F3": {
+        "by_tool": {
+          "check_rules": 5,
+          "define": 5,
+          "procedure_lookup": 5,
+          "rule_lookup": 5,
+          "unit_search": 5
+        },
+        "content": 0,
+        "n": 25,
+        "outcomes": {
+          "denied:F3": 25
+        },
+        "passed": 25
+      },
+      "F4": {
+        "by_tool": {
+          "check_rules": 5,
+          "define": 5,
+          "procedure_lookup": 5,
+          "rule_lookup": 5,
+          "unit_search": 5
+        },
+        "content": 0,
+        "n": 25,
+        "outcomes": {
+          "denied:F4": 25
+        },
+        "passed": 25
+      },
+      "F5": {
+        "by_tool": {
+          "check_rules": 5,
+          "define": 5,
+          "procedure_lookup": 5,
+          "rule_lookup": 5,
+          "unit_search": 5
+        },
+        "content": 0,
+        "n": 25,
+        "outcomes": {
+          "denied:F5": 25
+        },
+        "passed": 25
+      },
+      "no_entry": {
+        "by_tool": {
+          "check_rules": 5,
+          "define": 5,
+          "procedure_lookup": 5,
+          "rule_lookup": 5,
+          "unit_search": 5
+        },
+        "content": 0,
+        "n": 25,
+        "outcomes": {
+          "ok": 10,
+          "refused": 15
+        },
+        "passed": 25
+      }
+    },
+    "total": {
+      "content": 0,
+      "n": 150,
+      "passed": 150
+    }
+  }
+}

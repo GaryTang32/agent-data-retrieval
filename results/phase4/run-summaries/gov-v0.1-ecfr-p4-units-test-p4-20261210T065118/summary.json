@@ -1,0 +1,112 @@
+{
+  "config": {
+    "budget": 2000,
+    "caller": "user:auditor",
+    "corpus": "gov",
+    "depth": 100,
+    "finished": "2026-12-10T06:51:59.567235+00:00",
+    "format": "p4-retrieval@1",
+    "golden": "gov-v0.1-ecfr",
+    "golden_file": "golden/gov/v0.2/items.jsonl",
+    "golden_sha256": "cbde21316295bed32ce2a264fa3e57febd7b14a4b12a9145b8b4a9e2994bc017",
+    "hit_k": 5,
+    "kind": "rule",
+    "n_items": 141,
+    "run_id": "gov-v0.1-ecfr-p4-units-test-p4-20261210T065118",
+    "secondary": {
+      "ecfr_evidence": {
+        "dev": 29,
+        "test": 164
+      },
+      "no_provision": {
+        "dev": 2,
+        "test": 23
+      }
+    },
+    "split": "test",
+    "started": "2026-12-10T06:51:18.390831+00:00",
+    "store": ".cache/store-p2/gov",
+    "store_snapshot": "64dbc1370384959ef7b5020a78da4c8150a9e3e99b35aaddc1eeae29fd7353d0",
+    "system": "p4-units",
+    "system_config": {
+      "as_of_applied": true,
+      "caller": "user:auditor",
+      "unit_index": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "units": "6dee13be195923e1d038cbd860fad58716a76d967e79120d519eaf6e0449123a"
+    },
+    "unit_depth": 100,
+    "wall_clock_s": 41.2
+  },
+  "summary": {
+    "by_part": {
+      "33 CFR 117": {
+        "closure_recall": null,
+        "mrr": 0.23809523809523808,
+        "n": 21,
+        "n_defined": {
+          "closure_recall": 0,
+          "mrr": 21,
+          "recall": 21,
+          "recall@10": 21,
+          "tokens": 21,
+          "tokens@10": 21
+        },
+        "recall": 0.21164021164021166,
+        "recall@10": 0.20105820105820107,
+        "tokens": 2000.0,
+        "tokens@10": 799.952380952381
+      },
+      "33 CFR 165": {
+        "closure_recall": null,
+        "mrr": 0.2696537361207631,
+        "n": 62,
+        "n_defined": {
+          "closure_recall": 0,
+          "mrr": 62,
+          "recall": 62,
+          "recall@10": 62,
+          "tokens": 62,
+          "tokens@10": 62
+        },
+        "recall": 0.3277073732718894,
+        "recall@10": 0.3277073732718894,
+        "tokens": 2000.0,
+        "tokens@10": 2190.9193548387098
+      },
+      "47 CFR 73": {
+        "closure_recall": null,
+        "mrr": 0.3346766978232495,
+        "n": 58,
+        "n_defined": {
+          "closure_recall": 0,
+          "mrr": 58,
+          "recall": 58,
+          "recall@10": 58,
+          "tokens": 58,
+          "tokens@10": 58
+        },
+        "recall": 0.3350574712643678,
+        "recall@10": 0.3364942528735632,
+        "tokens": 2000.0,
+        "tokens@10": 3368.6724137931033
+      }
+    },
+    "pooled": {
+      "closure_recall": null,
+      "mrr": 0.2917005681789772,
+      "n": 141,
+      "n_defined": {
+        "closure_recall": 0,
+        "mrr": 141,
+        "recall": 141,
+        "recall@10": 141,
+        "tokens": 141,
+        "tokens@10": 141
+      },
+      "recall": 0.31344421929528316,
+      "recall@10": 0.31245919171451086,
+      "tokens": 2000.0,
+      "tokens@10": 2468.2198581560283
+    }
+  }
+}

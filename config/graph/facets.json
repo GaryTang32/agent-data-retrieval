@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "description": "Candidate facets of the navigation tree per corpus (Phase 5 spec §9.2, P16), in the order the tree tries them: the first facet coherent in a scope splits it. A facet is used only where it passes coherence (at least 90% of the scope's documents non-null; 2 to 50 values; no value on more than 80% of them; values mutually exclusive unless `multi` declares the facet multi-valued). Values are read by code from metadata already stored (`adr_store.graph.facets`).",
+  "corpora": {
+    "gov": [
+      {"name": "doc_type", "multi": false, "source": "applicability envelope status (codified, final_rule, temporary_rule, proposed_rule, notice, guidance); the FR document type when a document has none"},
+      {"name": "cfr_part", "multi": true, "source": "eCFR document URI (title and part); Phase 3 fr_documents.cfr_parts"},
+      {"name": "subpart", "multi": true, "source": "eCFR section elements titled 'Subpart X'"},
+      {"name": "agency", "multi": false, "source": "applicability envelope issuer"},
+      {"name": "year", "multi": false, "source": "Phase 3 fr_documents.year (publication); else the envelope's valid_from year"}
+    ],
+    "research": [
+      {"name": "topic", "multi": true, "source": "Phase 3 papers.topic and also_in_list of the manifest rows whose local_file is the document"},
+      {"name": "venue", "multi": false, "source": "Phase 3 papers.venue of those rows"},
+      {"name": "year", "multi": false, "source": "Phase 3 papers.year of those rows"},
+      {"name": "group", "multi": false, "source": "Phase 3 papers.research of those rows; the folder under research_notes/; the file name of a report under reports/"}
+    ],
+    "bench": [
+      {"name": "source_system", "multi": false, "source": "the 'Source: <system>' line of the rendered document"},
+      {"name": "channel", "multi": false, "source": "the title (a Slack channel) of a document whose source system is slack"}
+    ]
+  }
+}

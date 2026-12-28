@@ -1,0 +1,29 @@
+{
+  "bounds": {
+    "median": 2.0,
+    "p95": 3.0
+  },
+  "clock": "wall clock of each item's ranking (time.perf_counter), the system and its references in one process; latency only, never in T2",
+  "format": "p5-latency@1",
+  "golden": "gov-rules",
+  "n_items": 81,
+  "references": {
+    "p4-unit-search": {
+      "acceptable": true,
+      "median_ratio": 1.0796908059078785,
+      "p95_ratio": 1.1414796266743308,
+      "seconds": {
+        "median": 0.1357209640009387,
+        "p95": 0.16604689700034214
+      }
+    }
+  },
+  "runs": 3,
+  "samples": 243,
+  "seconds": {
+    "median": 0.14653667700076767,
+    "p95": 0.18953914999838162
+  },
+  "split": "test",
+  "system": "p5-pages"
+}

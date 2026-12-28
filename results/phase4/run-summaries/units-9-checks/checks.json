@@ -1,0 +1,113 @@
+{
+ "criteria": {
+  "D1_replays": "66 of 66 identical, each handle naming the units",
+  "S1": {
+   "equivalence": "1,000 of 1,000 (gov 500, bench 500; 20 views each)",
+   "leaks": "0 of 400 (gov 300, bench 100)",
+   "mcp_leg": "0 leaks of 60 (gov 46, bench 14)"
+  },
+  "S2": {
+   "failclosed": "120 of 120 on the four read tools (check_rules: Task 22)",
+   "failclosed_no_entry_visible_before": {
+    "define": "5 of 5",
+    "procedure_lookup": "5 of 5",
+    "rule_lookup": "3 of 5",
+    "unit_search": "5 of 5"
+   },
+   "log_scan": "100% complete in every set"
+  },
+  "U1": {
+   "define_probes": "12,242 correct of 12,242 (gov 4,226, bench 1,071, research 6,945)",
+   "hidden_senses": 0,
+   "oracle": "unit-id contexts judged by an independent reading of spec section 7 (place_of, holds, BREADTH)",
+   "unit_id_context_probes": {
+    "by_context_type": {
+     "concept": 1205,
+     "faq": 3,
+     "procedure": 30,
+     "rule_card": 324,
+     "table_record": 118
+    },
+    "by_corpus": {
+     "bench": 103,
+     "gov": 844,
+     "research": 733
+    },
+    "correct": 1680,
+    "n": 1680,
+    "order_differs_from_no_context": 1077,
+    "would_fail_the_pre_fix_reading": 816
+   }
+  },
+  "U2": {
+   "all_versions": "3,337 of 3,386 (98.55%)",
+   "newest": "1,123 of 1,138 (98.68%)",
+   "threshold": 0.99,
+   "unresolved_listed": "every one, with its reason, in results.json",
+   "verdict": "fail"
+  },
+  "U3": {
+   "names_unique_across_corpora": true,
+   "procedures": "171 of 171 (gov 101, bench 70)"
+  },
+  "applicability": "255 of 255 (5 default, 250 as_of over 50 dates)"
+ },
+ "determinism": {
+  "identical": 13,
+  "probe_sets": 13,
+  "sets": [
+   "units-procedures gov",
+   "units-procedures bench",
+   "units-closure gov",
+   "units-define gov",
+   "units-define bench",
+   "units-define research",
+   "units-applicability gov",
+   "units-failclosed gov",
+   "units-leak gov",
+   "units-leak bench",
+   "units-equivalence gov",
+   "units-equivalence bench",
+   "units-mcp gov (with bench)"
+  ]
+ },
+ "heads_unchanged": {
+  "bench units": "d50f23029eed",
+  "gov tables": "fec2a2b12e31",
+  "gov units": "3fae4bc9cd7b",
+  "research units": "a2e70511c9c5"
+ },
+ "llm_cache_files": {
+  "after": 12010,
+  "before": 12010
+ },
+ "model_cli_invocations": 0,
+ "note": "Task 9 with fix round 1 (unit-id contexts in define, review minors): no model calls. Every probe set ran twice, each command in a fresh process (passes A2 and B2), after fresh `adr acl sync` runs; each pass rebuilt every unit reference store afresh. probes.json, results.json, summary.json and summary.md compared byte for byte (per-item files not committed: runs/phase4-task9/). Only provenance.json (ACL snapshot ids and sequences, how each reference came about) differs. The committed summaries are pass A2's.",
+ "read_only_stores_sha256": {
+  "after": "923ca5f71744",
+  "before": "923ca5f71744",
+  "of": "sorted path, size and mtime of every file under .cache/store and .cache/index"
+ },
+ "task_2b": {
+  "ruling": "P47: restricted-opening phrases in the exemption lexicon; gov units rebuilt and units/HEAD re-promoted by the pre-gold reset (a405942225cb -> 3fae4bc9cd7b)",
+  "rerun": "units-closure, units-define, units-applicability, units-failclosed, units-leak, units-equivalence, units-procedures and units-mcp (with bench) on gov, twice each in fresh processes, on a private copy of .cache/store-p2/gov (ACL synced on the copy only, access entries 053acb4a6d76); probes.json, results.json, summary.json and summary.md byte-identical between the passes in 8 of 8 sets (provenance.json aside); the committed gov summaries are the first pass, store path written as <private copy of .cache/store-p2/gov>",
+  "changes": {
+   "rule_cards": "10,577 -> 10,719 (newest 3,479 -> 3,527)",
+   "gov_units": "16,317 -> 16,459",
+   "leak_reference_units": "103,997 -> 104,849",
+   "equivalence_rule_lookup_refused_alike": "22 -> 32",
+   "define_unit_context_types_gov": "rule_card 325 -> 324, table_record 82 -> 83",
+   "mcp_gov_view_units": "+142 in each of the 6 gov views that see 33 CFR 117 (11,497 -> 11,639, ...); other views unchanged"
+  },
+  "unchanged": "leaks 0/300, equivalence 500/500, fail closed 120/120, applicability 255/255, U1 gov 4,226/4,226 with 0 hidden senses, U2 98.55% / 98.68% (fail), U3 gov 101/101, MCP leg 0 leaks of 60 and 66 of 66 handle replays identical (on a private copy of .cache/store-p2/bench too, ACL synced on the copy only, access entries e1ca0a6ae0f1)",
+  "not_rerun": "bench and research sets (no eCFR documents)",
+  "llm_cache_files": {
+   "before": 12010,
+   "after": 12010
+  },
+  "read_only_stores_sha256": {
+   "before": "923ca5f71744",
+   "after": "923ca5f71744"
+  }
+ }
+}

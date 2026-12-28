@@ -17,7 +17,12 @@ records as `as_of`),
 Tuning (dev split, nDCG@10 of metrics version 2 over evidence groups): `baseline-linear` and
 `p1-struct` tune the fusion weight; `p1-struct-bc` tunes `w_bc` in {0, 1, 2, 3} with the
 fusion weight; `p1-struct-bc-rr` is tuned exactly as `p1-struct-bc` (without the reranker) and
-then reranks. Ties keep the smallest `w_bc`, then the smallest weight.
+then reranks. Ties keep the smallest `w_bc`, then the smallest weight. Built with `items`
+None (the corpus's golden items file is missing: Phase 4 ruling P56), a Phase 1 system tunes
+nothing: it takes the `w_bc` and `w` recorded for it in `PHASE1_TUNING`
+(config/phase1_tuning.json, copied from the corpus's committed Phase 1 dev run), its tuning
+record says so (`source: "recorded"`, `recorded_run`), and its store snapshot and fingerprint
+must equal the recorded run's. No entry is a `RunError`.
 
 With `lexical_only=True` a system keeps only its BM25 channel (no embedding, no reranker; a
 Phase 1 system still tunes `w_bc` on BM25 alone): a cheap diagnostic, recorded as such in the
@@ -338,6 +343,9 @@ def _store_system(name: str):
               config: dict, *, rebuild: bool = False, lexical_only: bool = False) -> StoreSystem:
         from adr_store.retrieval import Settings, StoreIndex
 
+        # no golden items: the recorded Phase 1 tuning (Phase 4 P56), looked up before any
+        # index work so that a corpus with no entry is refused at once
+        entry = recorded_tuning(corpus, name, lexical_only) if items is None else None
         store, _ = ensure_store(corpus, loaded, config)
         base_settings = Settings(w_bc=0, prefix=spec.prefix)
         if lexical_only:
@@ -365,19 +373,82 @@ def _store_system(name: str):
             else:
                 index, source = StoreIndex.build(store, base_settings, cache), "built"
                 index.save(d)
-        w_bc, w, tuning = tune_store(index, items, groups, name,
-                                     W_BC_GRID if spec.tune_w_bc else (0,))
+        if entry is not None:
+            w_bc, w = entry["w_bc"], entry["w"]
+            tuning = {**entry["tuning"], "source": "recorded", "ruling": "P56",
+                      "recorded_in": runner._display_path(PHASE1_TUNING),
+                      "recorded_run": entry["run"]}
+        else:
+            w_bc, w, tuning = tune_store(index, items, groups, name,
+                                         W_BC_GRID if spec.tune_w_bc else (0,))
         reranker = _loaded_reranker(config, name) if spec.rerank and not lexical_only else None
         index = index.with_settings(w_bc=w_bc, rerank=reranker is not None, reranker=reranker)
+        if entry is not None:
+            _check_recorded_index(entry, index, name, corpus)
         return StoreSystem(name, index, w, source, store.path, tuning)
 
     return build
+
+
+PHASE1_TUNING = runner.REPO_ROOT / "config" / "phase1_tuning.json"
+
+
+def recorded_tuning(corpus: str, name: str, lexical_only: bool = False) -> dict:
+    """The entry of `PHASE1_TUNING` for system `name` on `corpus` (Phase 4 ruling P56): the
+    `w_bc` and `w` its Phase 1 tuning gave, the run they were copied from (`run`), that run's
+    store snapshot, fingerprint and tuning record. Used only when the corpus's golden items
+    file is missing; no entry (or no file) is a `RunError`, and so is a lexical-only build
+    (the recorded runs are full ones)."""
+    golden = runner._display_path(runner.golden_items_path(corpus))
+    if lexical_only:
+        raise runner.RunError(
+            f"{golden}: golden set not found, and a lexical-only {name} has no recorded tuning "
+            f"(the recorded Phase 1 runs are full ones; ruling P56)\nfix: restore the golden "
+            f"set, or build the full system")
+    try:
+        recorded = json.loads(PHASE1_TUNING.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        recorded = {}
+    except ValueError as e:
+        raise runner.RunError(f"{runner._display_path(PHASE1_TUNING)}: not valid JSON ({e})"
+                              f"\nfix: restore the file from git") from e
+    try:
+        entry = recorded.get("systems", {}).get(name, {}).get(corpus)
+    except AttributeError as e:
+        raise runner.RunError(f"{runner._display_path(PHASE1_TUNING)}: malformed ({e})\nfix: "
+                              f"restore the file from git") from e
+    if entry is None:
+        raise runner.RunError(
+            f"{golden}: golden set not found, and {runner._display_path(PHASE1_TUNING)} "
+            f"records no {name} tuning of {corpus} to use instead (ruling P56)\nfix: restore "
+            f"the golden set (`adr-eval golden {corpus} --gen`)")
+    missing = [k for k in ("w_bc", "w", "run", "tuning", "store_snapshot", "fingerprint")
+               if k not in entry]
+    if missing:
+        raise runner.RunError(
+            f"{runner._display_path(PHASE1_TUNING)}: the {name} entry of {corpus} lacks "
+            f"{', '.join(missing)}\nfix: restore the file from git")
+    return entry
+
+
+def _check_recorded_index(entry: dict, index, name: str, corpus: str) -> None:
+    """The recorded weights reproduce the measured reference only on the index it was
+    measured on: a store snapshot or fingerprint other than the recorded run's is refused."""
+    got = {"store_snapshot": index.snapshot, "fingerprint": index.fingerprint}
+    differ = [f"{k} {str(entry.get(k))[:12]} recorded, {got[k][:12]} built" for k in got
+              if entry.get(k) != got[k]]
+    if differ:
+        raise runner.RunError(
+            f"{entry['run']}: the recorded {name} tuning of {corpus} is of another index: "
+            f"{'; '.join(differ)}\nfix: restore the Phase 1 store and index the run was made "
+            f"with, or the golden set")
 
 
 # -- Phase 2 configurations (Phase 2 spec §10.1) ------------------------------------------
 
 P2_REFERENCE = "p1-struct-bc"  # the Phase 1 system whose index and weights they reuse
 PHASE1_SUMMARIES = runner.REPO_ROOT / "results" / "phase1" / "run-summaries"
+REPINNED_IDS = runner.REPO_ROOT / "config" / "repinned_ids.json"   # Phase 4 ruling P57
 RECORDED_CORPORA = ("gov", "research", "bench")  # Phase 1 recorded these; mini is a fixture
 
 
@@ -421,6 +492,7 @@ class P2System:
     caller: str | None = None
     searcher: object = None  # the Tools that searches: `tools`, or with a caller the ACL layer's
     acl: dict | None = None  # the caller's access at build (ACL snapshot, sequence, view)
+    repinned: dict = field(default_factory=dict)  # P57 id pairs applied to `recorded`
     accepts_as_of = True
 
     def __post_init__(self):
@@ -461,11 +533,50 @@ class P2System:
                 "phase1_system": P2_REFERENCE,
                 "phase1_store": runner._display_path(self.phase1.store_path),
                 "phase1_recorded": self.recorded,
+                **({"phase1_repinned": self.repinned} if self.repinned else {}),
                 "caller": self.caller, "acl": self.acl,
                 "filters": self.spec.filters.to_dict(), "as_of_from_item": self.spec.as_of,
                 "applicability": self.applicability,
                 "dedup": self.dedup if self.spec.dedup else None,
                 "dedup_overlay": self.dedup}
+
+
+def repinned_ids(corpus: str) -> dict[str, str]:
+    """{recorded id: rebuilt id} of `corpus` from `REPINNED_IDS` (Phase 4 ruling P57): the
+    Phase 1 store snapshot and `p1-struct-bc` index fingerprint a re-pin of the corpus changed,
+    each pair backed by committed retrieval runs that the rebuilt index reproduced. {} for a
+    corpus with no entry (or no file)."""
+    shown = runner._display_path(REPINNED_IDS)
+    try:
+        data = json.loads(REPINNED_IDS.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError as e:
+        raise runner.RunError(f"{shown}: not valid JSON ({e})\nfix: restore the file from "
+                              f"git") from e
+    try:
+        ids = data.get("corpora", {}).get(corpus, {}).get("ids", [])
+        out = {e["recorded"]: e["rebuilt"] for e in ids}
+    except (AttributeError, KeyError, TypeError) as e:
+        raise runner.RunError(f"{shown}: malformed entry of {corpus} ({e!r})\nfix: restore "
+                              f"the file from git") from e
+    if not all(isinstance(x, str) for kv in out.items() for x in kv):
+        raise runner.RunError(f"{shown}: malformed entry of {corpus} (ids must be strings)"
+                              f"\nfix: restore the file from git")
+    return out
+
+
+def _recorded_ids(corpus: str, cfg: dict) -> tuple[dict, dict[str, str]]:
+    """The ids a committed `p1-struct-bc` summary config records (`w`, `w_bc`, store snapshot,
+    fingerprint), with the snapshot and fingerprint mapped through `repinned_ids` (P57); and
+    the {recorded: rebuilt} pairs that were applied."""
+    m = repinned_ids(corpus)
+    want = {"w": cfg["w"], "w_bc": cfg["settings"]["w_bc"],
+            "store_snapshot": cfg["settings"]["store_snapshot"],
+            "fingerprint": cfg["fingerprint"]}
+    used = {want[k]: m[want[k]] for k in ("store_snapshot", "fingerprint") if want[k] in m}
+    return {k: used.get(v, v) if k in ("store_snapshot", "fingerprint") else v
+            for k, v in want.items()}, used
 
 
 def phase1_summaries(corpus: str) -> list[Path]:
@@ -476,16 +587,44 @@ def phase1_summaries(corpus: str) -> list[Path]:
 
 def phase1_fingerprints(corpus: str) -> set[str]:
     """The index fingerprints of the committed `p1-struct-bc` retrieval summaries of
-    `corpus` (the Phase 1 index the Phase 2 configurations and probes must search)."""
-    return {json.loads(p.read_text(encoding="utf-8"))["config"]["fingerprint"]
-            for p in phase1_summaries(corpus)}
+    `corpus` (the Phase 1 index the Phase 2 configurations and probes must search), a
+    fingerprint a re-pin changed given as its rebuilt one (`repinned_ids`, P57)."""
+    m = repinned_ids(corpus)
+    fps = {json.loads(p.read_text(encoding="utf-8"))["config"]["fingerprint"]
+           for p in phase1_summaries(corpus)}
+    return {m.get(f, f) for f in fps}
+
+
+def phase1_repinned(corpus: str) -> dict[str, str]:
+    """The {recorded: rebuilt} pairs (12-character prefixes) that `_check_recorded` applies to
+    the committed summaries of `corpus` (P57); {} when none is applied."""
+    used: dict[str, str] = {}
+    for path in phase1_summaries(corpus):
+        used |= _recorded_ids(corpus, json.loads(path.read_text(encoding="utf-8"))["config"])[1]
+    return {a[:12]: b[:12] for a, b in sorted(used.items())}
+
+
+def index_repinned(corpus: str, fingerprint: str) -> dict[str, str]:
+    """`phase1_repinned(corpus)` when `fingerprint` is a rebuilt id of `repinned_ids` (a
+    probed index taken as the Phase 1 one through the map, P57), else {}."""
+    return phase1_repinned(corpus) if fingerprint in repinned_ids(corpus).values() else {}
+
+
+def _shown_recorded(value, orig: dict) -> str:
+    """A recorded value for a refusal message: a re-pinned id as the id the summary records
+    and the one it was re-pinned to (P57)."""
+    if value in orig:
+        return f"{orig[value]!r} recorded (re-pinned to {value!r}, P57)"
+    return f"{value!r} recorded"
 
 
 def _check_recorded(corpus: str, p1: StoreSystem, lexical_only: bool) -> list[str]:
     """The committed `p1-struct-bc` retrieval summaries of `corpus` that the rebuilt system
     reproduces (`w`, `w_bc`, store snapshot, fingerprint); any other is a `RunError`, and so
     is a corpus of `RECORDED_CORPORA` with none (mini and other fixtures have none). A
-    lexical-only build is compared with none (the recorded runs are full ones)."""
+    lexical-only build is compared with none (the recorded runs are full ones). A store
+    snapshot or fingerprint that a re-pin of the corpus changed is compared as its rebuilt id
+    (`repinned_ids`, P57)."""
     if lexical_only:
         return []
     got = {"w": p1.w, "w_bc": p1.index.settings.w_bc, "store_snapshot": p1.index.snapshot,
@@ -500,10 +639,9 @@ def _check_recorded(corpus: str, p1: StoreSystem, lexical_only: bool) -> list[st
             f"results/phase1/run-summaries from git")
     for path in paths:
         cfg = json.loads(path.read_text(encoding="utf-8"))["config"]
-        want = {"w": cfg["w"], "w_bc": cfg["settings"]["w_bc"],
-                "store_snapshot": cfg["settings"]["store_snapshot"],
-                "fingerprint": cfg["fingerprint"]}
-        differ = [f"{k} {want[k]!r} recorded, {got[k]!r} rebuilt" for k in want
+        want, used = _recorded_ids(corpus, cfg)
+        orig = {v: k for k, v in used.items()}   # rebuilt id -> the id the summary records
+        differ = [f"{k} {_shown_recorded(want[k], orig)}, {got[k]!r} rebuilt" for k in want
                   if want[k] != got[k]]
         if differ:
             raise runner.RunError(
@@ -640,7 +778,8 @@ def _p2_system(name: str):
         caller = None if name == "p2-identity" else config.get("p2_caller")
         searcher, access = _acl_searcher(store.path, emb, caller)
         return P2System(name, spec, tools, p1, info.source, app_id, dedup_id, recorded,
-                        caller=caller, searcher=searcher, acl=access)
+                        caller=caller, searcher=searcher, acl=access,
+                        repinned=phase1_repinned(corpus) if recorded else {})
 
     return build
 
@@ -772,7 +911,8 @@ ALL_NAMES = (*NAMES, *P2_NAMES, *P3_NAMES)
 
 def build(name: str, corpus: str, loaded: LoadedCorpus, items: list[GoldenItem],
           groups: Groups, config: dict, *, rebuild: bool = False, lexical_only: bool = False):
-    """Build the system `name` for `corpus`; `items` are all golden items (dev ones tune)."""
+    """Build the system `name` for `corpus`; `items` are all golden items (dev ones tune;
+    None: a Phase 1 system takes its recorded tuning, P56)."""
     builder = REGISTRY.get(name) or P2_REGISTRY.get(name) or P3_REGISTRY.get(name)
     if builder is None:
         raise runner.RunError(f"unknown system {name!r}; expected one of "

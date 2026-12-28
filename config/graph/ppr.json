@@ -1,0 +1,11 @@
+{
+  "damping": 0.65,
+  "default_weight": 1.0,
+  "weights": {
+    "contains": 0.5,
+    "near_duplicate_of": 0.5
+  },
+  "w_lex": 1.0,
+  "w_dense": 1.0,
+  "k_seed": 5
+}

@@ -6,6 +6,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 60  # a hung gate subprocess fails fast (pre-run review)
     strategy:
       fail-fast: false
       matrix:
@@ -16,6 +17,6 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-      - run: pip install -e '.[dev,mcp]'
+      - run: pip install -e '.[dev,mcp,graph]'
       - run: ruff check .
       - run: pytest -q -W error

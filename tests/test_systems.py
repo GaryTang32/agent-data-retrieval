@@ -592,6 +592,141 @@ def test_a_phase2_system_refuses_a_recorded_phase1_run_it_does_not_reproduce(
         build("p2-identity", mini, p2config)
 
 
+# -- recorded Phase 1 tuning when the golden items are gone (Phase 4 ruling P56) -------------
+
+
+def _record_tuning(path: Path, corpus: str, s, w_bc: int, w: float) -> dict:
+    """Write a tuning file at `path` recording `w_bc` and `w` for `corpus` from a run named
+    after it, with the fingerprint `s`'s index has at that `w_bc`."""
+    idx = s.index.with_settings(w_bc=w_bc)
+    entry = {"w_bc": w_bc, "w": w, "run": f"{corpus}-p1-struct-bc-dev-retrieval-20261113T000000",
+             "store_snapshot": idx.snapshot, "fingerprint": idx.fingerprint,
+             "tuning": {"split": "dev", "n_items": 7, "metric": "ndcg@10", "metrics_version": 2,
+                        "best_w_bc": w_bc, "best_w": w, "best_ndcg@10": 0.5}}
+    path.write_text(json.dumps({"ruling": "P56", "systems": {"p1-struct-bc": {corpus: entry}}}))
+    return entry
+
+
+def _other(tuned, grid):
+    return next(x for x in grid if x != tuned)
+
+
+def test_without_golden_items_the_reference_takes_the_recorded_tuning(
+        mini, config, fakes, tmp_path, monkeypatch):
+    loaded = mini[0]
+    tuned = build("p1-struct-bc", mini, config)
+    w_bc, w = _other(tuned.index.settings.w_bc, systems.W_BC_GRID), _other(tuned.w, _GRID)
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "phase1_tuning.json")
+    entry = _record_tuning(systems.PHASE1_TUNING, "mini", tuned, w_bc, w)
+    monkeypatch.setattr(systems, "tune_store", lambda *a: pytest.fail("tuned"))
+    s = systems.build("p1-struct-bc", "mini", loaded, None, None, config)
+    assert (s.index.settings.w_bc, s.w) == (w_bc, w)
+    assert s.fingerprint == entry["fingerprint"]
+    t = s.run_config()["tuning"]
+    assert t["source"] == "recorded" and t["recorded_run"] == entry["run"]
+    assert t["ruling"] == "P56"
+    assert t["recorded_in"] == runner._display_path(systems.PHASE1_TUNING)
+    assert (t["best_w_bc"], t["best_w"]) == (w_bc, w)
+    assert (s.run_config()["w_bc"], s.run_config()["linear_w"]) == (w_bc, w)
+
+
+def test_with_golden_items_the_reference_tunes_and_ignores_the_recorded_tuning(
+        mini, config, fakes, tmp_path, monkeypatch):
+    tuned = build("p1-struct-bc", mini, config)
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "phase1_tuning.json")
+    _record_tuning(systems.PHASE1_TUNING, "mini", tuned,
+                   _other(tuned.index.settings.w_bc, systems.W_BC_GRID), _other(tuned.w, _GRID))
+    again = build("p1-struct-bc", mini, config)
+    assert (again.index.settings.w_bc, again.w) == (tuned.index.settings.w_bc, tuned.w)
+    assert again.run_config() == tuned.run_config() and "source" not in again.tuning
+
+
+def test_without_golden_items_or_a_recorded_entry_the_reference_is_refused(
+        mini, config, fakes, tmp_path, monkeypatch):
+    loaded = mini[0]
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "phase1_tuning.json")
+    (tmp_path / "phase1_tuning.json").write_text(json.dumps(
+        {"systems": {"p1-struct-bc": {"bench": {"w_bc": 1, "w": 0.7}}}}))
+    with pytest.raises(runner.RunError, match="(?s)records no p1-struct-bc tuning of mini.*P56"):
+        systems.build("p1-struct-bc", "mini", loaded, None, None, config)
+    with pytest.raises(runner.RunError, match="records no p1-struct-bc-rr tuning of mini"):
+        systems.build("p1-struct-bc-rr", "mini", loaded, None, None, config)
+    with pytest.raises(runner.RunError, match="lexical-only"):
+        systems.build("p1-struct-bc", "mini", loaded, None, None, config, lexical_only=True)
+    (tmp_path / "phase1_tuning.json").unlink()
+    with pytest.raises(runner.RunError, match="records no p1-struct-bc tuning of mini"):
+        systems.build("p1-struct-bc", "mini", loaded, None, None, config)
+
+
+def test_a_missing_recorded_entry_is_refused_before_any_index_work(mini, config, fakes,
+                                                                    tmp_path, monkeypatch):
+    def no_store(*a, **k):
+        raise AssertionError("the store was opened before the refusal")
+
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "none.json")
+    monkeypatch.setattr(systems, "ensure_store", no_store)
+    with pytest.raises(runner.RunError, match="records no p1-struct-bc tuning"):
+        systems.build("p1-struct-bc", "mini", mini[0], None, None, config)
+
+
+def test_a_malformed_recorded_tuning_is_a_run_error(mini, config, fakes, tmp_path,
+                                                    monkeypatch):
+    path = tmp_path / "phase1_tuning.json"
+    monkeypatch.setattr(systems, "PHASE1_TUNING", path)
+    path.write_text("{not json")
+    with pytest.raises(runner.RunError, match="not valid JSON"):
+        systems.build("p1-struct-bc", "mini", mini[0], None, None, config)
+    path.write_text(json.dumps({"systems": {"p1-struct-bc": {"mini": {"w_bc": 1, "w": 0.5}}}}))
+    with pytest.raises(runner.RunError, match="lacks run, tuning"):
+        systems.build("p1-struct-bc", "mini", mini[0], None, None, config)
+
+
+def test_recorded_tuning_of_another_index_is_refused(mini, config, fakes, tmp_path,
+                                                     monkeypatch):
+    tuned = build("p1-struct-bc", mini, config)
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "phase1_tuning.json")
+    entry = _record_tuning(systems.PHASE1_TUNING, "mini", tuned, 1, 0.5)
+    entry["fingerprint"] = "0" * 64
+    systems.PHASE1_TUNING.write_text(json.dumps({"systems": {"p1-struct-bc": {"mini": entry}}}))
+    with pytest.raises(runner.RunError, match=f"(?s){entry['run']}.*fingerprint"):
+        systems.build("p1-struct-bc", "mini", mini[0], None, None, config)
+
+
+def test_a_phase2_system_without_golden_items_reuses_the_recorded_tuning(
+        mini, p2config, p2fakes, tmp_path, monkeypatch):
+    tuned = build("p1-struct-bc", mini, p2config)
+    monkeypatch.setattr(systems, "PHASE1_TUNING", tmp_path / "phase1_tuning.json")
+    entry = _record_tuning(systems.PHASE1_TUNING, "mini", tuned, 2, 0.6)
+    p2 = systems.build("p2-default", "mini", mini[0], None, None, p2config)
+    cfg = p2.run_config()
+    assert (cfg["w_bc"], cfg["linear_w"]) == (2, 0.6) and p2.fingerprint == entry["fingerprint"]
+    assert cfg["tuning"]["source"] == "recorded"
+    assert cfg["tuning"]["recorded_run"] == entry["run"]
+
+
+def test_the_committed_phase1_tuning_is_the_recorded_runs():
+    """config/phase1_tuning.json copies each corpus's p1-struct-bc dev run (P56): the weights,
+    store snapshot, fingerprint and tuning record of the run it names, which every committed
+    p1-struct-bc retrieval summary of the corpus shares."""
+    recorded = json.loads(systems.PHASE1_TUNING.read_text(encoding="utf-8"))
+    entries = recorded["systems"]["p1-struct-bc"]
+    assert set(entries) == set(systems.RECORDED_CORPORA)
+    want = {"bench": (1, 0.7), "research": (3, 0.9), "gov": (2, 1.0)}
+    for corpus, e in entries.items():
+        assert (e["w_bc"], e["w"]) == want[corpus]
+        run = systems.PHASE1_SUMMARIES / e["run"] / "retrieval.json"
+        cfg = json.loads(run.read_text(encoding="utf-8"))["config"]
+        assert cfg["system"] == "p1-struct-bc" and cfg["split"] == "dev"
+        assert (cfg["settings"]["w_bc"], cfg["w"]) == (e["w_bc"], e["w"])
+        assert cfg["settings"]["tuning"] == e["tuning"]
+        assert cfg["settings"]["store_snapshot"] == e["store_snapshot"]
+        assert cfg["fingerprint"] == e["fingerprint"]
+        for path in systems.phase1_summaries(corpus):
+            other = json.loads(path.read_text(encoding="utf-8"))["config"]
+            assert (other["settings"]["w_bc"], other["w"], other["fingerprint"]) == (
+                e["w_bc"], e["w"], e["fingerprint"])
+
+
 def test_the_measured_caller_is_the_auditor_and_tests_default_to_none():
     """config/eval.json names the measured caller (Task 8); the tests' config has none, so
     the 2A tests keep searching without the ACL layer unless they opt in."""
@@ -958,3 +1093,121 @@ def test_p2_compare_says_when_the_store_has_no_overlay(tmp_path, p2fakes):
     full = phase2.compare(a["dir"], b["dir"], systems.p2_store_dir(runner.load_config(),
                                                                    "mini"))
     assert full["notes"] == []
+
+
+# -- ids a re-pin changed (Phase 4 ruling P57) ------------------------------------------------
+
+
+def _write_summary(summaries: Path, corpus: str, w, w_bc, snapshot, fingerprint) -> Path:
+    d = summaries / f"{corpus}-p1-struct-bc-dev-retrieval-20261113T000000"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "retrieval.json").write_text(json.dumps({"config": {
+        "system": "p1-struct-bc", "lexical_only": False, "w": w, "fingerprint": fingerprint,
+        "settings": {"w_bc": w_bc, "store_snapshot": snapshot}}}))
+    return d
+
+
+def _write_map(path: Path, corpus: str, pairs: list[tuple[str, str]]) -> None:
+    path.write_text(json.dumps({"ruling": "P57", "corpora": {corpus: {"ids": [
+        {"what": "x", "recorded": a, "rebuilt": b} for a, b in pairs]}}}))
+
+
+def test_a_summary_recorded_before_a_repin_is_checked_through_the_id_map(
+        mini, p2config, p2fakes, monkeypatch, tmp_path):
+    p1 = build("p1-struct-bc", mini, p2config)
+    old_snap, old_fp = "a" * 64, "b" * 64
+    d = _write_summary(systems.PHASE1_SUMMARIES, "mini", p1.w, p1.index.settings.w_bc,
+                       old_snap, old_fp)
+    path = tmp_path / "repinned_ids.json"
+    monkeypatch.setattr(systems, "REPINNED_IDS", path)
+    with pytest.raises(runner.RunError, match=f"(?s){d.name}.*store_snapshot"):
+        build("p2-identity", mini, p2config)            # no map: the old ids differ
+    _write_map(path, "mini", [(old_snap, p1.index.snapshot), (old_fp, p1.fingerprint)])
+    cfg = build("p2-identity", mini, p2config).run_config()
+    assert cfg["phase1_recorded"] == [d.name]
+    assert cfg["phase1_repinned"] == {old_snap[:12]: p1.index.snapshot[:12],
+                                      old_fp[:12]: p1.fingerprint[:12]}
+    assert systems.phase1_fingerprints("mini") == {p1.fingerprint}
+    _write_map(path, "mini", [(old_snap, p1.index.snapshot), (old_fp, "c" * 64)])
+    with pytest.raises(runner.RunError, match="fingerprint"):
+        build("p2-identity", mini, p2config)            # mapped to another index: refused
+    _write_map(path, "mini", [(old_snap, p1.index.snapshot), (old_fp, p1.fingerprint)])
+    _write_summary(systems.PHASE1_SUMMARIES, "mini", 0.5 if p1.w != 0.5 else 0.25,
+                   p1.index.settings.w_bc, old_snap, old_fp)
+    with pytest.raises(runner.RunError, match=r"(?s)\bw\b"):
+        build("p2-identity", mini, p2config)            # weights are never mapped
+
+
+def test_without_a_repin_the_run_config_has_no_repinned_field(mini, p2config, p2fakes,
+                                                             monkeypatch, tmp_path):
+    p1 = build("p1-struct-bc", mini, p2config)
+    _write_summary(systems.PHASE1_SUMMARIES, "mini", p1.w, p1.index.settings.w_bc,
+                   p1.index.snapshot, p1.fingerprint)
+    monkeypatch.setattr(systems, "REPINNED_IDS", tmp_path / "none.json")
+    assert systems.repinned_ids("mini") == {}
+    assert "phase1_repinned" not in build("p2-identity", mini, p2config).run_config()
+
+
+@pytest.mark.parametrize("text,match", [
+    (json.dumps({"corpora": {"gov": {"ids": [{"recorded": "a"}]}}}), "malformed"),
+    ("{not json", "not valid JSON"),
+    ("[]", "malformed"),
+    (json.dumps({"corpora": {"gov": []}}), "malformed"),
+    (json.dumps({"corpora": {"gov": {"ids": [{"recorded": 1, "rebuilt": "b"}]}}}),
+     "malformed")])
+def test_a_malformed_repin_map_is_a_run_error(monkeypatch, tmp_path, text, match):
+    path = tmp_path / "repinned_ids.json"
+    path.write_text(text)
+    monkeypatch.setattr(systems, "REPINNED_IDS", path)
+    with pytest.raises(runner.RunError, match=match):
+        systems.repinned_ids("gov")
+
+
+def test_with_the_map_a_summary_of_rebuilt_ids_passes_and_old_ids_are_refused(
+        mini, p2config, p2fakes, monkeypatch, tmp_path):
+    """A summary that already names the rebuilt ids is compared unchanged and adds no
+    `phase1_repinned`; a store still carrying the recorded (old) ids is refused, the message
+    naming both the recorded id and the one it was re-pinned to."""
+    p1 = build("p1-struct-bc", mini, p2config)
+    path = tmp_path / "repinned_ids.json"
+    monkeypatch.setattr(systems, "REPINNED_IDS", path)
+    _write_map(path, "mini", [("a" * 64, p1.index.snapshot), ("b" * 64, p1.fingerprint)])
+    _write_summary(systems.PHASE1_SUMMARIES, "mini", p1.w, p1.index.settings.w_bc,
+                   p1.index.snapshot, p1.fingerprint)
+    assert "phase1_repinned" not in build("p2-identity", mini, p2config).run_config()
+    assert systems.index_repinned("mini", p1.fingerprint) == {}   # no summary needed the map
+    _write_map(path, "mini", [(p1.index.snapshot, "c" * 64), (p1.fingerprint, "d" * 64)])
+    with pytest.raises(runner.RunError, match=r"(?s)recorded \(re-pinned to 'ccc"):
+        build("p2-identity", mini, p2config)
+
+
+def test_probe_configs_record_the_repin_only_when_the_map_was_used(monkeypatch):
+    from types import SimpleNamespace
+
+    from adr_eval import cli
+
+    monkeypatch.setattr(systems, "repinned_ids", lambda c: {"o" * 64: "n" * 64})
+    monkeypatch.setattr(systems, "phase1_repinned", lambda c: {"o" * 12: "n" * 12})
+    assert cli._repinned_field("gov", SimpleNamespace(fingerprint="n" * 64), True) == {
+        "phase1_repinned": {"o" * 12: "n" * 12}}
+    assert cli._repinned_field("gov", SimpleNamespace(fingerprint="x" * 64), True) == {}
+    assert cli._repinned_field("gov", SimpleNamespace(fingerprint="n" * 64), False) == {}
+
+
+def test_the_committed_repin_map_is_the_recorded_and_rebuilt_gov_ids():
+    """Every recorded id of the committed map is the store snapshot or fingerprint of a
+    committed gov p1-struct-bc summary, and every rebuilt id is the one the rebuild record
+    (results/phase4/run-summaries/rebuild/rebuild.json) gives for it."""
+    m = systems.repinned_ids("gov")
+    assert len(m) == 2
+    recorded = set()
+    for p in systems.phase1_summaries("gov"):
+        cfg = json.loads(p.read_text(encoding="utf-8"))["config"]
+        recorded |= {cfg["settings"]["store_snapshot"], cfg["fingerprint"]}
+    assert set(m) == recorded
+    rebuild = json.loads((runner.REPO_ROOT / "results" / "phase4" / "run-summaries" /
+                          "rebuild" / "rebuild.json").read_text(encoding="utf-8"))
+    pairs = {(e["recorded"], e["rebuilt"]) for e in rebuild["ids"]
+             if isinstance(e.get("rebuilt"), str)}
+    assert {(a[:12], b[:12]) for a, b in m.items()} <= pairs
+    assert systems.repinned_ids("bench") == systems.repinned_ids("research") == {}

@@ -37,9 +37,9 @@ def store(tmp_path):
 def servers(tmp_path):
     made = []
 
-    def start(store, caller="user:acme-4"):
+    def start(store, caller="user:acme-4", **kw):
         made.append(McpTools(store.path, caller, cwd=REPO, env=ENV,
-                             emb_cache=tmp_path / "emb"))
+                             emb_cache=tmp_path / "emb", **kw))
         return made[-1]
 
     yield start
@@ -55,9 +55,16 @@ def text(res) -> str:
     return "".join(c.text for c in res.content if c.type == "text")
 
 
-def test_tools_list_has_the_three_table_tools_with_handles(store, servers):
-    listed = {t.name: t for t in servers(store).list_tools().tools}
-    assert set(TABLE_TOOLS) <= set(listed) and len(listed) == 8
+@pytest.mark.parametrize("layer_off", [None, "graph_tools", "tree"])
+def test_tools_list_has_the_three_table_tools_with_handles(store, servers, tmp_path, layer_off):
+    # every tool the server can serve (`all_layers`), whatever a layers.json turns off (FR5:
+    # a layer the Phase 5 verdicts drop must not turn this suite red)
+    layers = tmp_path / "layers.json"
+    layers.write_text(json.dumps({n: "off" if n == layer_off else "on"
+                                  for n in mcp_server.LAYER_NAMES}), encoding="utf-8")
+    listed = {t.name: t for t in servers(store, layers=layers,
+                                         all_layers=True).list_tools().tools}
+    assert set(TABLE_TOOLS) <= set(listed) and len(listed) == len(mcp_server.TOOL_NAMES)
     for name in TABLE_TOOLS:
         t = listed[name]
         ins, outs = t.input_schema, t.output_schema
@@ -171,8 +178,8 @@ def test_a_handle_replay_through_mcp_is_identical(store, servers):
     d = m.describe_tables(handle=first.handle)
     assert d == py(store).describe_tables(handle=first.handle)
     # a Phase 2 handle (no tables part) validates and is refused by the table tools only
-    old = {k: v for k, v in first.handle.items() if k != "tables"}
-    assert m.search("drawbridge", handle=old).handle == {**old, "tables": None}
+    old = {k: v for k, v in first.handle.items() if k not in ("tables", "units")}
+    assert m.search("drawbridge", handle=old).handle == {**old, "tables": None, "units": None}
     with pytest.raises(tools.ToolError) as e:
         m.query_table(FR, handle=old)
     assert str(e.value) == tools.NO_HANDLE_TABLES

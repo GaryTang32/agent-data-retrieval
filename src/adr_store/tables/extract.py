@@ -362,16 +362,18 @@ def check_value(column: str, ctype: str, raw: dict, section_text: str) -> Value:
 
 # -- calls ---------------------------------------------------------------------------------------
 
-def _call(client, system: str, text: str, parse: Callable[[str], dict]
-          ) -> tuple[dict | None, str, Counter]:
+def _call(client, system: str, text: str, parse: Callable[[str], dict], *,
+          max_tokens: int = MAX_TOKENS) -> tuple[dict | None, str, Counter]:
     """(parsed reply or None, outcome, call counts) of one unit's call, with one retry at
     repeat 1 for an unparseable reply. A rejected input (CachedFailure, fresh or replayed) is
     the outcome `model_error`; every other failure (retries exhausted, the usage limit, a
-    configuration error, a budget stop) propagates and stops the run (ruling P21)."""
+    configuration error, a budget stop) propagates and stops the run (ruling P21).
+    `max_tokens` (default the extractor's `MAX_TOKENS`, so Phase 3 cache keys are unchanged)
+    is in the cache key; the Phase 4 passes give their own (preflight ruling C3)."""
     counts: Counter = Counter()
     for repeat in (0, 1):
         try:
-            c = client.complete(system, text, max_tokens=MAX_TOKENS, repeat=repeat,
+            c = client.complete(system, text, max_tokens=max_tokens, repeat=repeat,
                                 cache_failures=True)
         except CachedFailure:
             counts["failed"] += 1
@@ -464,20 +466,27 @@ def extract_unit(unit: Unit, client, cfg: ExtractionConfig, contracts: dict[str,
 
 def _map(fn: Callable, items: list, workers: int) -> list:
     """`fn` over `items`, results in item order, on `workers` threads. The first exception to
-    happen stops the rest at once: no queued item starts after it (the items in flight end;
-    their replies are cached), and it is raised (ruling P21: a failure stops the run)."""
+    happen stops the rest (ruling P21: a failure stops the run): the queued items are cancelled,
+    except any a free worker takes before the cancel reaches it, and the items in flight end
+    (their replies are cached). Then one failure is raised, the first in item order that is not
+    a budget stop: the failures in flight can spend the budget and leave an earlier item with
+    BudgetExceeded, which would hide why the run stopped. BudgetExceeded is raised only when
+    every failure is one."""
     if workers <= 1:
         return [fn(x) for x in items]
     with ThreadPoolExecutor(workers) as pool:
         futures = [pool.submit(fn, x) for x in items]
         try:
-            done, pending = wait(futures, return_when=FIRST_EXCEPTION)
+            _, pending = wait(futures, return_when=FIRST_EXCEPTION)
             for f in pending:
                 f.cancel()
-            failed = next((f for f in futures if f in done and f.exception() is not None),
-                          None)
-            if failed is not None:
-                failed.result()                # raises its exception
+            wait(futures)                         # the items in flight end
+            failed = [e for f in futures if not f.cancelled()
+                      and (e := f.exception()) is not None]
+            if failed:
+                from adr_eval.pipeline import BudgetExceeded
+
+                raise next((e for e in failed if not isinstance(e, BudgetExceeded)), failed[0])
             return [f.result() for f in futures]
         except BaseException:
             for f in futures:

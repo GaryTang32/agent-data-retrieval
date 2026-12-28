@@ -1,0 +1,150 @@
+{
+ "E1": {
+  "by_store": {
+   "bench": {
+    "not_for": [
+     43,
+     43
+    ],
+    "problem_abstractions": [
+     304,
+     305
+    ],
+    "trigger_examples": [
+     203,
+     204
+    ],
+    "when_to_use": [
+     179,
+     180
+    ]
+   },
+   "gov": {
+    "not_for": [
+     36,
+     36
+    ],
+    "problem_abstractions": [
+     442,
+     443
+    ],
+    "trigger_examples": [
+     280,
+     280
+    ],
+    "when_to_use": [
+     258,
+     258
+    ]
+   }
+  },
+  "not_for": [
+   79,
+   79
+  ],
+  "problem_abstractions": [
+   746,
+   748
+  ],
+  "threshold": 0.95,
+  "trigger_examples": [
+   483,
+   484
+  ],
+  "verdict": "pass",
+  "when_to_use": [
+   437,
+   438
+  ]
+ },
+ "T1": {
+  "method": "cp -a of each store, units/ removed, adr units build (gov and bench --with-passes procedure --max-calls 0) in a fresh process; then units-index/ removed, first promotion and adr units pin",
+  "unit_index": {
+   "bench": "3f60df5c8723, tuning file identical (w 1: no dense vectors pinned)",
+   "gov": "8cf1108f600b, 4 of 4 files identical (dense vectors included)",
+   "research": "3b49051b29b1, no index files on either side"
+  },
+  "units_files_identical": {
+   "bench": "9 of 9",
+   "gov": "9 of 9",
+   "research": "5 of 5"
+  },
+  "units_ids_identical": true,
+  "verdict": "pass"
+ },
+ "T2": {
+  "probe_pairs": "14 of 14 identical (gov 8: define, procedures, closure, applicability, failclosed, leak, equivalence, mcp; bench 5: define, procedures, leak, equivalence, mcp; research 1: define)",
+  "retrieval_pairs": "17 of 17 identical (gov-rules 5, gov-procedures 5, bench-procedures 5, secondary R1 2)",
+  "verdict": "pass"
+ },
+ "T3": {
+  "spans": {
+   "bench": 2407,
+   "gov": 94219,
+   "research": 3346
+  },
+  "verdict": "pass (100%)"
+ },
+ "T4": {
+  "units": {
+   "bench": 394,
+   "gov": 13829,
+   "research": 1425
+  },
+  "verdict": "pass (100%)"
+ },
+ "T5": "tests/store/test_units_procedure_pass.py::test_a_spec_change_recompiles_only_its_group passed",
+ "T6": "tests/store/test_units_build.py::test_gate_refuses_too_many_flips_and_keeps_head passed",
+ "head": "685ecdd",
+ "ledger": {
+  "adr units compile --procedures": {
+   "canary": 3,
+   "full": 168,
+   "share": 225,
+   "used": 171
+  },
+  "adr-eval golden procedures --gen": {
+   "canary": 30,
+   "full": 72,
+   "share": 120,
+   "used": 102
+  },
+  "adr-eval golden rules --gen": {
+   "canary": 15,
+   "full_stopped_at_cap": 105,
+   "note": "share 120 ran out at 94 of 100 items (exit 1, nothing written); the user approved 12 more",
+   "rerun_after_extra_12": 6,
+   "share": 132,
+   "used": 126
+  },
+  "served_model": "claude-sonnet-5-5 on every call",
+  "total": {
+   "approved": 465,
+   "used": 399
+  }
+ },
+ "llm_cache_files": {
+  "after_run": 399,
+  "before_run": 0
+ },
+ "model_calls_after_step4": 0,
+ "units": {
+  "bench": {
+   "gate": "0 flips of 50, 7 gains (against d50f23029eed)",
+   "unit_index": "3f60df5c8723",
+   "units": "a567debd4af7ba90bf6cea23de24925b446be4e6fe58b31a11661d4871671985"
+  },
+  "gov": {
+   "gate": "first promotion; 0 flips of 150, 126 gains",
+   "tables": "d8fdd761ecc940ea (3A)",
+   "unit_index": "8cf1108f600b",
+   "units": "6dee13be195923e1d038cbd860fad58716a76d967e79120d519eaf6e0449123a"
+  },
+  "research": {
+   "gate": "unchanged",
+   "unit_index": "3b49051b29b1",
+   "units": "a2e70511c9c567e4b7e9c89da1af10d16d0211b0508add5a0ae6e43942eb3acd"
+  }
+ },
+ "what": "Phase 4 Task 13 (the 4A run): checks with no model call. Counts and ids only; no item id, question or document text."
+}

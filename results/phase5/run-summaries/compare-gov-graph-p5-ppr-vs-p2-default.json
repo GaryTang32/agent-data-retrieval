@@ -1,0 +1,52 @@
+{
+  "a": {
+    "graph": null,
+    "run": "gov-graph-p2-default-test-p5-20261216T074221",
+    "system": "p2-default",
+    "system_config_sha256": "308a6456aba1d8f8b3e6e5034af944b121a22175f14bfbe84dfdc21c35b06cb4"
+  },
+  "b": {
+    "graph": "855bc0db74f1c6d0ee719db0e9ca09338f42dff969ffa655a5f8153ab3cc50e7",
+    "run": "gov-graph-p5-ppr-test-p5-20261228T094250",
+    "system": "p5-ppr",
+    "system_config_sha256": "fd27ce2b477bc62b4c90e9f886abb91dbf1139cef762f7a1d1b03eedc35a09b2"
+  },
+  "difference": "b - a",
+  "format": "p5-compare@1",
+  "headline": "recall",
+  "l5_items": false,
+  "margin": 0.02,
+  "metrics": {
+    "recall": {
+      "ci": [
+        -0.121875,
+        0.07188802083333314
+      ],
+      "diff": -0.02447916666666667,
+      "mean_a": 0.4028125,
+      "mean_b": 0.3783333333333333,
+      "n": 80
+    },
+    "tokens": {
+      "ci": [
+        -6.6375,
+        0.0
+      ],
+      "diff": -2.2125,
+      "mean_a": 2000.0,
+      "mean_b": 1997.7875,
+      "n": 80
+    }
+  },
+  "n_items": 80,
+  "resamples": 10000,
+  "seed": 20261108,
+  "set": "gov-graph",
+  "source": "p5-retrieval@1",
+  "split": "test",
+  "tokens": {
+    "median_a": 2000.0,
+    "median_b": 2000.0,
+    "ratio": 1.0
+  }
+}

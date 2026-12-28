@@ -1,0 +1,95 @@
+{
+  "communities": {
+    "criterion": "L3",
+    "n_items": 36,
+    "route": "none",
+    "verdict": "dropped",
+    "why": "neither route: accuracy (lower bound +0.0000 not above +0.02 on gov-v0.2 overview); tokens (median tokens 2000 above 0.8 x 2000)"
+  },
+  "graph_tools": {
+    "criterion": "L1",
+    "k2": 0.42028985507246375,
+    "k2_passed": false,
+    "route": "none",
+    "stratified": {
+      "cap_bound": {
+        "ci": [
+          -0.47297297297297297,
+          -0.17567567567567569
+        ],
+        "diff": -0.32432432432432434,
+        "exact_flat": 0.6486486486486487,
+        "exact_graph": 0.32432432432432434,
+        "f1_flat": 0.7006435006435007,
+        "f1_graph": 0.4064602064602065,
+        "n": 74,
+        "tokens_median_flat": 26074.5,
+        "tokens_median_graph": 17794.5,
+        "tokens_ratio": 0.6824483690962434
+      },
+      "label": "the user's stratification (Task 15), pre-registered before the test run: within_caps when the item's plan answers it from what the graph arm is shown within G_MAX_CALLS replies, else cap_bound; reported beside K2 and L1, which read every test item (P25)",
+      "overall": {
+        "ci": [
+          -0.42028985507246375,
+          -0.21739130434782608
+        ],
+        "diff": -0.3188405797101449,
+        "exact_flat": 0.7391304347826086,
+        "exact_graph": 0.42028985507246375,
+        "f1_flat": 0.797688060731539,
+        "f1_graph": 0.4744786614351832,
+        "n": 138,
+        "tokens_median_flat": 24291.5,
+        "tokens_median_graph": 17696.0,
+        "tokens_ratio": 0.7284852726262273
+      },
+      "within_caps": {
+        "ci": [
+          -0.4375,
+          -0.1875
+        ],
+        "diff": -0.3125,
+        "exact_flat": 0.84375,
+        "exact_graph": 0.53125,
+        "f1_flat": 0.9098958333333333,
+        "f1_graph": 0.553125,
+        "n": 64,
+        "tokens_median_flat": 23968.0,
+        "tokens_median_graph": 17574.0,
+        "tokens_ratio": 0.7332276368491322
+      }
+    },
+    "verdict": "dropped",
+    "why": "neither route: accuracy (lower bound -0.4203 not above +0.02 on G); tokens (lower bound -0.4203 not above -0.02); K2 0.4203 below 0.9"
+  },
+  "pages": {
+    "criterion": "L5",
+    "verdict": "dropped",
+    "why": "gov-v0.2: neither route: accuracy (lower bound -0.2632 not above +0.02 on gov-v0.2); tokens (lower bound -0.2632 not above -0.02) | gov-rules: neither route: accuracy (lower bound -0.5556 not above +0.02 on gov-rules); tokens (lower bound -0.5556 not above -0.02)"
+  },
+  "ppr": {
+    "criterion": "L2",
+    "latency": {
+      "gov-graph": true,
+      "research-graph": false
+    },
+    "references": {
+      "bench-procedures": "p4-unit-search",
+      "gov-graph": "p4-unit-search",
+      "gov-procedures": "p4-unit-search",
+      "gov-rules": "p4-unit-search",
+      "gov-v0.2": "p2-default",
+      "research-graph": "p2-default"
+    },
+    "verdict": "dropped",
+    "why": "gov-graph vs p4-unit-search: neither route: accuracy (lower bound -0.4957 not above +0.02 on gov-graph); tokens (lower bound -0.4957 not above -0.02); latency median 1.30x, p95 1.99x (acceptable) | research-graph vs p2-default: neither route: accuracy (lower bound -0.5701 not above +0.02 on research-graph); tokens (lower bound -0.5701 not above -0.02); latency median 2.95x, p95 5.21x (not acceptable)"
+  },
+  "tree": {
+    "criterion": "L4",
+    "f1": true,
+    "n1": true,
+    "route": "none",
+    "verdict": "dropped",
+    "why": "neither route: accuracy (lower bound -0.2800 not above +0.02 on N); tokens (lower bound -0.2800 not above -0.02); N1 passes; F1 passes"
+  }
+}

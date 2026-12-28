@@ -1,0 +1,43 @@
+{
+  "config": {
+    "budget": 2000,
+    "caller": "user:auditor",
+    "corpus": "bench",
+    "depth": 100,
+    "finished": "2026-12-10T06:53:06.820071+00:00",
+    "format": "p4-retrieval@1",
+    "golden": "bench-procedures",
+    "golden_file": "golden/bench-procedures/v0.1/items.jsonl",
+    "golden_sha256": "bf4bad96e86a0c8115f2824b2f1b26f49d30ba86b8f58583c2f41acea1c483a4",
+    "hit_k": 5,
+    "kind": "procedure",
+    "n_items": 35,
+    "run_id": "bench-procedures-p4-unit-search-test-p4-20261210T065305",
+    "split": "test",
+    "started": "2026-12-10T06:53:05.156994+00:00",
+    "store": ".cache/store-p2/bench",
+    "store_snapshot": "7d8d1f8adda6a99fe515a7e40e3ae6c168bc0f743dbf6ff567efb45881ad2d3a",
+    "system": "p4-unit-search",
+    "system_config": {
+      "as_of_applied": true,
+      "caller": "user:auditor",
+      "unit_index": "3f60df5c87235b8cb5e1da00ae354125bd12919b16c658d243af98d58b23c24f",
+      "units": "a567debd4af7ba90bf6cea23de24925b446be4e6fe58b31a11661d4871671985"
+    },
+    "unit_depth": 100,
+    "wall_clock_s": 1.7
+  },
+  "summary": {
+    "pooled": {
+      "hit@1": 0.8,
+      "hit@5": 0.9714285714285714,
+      "n": 35,
+      "n_defined": {
+        "hit@1": 35,
+        "hit@5": 35,
+        "rr": 35
+      },
+      "rr": 0.8835497835497836
+    }
+  }
+}

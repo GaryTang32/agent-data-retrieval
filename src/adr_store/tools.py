@@ -155,32 +155,33 @@ Log lines of the tool tools carry `tools_snapshot`, `tool_index`, `tool_view`, `
 
 Snapshot handles and cursors (Phase 2 spec §9.2, §9.3; Task 12). Every result of the tool calls
 carries `handle` (`adr_store.handles`: the content snapshot, the active index with its system
-and weight, the applicability and dedup overlays, the tool snapshot, the active tool index and
-the tables (Phase 3) the call ran on; a part the store lacks is null), and each of them takes
-`handle=`: the call then runs on exactly those parts (`handles.resolve`: a part that is gone is
-"handle no longer available: <part>", parts that do not belong together a "bad handle"; never a
-fallback to HEAD), so a replay with a result's handle gives that result again. A handle is
-resolved after the caller's access (the ACL first: a caller without access learns nothing about
-a handle) and never stands in for it (ruling R15): F1–F5 are decided against HEAD and the
-current ACL snapshot whatever the handle names, an older content snapshot's documents are
-visible only as the current ACL lists them (a document it holds that the ACL no longer lists is
-"not found", byte for byte as one that never existed; a chain the current ACL thereby splits is
-F1, whose message says to use a current handle and names snapshots only), and an older tool
-snapshot's tools likewise; the `view` logged is that of the snapshot read. A replay gives the
-result again, the dedup note of a handle without a dedup overlay included (an overlay built
-since is not used, and the note is `dedup.missing`'s, as before). Without a handle, a result's
-handle is the store as the call found it: what the call used, and the rest as it is now
-(`handles.current`, which never fails: a damaged record is a null part, so such a call behaves
-as before handles existed). A handle given is logged in `args` (as a dict); every line carries
-`handle` (the result's, or the one given when the call failed). `search` and `grep` page with
-`cursor`, the previous result's `next_cursor`: for `search` a rank offset (ranks offset+1 to
-offset+top of the same ranking, at most `CHANNEL_K` deep, `RERANK_TOP` for a reranked index;
-`next_cursor` is set when the page is full and that depth is not reached), for `grep`
-"<doc_id>:<offset>" after the last match (the continuation of the same scan: the documents after
-that id, and that document from that offset when the caller sees it; a cursor naming a document
-the caller cannot see behaves as one naming none; `next_cursor` is set when the page was cut).
-An id, query, pattern or cursor that is not a string is refused ("<argument> must be a string,
-got <type>"), the same message whatever the store holds.
+and weight, the applicability and dedup overlays, the tool snapshot, the active tool index, the
+tables (Phase 3) and the units (Phase 4) the call ran on; a part the store lacks is null), and
+each of them takes `handle=`: the call then runs on exactly those parts (`handles.resolve`: a
+part that is gone is "handle no longer available: <part>", parts that do not belong together a
+"bad handle"; never a fallback to HEAD), so a replay with a result's handle gives that result
+again. A handle is resolved after the caller's access (the ACL first: a caller without access
+learns nothing about a handle) and never stands in for it (ruling R15): F1–F5 are decided
+against HEAD and the current ACL snapshot whatever the handle names, an older content
+snapshot's documents are visible only as the current ACL lists them (a document it holds that
+the ACL no longer lists is "not found", byte for byte as one that never existed; a chain the
+current ACL thereby splits is F1, whose message says to use a current handle and names
+snapshots only), and an older tool snapshot's tools likewise; the `view` logged is that of the
+snapshot read. A replay gives the result again, the dedup note of a handle without a dedup
+overlay included (an overlay built since is not used, and the note is `dedup.missing`'s, as
+before). Without a handle, a result's handle is the store as the call found it: what the call
+used, and the rest as it is now (`handles.current`, which never fails: a damaged record is a
+null part, so such a call behaves as before handles existed). A handle given is logged in
+`args` (as a dict); every line carries `handle` (the result's, or the one given when the call
+failed). `search` and `grep` page with `cursor`, the previous result's `next_cursor`: for
+`search` a rank offset (ranks offset+1 to offset+top of the same ranking, at most `CHANNEL_K`
+deep, `RERANK_TOP` for a reranked index; `next_cursor` is set when the page is full and that
+depth is not reached), for `grep` "<doc_id>:<offset>" after the last match (the continuation of
+the same scan: the documents after that id, and that document from that offset when the caller
+sees it; a cursor naming a document the caller cannot see behaves as one naming none;
+`next_cursor` is set when the page was cut). An id, query, pattern or cursor that is not a
+string is refused ("<argument> must be a string, got <type>"), the same message whatever the
+store holds.
 
 Typed tables (Phase 3 spec §8, §9; Task 6). `describe_tables(table=None)` returns the semantic
 layer of the tables (`tables.semantic`: the index, or one table's detail), `query_table(table,
@@ -205,6 +206,80 @@ and the handle. Log lines of the three carry `tables`; `query_table` and `sql` a
 `applicability` and `applicability_filters`; `sql` logs `args` = {`statement_sha256`,
 `applicability`}, `sql_sha256` and `sql_rows` (the row count), never the statement's text or a
 row. The tables' `.report.json` files are operator reports and are never read here.
+
+Knowledge units (Phase 4 spec §7, §8.3, §9.2, §11; Task 8). `define(term, context, as_of=,
+include_superseded=)`, `rule_lookup(query | rule_id=, part=, as_of=, include_superseded=,
+closure=, limit=)`, `procedure_lookup(task | id=, view=, as_of=, limit=)` and
+`unit_search(query, types, as_of=, limit=)` run through `_call` like the tools above (the ACL
+resolved on entry, then the handle pinned) and read the build that `units/HEAD` names (moved
+only by the units merge gate, `units.gate`) when its manifest is of the call's content
+snapshot, or the build the handle names (`handles.Handle.units`; a handle without one, such as
+one saved before Phase 4, is refused with `NO_HANDLE_UNITS`); otherwise `NO_UNITS`. Never a
+fallback to HEAD. Each unit belongs to one document and inherits its access and Phase 2
+envelope (P5, P31): a call considers only the units of the documents of the caller's view that
+the filters admit (the default drops superseded documents; `as_of` and `include_superseded` as
+for `search`), and it does so before any ranking. The unit index (`units.index`, lexical-only
+under preflight ruling C8, so no call loads an embedding model; built in memory, so no call
+writes into the store; one per build, kept in the process LRU of `units.tools_units`) takes the
+caller's view as `view`, which sets its BM25 statistics and concept expansion, and the admitted
+documents as `admitted`, a mask only (P41), so a caller's results equal a store of the caller's
+documents alone (criterion S1). A hidden unit, sense, label or closure entry does not exist: an
+unknown, malformed, hidden or filtered rule id is `UNKNOWN_RULE`, a procedure id
+`UNKNOWN_PROCEDURE`, both byte for byte; the hidden ids a request named are logged in
+`not_visible`, never returned. `rule_lookup(rule_id=…)` normalises with
+`units.ecfr.normalise_rule_id` ("§117.1081(a)(2)", "33 CFR 117.1081 (a)(2)", "117.1081(a)(2)")
+and returns the cards whose provision id is it or lies under it (a section id gives every card
+of the section), newest version first, then in document order; at most `limit`
+(`UNIT_LIMIT_MAX` at most), with `truncated` when more matched. A query ranks cards; `part`
+masks to one CFR part. Each card carries its closure (one level, in `RELATIONS` order, each
+entry's text re-sliced from the document; an entry whose target the caller cannot see is
+dropped; an entry already shown under an earlier card of the result is not repeated). `define`
+matches the term's base key against preferred and alternate labels, then hidden labels, and
+ranks senses by whether the scope holds `context` (a canonical ref or unit id; the subpart of a
+bare ref comes from the visible card of its section in force), then narrowest scope, then unit
+id; an unknown term gives no sense and at most `NEAREST` visible labels by edit distance (ties
+by label), which clients show as `NO_DEFINITION`. `procedure_lookup` gives catalog entries
+(canonical ref, title, `when_to_use`) ranked for a task, or one procedure as its catalog entry,
+SKILL.md, Mermaid or IR (`units.render`; SKILL.md keeps the spec's own limits, and the IR is
+the whole body however large). `unit_search` ranks units of any type; a hit carries the
+envelope, the first span, a reader text (never aids) of at most `HIT_TEXT_MAX` characters with
+`truncated` beyond, and a table record's pointer. Results carry the units id, the filters
+applied (`applicability_filters`) and the handle; log lines carry `units`, `filters` and
+`applicability` beside the Phase 2 fields.
+
+`check_rules(intent, facts, as_of=)` (Phase 4 spec §12.7, Task 18) runs the gate's own decision
+(`bindings.decide.judge`) in the store process on an intended call `{tool, args}` and the
+caller's facts (`{name: {value, source}}` or bare values, N12) against `bindings/HEAD`
+(`NO_BINDINGS` without), under the 33 CFR 117 version in force on `as_of`. It executes nothing
+and issues no token; the rule ids are given whatever the caller may read, a rule's text only
+when its source is visible (P5); its log line carries `bindings`, the decision and the SHA-256
+of the facts, never the facts.
+
+The graph tools (Phase 5 spec §6, §10; Task 4) `graph_find(text, kinds, limit=)`,
+`graph_neighbors(node, predicates, direction=, history=, cursor=, limit=)`, `graph_paths(start,
+predicates, end=, max_hops=, cursor=, limit=)` and `related(node | text=, k=)` (`limit`: the
+page size, or graph_find's most nodes, up to the tool's bound), each with `as_of`,
+`include_superseded`, `known_at` and `handle`, read the graph of `graph/HEAD` when its
+manifest is of the call's content snapshot and of the store's units (`handles.graph_head`;
+`tools_graph.NO_GRAPH` otherwise), or the handle's graph (`tools_graph.NO_HANDLE_GRAPH` for a
+handle without one). The filters are applied first and the caller's view next (`_graph_scope`):
+the tools see only the visible subgraph (`graph.view.visible`, P8), where a hidden node does not
+exist. What they compute is in `adr_store.tools_graph`. Log lines carry `graph`, `filters` and
+`applicability` beside the Phase 2 fields; node ids a request named that the caller cannot see
+go to `not_visible`. The graph is resolved before any argument is checked, so `graph` is null
+only on a refusal before it resolves (an ACL denial, no graph, a handle without one or a refused
+handle).
+
+`browse(path, page=)` (Phase 5 spec §9.1; Task 7), with `as_of`, `include_superseded` and
+`handle`, reads the same graph the same way at its current build and shows one page of the
+caller's navigation tree (`graph.tree`, built from the visible subgraph and the caller's facet
+checks, `graph.facets.view_facets`): a directory's index page, a leaf's `read` handle, or the
+place of a document or section node id (a hidden or absent one is `tools_graph.UNKNOWN_NODE`,
+logged in `not_visible`; a path the caller's tree lacks is `tree.UNKNOWN_PATH`). The tree is
+given the store, so a path under `/communities/` computes the caller's communities the first
+time (`graph.communities`, cached write-once in the store, Task 9). `tree_view` is an
+operator call, not served over MCP, that gives the same tree (view, facet checks, hidden titles,
+store) to `adr graph export-tree | lint | facets`; it is logged as `tree_view`.
 """
 
 from __future__ import annotations
@@ -227,7 +302,7 @@ from itertools import chain
 from multiprocessing.connection import Connection
 from pathlib import Path
 from re import _parser as re_parser
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -235,6 +310,7 @@ from adr_store import acl as acl_mod
 from adr_store import dedup as dedup_mod
 from adr_store import grep_worker
 from adr_store import handles as handles_mod
+from adr_store import tools_graph as tg
 from adr_store.acl import Access, AclDenied
 from adr_store.applicability import (
     Applicability,
@@ -244,6 +320,11 @@ from adr_store.applicability import (
     overlay_path,
 )
 from adr_store.embedding import EmbeddingCache
+from adr_store.graph import facets as facets_mod
+from adr_store.graph import tree as tree_mod
+from adr_store.graph import view as graph_view
+from adr_store.graph.model import GraphError
+from adr_store.graph.ppr import load_ppr_config, ppr
 from adr_store.records import sha256_text
 from adr_store.retrieval import Settings, StoreIndex
 from adr_store.retrieval.index import CHANNEL_K, chunk_content_sha256
@@ -253,10 +334,28 @@ from adr_store.retrieval.tool_index import ToolIndex, tool_view_id
 from adr_store.store import Store, StoreError, write_atomic
 from adr_store.tables.engine import QUERY_LIMIT, QueryError, ViewDB, contracts_of, run_query
 from adr_store.tables.overlay import Manifest
+from adr_store.tables.parse import base_key
 from adr_store.tables.semantic import UnknownTable, describe
 from adr_store.tables.sqlguard import SQL_ROW_CAP, SqlRefused, run_sql
 from adr_store.tool_catalog import ToolCatalog
 from adr_store.tool_records import definition as tool_definition
+from adr_store.tools_graph import (  # noqa: F401 - the graph tools' results, re-exported
+    BrowseResult,
+    EdgeOut,
+    GraphFindResult,
+    NeighborsResult,
+    NodeOut,
+    PathsResult,
+    RelatedResult,
+)
+from adr_store.units import index as units_index
+from adr_store.units import tools_units as tu
+from adr_store.units.concepts import _KIND_RANK, _UNIT_ID, scope_contains
+from adr_store.units.contracts import UNIT_TYPES
+from adr_store.units.ecfr import normalise_rule_id
+from adr_store.units.envelope import Unit
+from adr_store.units.procedures import ProcedureBody
+from adr_store.units.render import render_mermaid, render_skill
 
 GREP_MAX = 100
 GREP_TIMEOUT, GREP_TIMEOUT_MAX = 10.0, 60.0  # seconds a grep pattern may spend matching
@@ -283,6 +382,23 @@ NO_TABLES = "no tables for snapshot {}…; run `adr tables build` and `adr table
 NO_HANDLE_TABLES = "the handle names no tables; call without a handle or with a current one"
 TABLE_DB_CACHE = 8  # per-view table databases per Tools instance (LRU, see `_view_db`)
 QUERY_ROW_CAP = SQL_ROW_CAP  # ids of a `list`, groups of a `count_by` (one more: truncated)
+NO_UNITS = "no units for snapshot {}…; run `adr units build` and `adr units gate`"
+NO_HANDLE_UNITS = "the handle names no units; call without a handle or with a current one"
+NO_UNIT_TUNING = "the unit index tuning cannot be read"
+NOT_PINNED = ("the unit-index tuning in force is not pinned for units {}; run `adr units pin "
+              "--store {}` (or `adr-eval p4-tune`)")
+NO_BINDINGS = ("no bindings for snapshot {}…; run `adr units review` and `adr bindings "
+               "promote`")
+BINDINGS_UNITS = ("the current bindings {} were built against units {}, not the units {} this "
+                  "call reads; promote bindings built against them")
+ENFORCEMENT_CACHE = 4  # loaded bindings contexts kept in memory (by store, bindings, units)
+UNKNOWN_RULE = "no rule card with that rule_id is in force for this caller"
+UNKNOWN_PROCEDURE = "no procedure with that id"
+NO_DEFINITION = "no definition"
+UNIT_LIMIT_MAX = 100  # most hits, cards or catalog entries one unit call returns
+NEAREST = 5  # labels `define` suggests for an unknown term
+HIT_TEXT_MAX = 1_000  # characters of reader text in a `unit_search` hit (`truncated` beyond)
+PROCEDURE_VIEWS = ("catalog", "skill", "mermaid", "ir")
 
 
 class ToolError(Exception):
@@ -527,6 +643,106 @@ class SqlResult(_Result):
     applicability: str | None
     applicability_filters: dict
     excluded_by_filter: int
+    handle: dict | None = None
+
+
+@dataclass(frozen=True)
+class Sense(_Result):
+    """One visible sense of a defined term: the concept unit, its scope and definition."""
+
+    unit_id: str
+    term: str  # the concept's preferred label
+    scope: dict  # {kind, ref}
+    definition: str  # the definition text (verbatim)
+    doc_id: str
+    start: int  # the definition's span in the document
+    end: int
+
+
+@dataclass(frozen=True)
+class DefineResult(_Result):
+    term: str
+    senses: list[Sense]  # ranked: scope holds the context, then narrowest, then unit id
+    nearest: list[str]  # with no sense: at most `NEAREST` visible labels by edit distance
+    snapshot: str
+    units: str
+    applicability_filters: dict
+    handle: dict | None = None
+
+
+@dataclass(frozen=True)
+class RuleCard(_Result):
+    """A rule card as `rule_lookup` returns it; `closure` entries are `{relation, ref,
+    unit_id, doc_id, start, end, text}`, the text re-sliced from the document."""
+
+    unit_id: str
+    rule_id: str  # the canonical ref, "33 CFR 117.1081(a)(2)"
+    rule_version: str  # text_sha12
+    doc_id: str
+    modality: str
+    text: str
+    start: int
+    end: int
+    conditions: list | None  # where extracted (enrichment), else None
+    bindings: list[dict]
+    closure: list[dict]
+
+
+@dataclass(frozen=True)
+class RuleLookupResult(_Result):
+    query: str | None
+    rule_id: str | None
+    cards: list[RuleCard]
+    snapshot: str
+    units: str
+    applicability_filters: dict
+    excluded_by_filter: int  # documents of the view (within `part`) the filters excluded
+    truncated: bool = False  # a rule_id matched more cards than `limit`
+    handle: dict | None = None
+
+
+@dataclass(frozen=True)
+class ProcedureLookupResult(_Result):
+    task: str | None
+    id: str | None
+    view: str
+    catalog: list[dict] | None  # {rank, unit_id, canonical_ref, title, when_to_use, doc_id,
+    #                             score}
+    rendering: str | dict | None  # SKILL.md, Mermaid or the IR of the procedure `id`
+    snapshot: str
+    units: str
+    applicability_filters: dict
+    handle: dict | None = None
+
+
+@dataclass(frozen=True)
+class UnitSearchResult(_Result):
+    query: str
+    types: list[str]
+    hits: list[dict]  # {rank, unit_id, type, title, canonical_ref, doc_id, start, end,
+    #                   status, score, text, truncated, pointer}
+    snapshot: str
+    units: str
+    applicability_filters: dict
+    handle: dict | None = None
+
+
+@dataclass(frozen=True)
+class CheckRulesResult(_Result):
+    """The gate's decision on an intended call (§12.7): its outcome, (rule id, version) pairs,
+    each rule's text (None when its source document is hidden from the caller, P5),
+    deciding sections, missing facts and next allowed time, under the bindings id."""
+
+    outcome: str
+    rule_ids: list[list[str]]
+    rule_text: dict[str, str | None]
+    deciding_sections: list[str]
+    missing_facts: list[str]
+    next_allowed: str | None
+    evaluated_outcome: str | None  # deny_request: the outcome of the opening it judged
+    bindings: str
+    snapshot: str
+    units: str
     handle: dict | None = None
 
 
@@ -792,7 +1008,70 @@ class _GrepWorker:
         return value
 
 
+# -- knowledge units (Phase 4) ---------------------------------------------------------------
+# The units of a build, their index and the pure helpers are in `units.tools_units`; the
+# argument checks (which raise `ToolError`) are here.
+
+_UNIT_SETS = tu.UNIT_SETS  # the process cache of unit builds (tests read it)
+_edit_distance = tu.edit_distance
+
+
+def _part_prefix(part: str) -> str:
+    prefix = tu.part_prefix(part)
+    if prefix is None:
+        raise ToolError(f"bad part {part!r}: give a CFR part, such as '33 CFR 117' or '117'")
+    return prefix
+
+
+def _unit_limit(limit: object) -> int:
+    if isinstance(limit, bool) or not isinstance(limit, int) or \
+            not 1 <= limit <= UNIT_LIMIT_MAX:
+        raise ToolError(f"limit must be between 1 and {UNIT_LIMIT_MAX}, got {limit!r}")
+    return limit
+
+
+def _unit_types(types: object) -> tuple[str, ...] | None:
+    """The unit types a `unit_search` masks to (sorted, distinct), None for every type."""
+    if types is None:
+        return None
+    if not isinstance(types, (list, tuple)) or not types or \
+            not all(isinstance(t, str) and t in UNIT_TYPES for t in types):
+        raise ToolError(f"types must be a non-empty list of unit types "
+                        f"({', '.join(UNIT_TYPES)}), got {_filters_arg(types)!r}")
+    return tuple(sorted(set(types)))
+
+
 # -- the tools ------------------------------------------------------------------------------
+
+
+_ENFORCEMENT: OrderedDict = OrderedDict()  # (store, bindings id, units id) -> Enforcement
+
+
+def _caller_facts(facts: object) -> object:
+    """The agent's facts as a record (N12): `{name: {value, source?, seq?}}` kept (source
+    "caller" when absent), a bare value made `{value, source: "caller"}`; anything else is
+    returned as it is (the decision then fails closed on it)."""
+    if facts is None:
+        return {}
+    if not isinstance(facts, dict):
+        return facts
+    out = {}
+    for name, v in facts.items():
+        if isinstance(v, dict) and "value" in v and set(v) <= {"value", "source", "seq"}:
+            out[name] = {"source": "caller", **v}
+        elif isinstance(v, dict):
+            out[name] = v                     # malformed: the decision fails closed
+        else:
+            out[name] = {"value": v, "source": "caller"}
+    return out
+
+
+def _facts_sha256(facts: object) -> str:
+    try:
+        text = json.dumps(facts, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    except (TypeError, ValueError):
+        text = repr(facts)
+    return sha256_text(text)
 
 
 class Tools:
@@ -805,10 +1084,13 @@ class Tools:
     principal. Calls on one instance run one at a time.
 
     Only the tool methods (`search`, `read`, `grep`, `search_tools`, `load_tool`,
-    `describe_tables`, `query_table`, `sql`) serve a caller; the MCP layer must call nothing
-    else. `index`, `tools_index`, `active_index`, `active_system` and `active_tool_index` are
-    operator calls, refused with the ACL layer (`index` and `tools_index` after resolving
-    access, so they are logged with the caller's decision)."""
+    `describe_tables`, `query_table`, `sql`, `define`, `rule_lookup`, `procedure_lookup`,
+    `unit_search`, `check_rules`, `graph_find`, `graph_neighbors`, `graph_paths`, `related`,
+    `browse`) serve a caller; the MCP layer must call nothing else (`tree_view` gives the
+    operator a caller's tree to export or lint). `index`, `tools_index`, `active_index`,
+    `active_system` and `active_tool_index` are operator calls, refused with the ACL layer
+    (`index` and `tools_index` after resolving access, so they are logged with the caller's
+    decision)."""
 
     def __init__(self, store_path: Path, *, emb_cache: Path = DEFAULT_EMB_CACHE,
                  acl: bool = False, caller: str | None = None,
@@ -1040,7 +1322,8 @@ class Tools:
                     self.store_path, active["fingerprint"]) is None:
                 active = None
             known["index"] = active
-        for part in ("applicability", "dedup", "tools", "tool_index", "tables"):
+        for part in ("applicability", "dedup", "tools", "tool_index", "tables", "units",
+                     "unit_index", "graph"):
             if part in self._memo:
                 known[part] = self._memo[part]
         if "dedup" not in known and known["index"] is not None and self._index is not None \
@@ -2170,3 +2453,715 @@ class Tools:
         return {"applicability": None if applied.overlay is None else applied.overlay.overlay_id,
                 "applicability_filters": applied.filters.to_dict(),
                 "excluded_by_filter": applied.excluded}
+
+    # -- knowledge units (Phase 4) -----------------------------------------------------
+
+    def _units(self, fields: dict) -> tu.UnitSet:
+        """The unit build the call reads (logged in `fields`): the handle's, or `units/HEAD`
+        when its manifest is of the call's content snapshot (NO_UNITS otherwise: a build not
+        yet promoted, or one of an older snapshot, is never used; NO_HANDLE_UNITS for a
+        handle without units). Never a fallback to HEAD.
+
+        Its index runs on a tuning entry (spec P42): the handle's pinned one (the uniform
+        lexical default for a handle saved before Task 12, with a null `unit_index`), or the
+        tuning file's entry for the build's corpus when it is pinned for the build or is the
+        corpus's default; any other entry is refused (`NOT_PINNED`, fail closed). Below
+        `w = 1` the index fuses the stored dense vectors (refused when they are missing). A
+        read never writes."""
+        if self._pin is not None:
+            units_id = self._pin.units
+            if units_id is None:
+                raise ToolError(NO_HANDLE_UNITS)
+        else:
+            units_id = handles_mod.units_head(self.store_path, self.snapshot)
+            if units_id is None:
+                raise ToolError(NO_UNITS.format(self.snapshot[:12]))
+        m = handles_mod.units_manifest(self.store_path, units_id)
+        if m is None or m.snapshot != self.snapshot:
+            if self._pin is not None:  # checked on entry: removed or damaged since
+                raise handles_mod.unavailable("units")
+            raise ToolError(NO_UNITS.format(self.snapshot[:12]))
+        if self._pin is not None:
+            tuning = self._pin.unit_tuning or units_index.default_tuning(m.corpus)
+            unit_index = self._pin.handle.unit_index
+        else:
+            try:
+                tuning = units_index.load_tuning(m.corpus)
+            except (OSError, ValueError) as e:
+                raise ToolError(f"{NO_UNIT_TUNING}: {e}") from e
+            unit_index = units_index.tuning_id(tuning)
+            if units_index.pinned_tuning(self.store_path, units_id, unit_index,
+                                         corpus=m.corpus) is None:
+                raise ToolError(NOT_PINNED.format(units_id[:12], self.store_path))
+        fields["units"] = self._memo["units"] = units_id
+        self._memo["unit_index"] = unit_index
+        emb = make_embedding_cache(self.emb_cache) if tuning["w"] < 1 else None
+        try:
+            return tu.UnitSet.of(self.store_path, units_id, m, tuning, emb)
+        except units_index.UnitVectorsMissing as e:
+            raise ToolError(f"{e}; {NOT_PINNED.format(units_id[:12], self.store_path)}") \
+                from e
+
+    def _unit_scope(self, filters: dict, fields: dict
+                    ) -> tuple[_Applied, frozenset[str] | None, frozenset[str] | None,
+                               frozenset[str]]:
+        """(the filters applied, the caller's view, the documents the filters admit in it,
+        the documents whose units the call may return). The view (None without the ACL
+        layer: every document) sets the unit index's statistics; the admitted documents
+        (None: the whole view) only mask it, before any cut (P41, Phase 2 §6.2)."""
+        applied = self._apply(filters, fields)
+        view = None if self._access_now is None else frozenset(self._doc_ids())
+        admitted = applied.allowed
+        allowed = frozenset(self.store.doc_ids()) if admitted is None else admitted
+        return applied, view, admitted, allowed
+
+    def _note_hidden(self, units: list[Unit], view: frozenset[str] | None) -> None:
+        """Log (never return) the ids of units a request named that the caller cannot see."""
+        if self._not_visible is not None and view is not None:
+            self._not_visible += [u.unit_id for u in units if u.doc_id not in view]
+
+    @staticmethod
+    def _unit_fields() -> dict:
+        return {"units": None, "filters": None, "applicability": None}
+
+    def _sense_context(self, context: str | None, us: tu.UnitSet, allowed: frozenset[str]
+                       ) -> tuple[str | None, str | None, str | None]:
+        """(the ref `context` stands for, the subpart holding it, the document of a context
+        unit). A unit id the caller may see stands for where the unit sits
+        (`tools_units.context_ref`: a card's provision, a concept's scope, another unit's
+        section, chapter or document scope) and its document, with the unit's own subpart; a
+        unit id the caller may not see is read as the ref it names, as an absent one is.
+        Another context is normalised as a rule id when it is one. Without a visible context
+        unit, the subpart comes from a visible rule card in force (the filters applied) of the
+        context's section."""
+        if context is None:
+            return None, None, None
+        c = context.strip()
+        if m := _UNIT_ID.match(c):
+            u = us.units.get(c)
+            if u is not None and u.doc_id in allowed:
+                return tu.context_ref(u, us.corpus), tu.subpart(u), u.doc_id
+            ref = m.group(1)
+        else:
+            ref = normalise_rule_id(c) or c
+        section = tu.section_of(ref)
+        unit = next((u for u in us.by_type.get("rule_card", ())
+                     if u.doc_id in allowed and tu.section_of(u.canonical_ref) == section),
+                    None)
+        return ref, None if unit is None else tu.subpart(unit), None
+
+    def define(self, term: str, context: str | None = None, *, as_of=None,
+               include_superseded: bool = False,
+               handle: handles_mod.Handle | dict | None = None) -> DefineResult:
+        """Every visible sense of `term` (§7): concepts whose preferred or alternate label
+        has its base key, else whose hidden labels hold it, among the units of the
+        documents of the caller's view that the filters (`as_of`, `include_superseded`)
+        admit; ranked by whether the scope holds `context` (a canonical ref, or a unit id
+        standing for where the unit sits: `_sense_context`),
+        then narrowest scope, then unit id. No sense: `nearest` holds at most `NEAREST`
+        visible labels by edit distance (ties by label). `handle` pins the call."""
+        fields = self._unit_fields()
+
+        def run():
+            _must_be_str(term, "term")
+            _must_be_str(context, "context", optional=True)
+            us = self._units(fields)
+            applied, _, _, allowed = self._unit_scope(
+                {"as_of": as_of, "include_superseded": include_superseded}, fields)
+            concepts = [u for u in us.by_type.get("concept", ()) if u.doc_id in allowed]
+            key = base_key(term)
+            found = [u for u in concepts if key and key in {base_key(x) for x in tu.labels(u)}]
+            if not found:
+                found = [u for u in concepts if key and key in u.body["hidden_labels"]]
+            ref, sub, doc = self._sense_context(context, us, allowed)
+
+            def rank(u: Unit) -> tuple:
+                scope = u.body["scope"]
+                # a document scope holds every unit of its document
+                inside = (doc is not None and scope["kind"] == "document" and u.doc_id == doc) \
+                    or (ref is not None and scope_contains(scope["ref"], ref, subpart=sub))
+                return (not inside, _KIND_RANK.get(scope["kind"], len(_KIND_RANK)), u.unit_id)
+
+            senses = [Sense(u.unit_id, u.body["pref_label"], dict(u.body["scope"]),
+                            u.body["definition"]["text"], u.doc_id,
+                            *u.body["definition"]["span"]) for u in sorted(found, key=rank)]
+            nearest = []
+            if not senses:
+                labels = sorted({x for u in concepts for x in tu.labels(u)})
+                nearest = sorted(labels, key=lambda x: (tu.edit_distance(key, base_key(x)), x)
+                                 )[:NEAREST]
+            res = DefineResult(term, senses, nearest, self.snapshot, us.units_id,
+                               applied.filters.to_dict(), handle=self._result_handle())
+            return res, [x.unit_id for x in senses], {}
+
+        args = {"term": _filters_arg(term), "context": _filters_arg(context),
+                "as_of": _filters_arg(as_of), "include_superseded": include_superseded}
+        return self._call("define", args, run, fields, handle=handle)
+
+    def rule_lookup(self, query: str | None = None, *, rule_id: str | None = None,
+                    part: str | None = None, as_of=None, include_superseded: bool = False,
+                    closure: bool = True, limit: int = 10,
+                    handle: handles_mod.Handle | dict | None = None) -> RuleLookupResult:
+        """Rule cards (§8, §11.2): ranked for `query` by the unit index, or every card of
+        `rule_id` (normalised: "§117.1081(a)(2)", "33 CFR 117.1081 (a)(2)", "117.1081(a)(2)";
+        a section id returns every card at or under it, newest version first, then in
+        document order), at most `limit` (`truncated` when a rule id matched more). Only
+        cards of the documents of the caller's view that the filters admit, and of `part`
+        when given, are considered, before any ranking. An unknown, malformed, hidden or
+        filtered rule id is `UNKNOWN_RULE`. With `closure`, each card carries its closure
+        (one level, in `RELATIONS` order) with the text re-sliced; an entry already shown
+        under an earlier card is not repeated. `excluded_by_filter` counts the documents of
+        the view (of `part`, when given) that the filters excluded. `handle` pins the
+        call."""
+        fields = self._unit_fields()
+
+        def run():
+            _must_be_str(query, "query", optional=True)
+            _must_be_str(rule_id, "rule_id", optional=True)
+            _must_be_str(part, "part", optional=True)
+            if (query is None) == (rule_id is None):
+                raise ToolError("give a query or a rule_id, not both")
+            if not isinstance(closure, bool):
+                raise ToolError(f"closure must be true or false, got {closure!r}")
+            n = _unit_limit(limit)
+            prefix = None if part is None else _part_prefix(part)
+            us = self._units(fields)
+            applied, view, admitted, allowed = self._unit_scope(
+                {"as_of": as_of, "include_superseded": include_superseded}, fields)
+            cards = us.by_type.get("rule_card", [])
+            excluded = applied.excluded
+            if prefix is not None:
+                in_part = {u.doc_id for u in cards if u.canonical_ref.startswith(prefix + ".")}
+                # the count covers the documents of the view the part would otherwise admit
+                excluded = len(in_part.intersection(self._doc_ids()) - allowed)
+                allowed = allowed & in_part
+                admitted = allowed
+            truncated = False
+            if rule_id is not None:
+                rid = normalise_rule_id(rule_id)
+                named = [] if rid is None else [u for u in cards if tu.under(u.canonical_ref, rid)]
+                self._note_hidden(named, view)
+                hits = sorted((u for u in named if u.doc_id in allowed), key=tu.card_order)
+                if not hits:
+                    raise ToolError(UNKNOWN_RULE)
+                truncated, hits = len(hits) > n, hits[:n]
+            else:
+                hits = [us.units[i] for i, _ in us.index.search(
+                    query, types=("rule_card",), view=view, admitted=admitted, k=n)]
+            out = self._rule_cards(hits, us, allowed, closure)
+            res = RuleLookupResult(query, rule_id, out, self.snapshot, us.units_id,
+                                   applied.filters.to_dict(), excluded, truncated,
+                                   handle=self._result_handle())
+            return res, [c.unit_id for c in out], {}
+
+        args = {"query": _filters_arg(query), "rule_id": _filters_arg(rule_id),
+                "part": _filters_arg(part), "as_of": _filters_arg(as_of),
+                "include_superseded": include_superseded, "closure": closure,
+                "limit": _filters_arg(limit)}
+        return self._call("rule_lookup", args, run, fields, handle=handle)
+
+    def _rule_cards(self, hits: list[Unit], us: tu.UnitSet, allowed: frozenset[str],
+                    closure: bool) -> list[RuleCard]:
+        texts: dict[str, str] = {}
+
+        def text(doc_id: str, start: int, end: int) -> str:
+            if doc_id not in texts:
+                texts[doc_id] = self.store.text(doc_id)
+            return texts[doc_id][start:end]
+
+        shown: set[tuple[str, int, int]] = set()
+        out = []
+        for u in hits:
+            entries = []
+            if closure:
+                mine = set()
+                for e in u.body["closure"]:
+                    target = us.units.get(e["unit_id"]) if e["unit_id"] is not None else None
+                    if e["doc_id"] not in allowed or (e["unit_id"] is not None and (
+                            target is None or target.doc_id not in allowed)):
+                        continue  # a hidden target does not exist
+                    key = (e["doc_id"], *e["span"])
+                    if key in shown:
+                        continue
+                    mine.add(key)
+                    entries.append({"relation": e["relation"], "ref": e["ref"],
+                                    "unit_id": e["unit_id"], "doc_id": e["doc_id"],
+                                    "start": key[1], "end": key[2], "text": text(*key)})
+                shown |= mine
+            b = u.body
+            out.append(RuleCard(u.unit_id, u.canonical_ref, u.version, u.doc_id, b["modality"],
+                                b["text"], *tu.span(u), tu.model_value(b.get("conditions")),
+                                [{"id": x} for x in b.get("bindings", [])], entries))
+        return out
+
+    def procedure_lookup(self, task: str | None = None, *, id: str | None = None,
+                         view: Literal["catalog", "skill", "mermaid", "ir"] = "catalog",
+                         as_of=None, limit: int = 5,
+                         handle: handles_mod.Handle | dict | None = None
+                         ) -> ProcedureLookupResult:
+        """Procedures (§9.2): catalog entries (canonical ref, title, `when_to_use`) ranked
+        for `task`, at most `limit`; or the procedure `id` (a unit id or canonical ref) as
+        its catalog entry, SKILL.md, Mermaid or IR (`view`). Only procedures of the
+        documents of the caller's view that the filters admit (`as_of`; superseded ones
+        excluded) are considered; an unknown or hidden id is `UNKNOWN_PROCEDURE`. One level
+        of disclosure. `handle` pins the call."""
+        fields = self._unit_fields()
+
+        def run():
+            _must_be_str(task, "task", optional=True)
+            _must_be_str(id, "id", optional=True)
+            if view not in PROCEDURE_VIEWS:
+                raise ToolError(f"view must be one of {', '.join(PROCEDURE_VIEWS)}, got "
+                                f"{_filters_arg(view)!r}")
+            if (task is None) == (id is None):
+                raise ToolError("give a task or an id, not both")
+            if task is not None and view != "catalog":
+                raise ToolError(f"view {view} renders one procedure: give its id (from the "
+                                f"catalog of a task)")
+            n = _unit_limit(limit)
+            us = self._units(fields)
+            applied, docs, admitted, allowed = self._unit_scope({"as_of": as_of}, fields)
+            catalog = rendering = None
+            if task is not None:
+                catalog = [tu.catalog_entry(us.units[i], rank, score) for rank, (i, score)
+                           in enumerate(us.index.search(task, types=("procedure",), view=docs,
+                                                        admitted=admitted, k=n), 1)]
+                shown = [e["unit_id"] for e in catalog]
+            else:
+                named = us.units.get(id)
+                named = [named] if named is not None and named.type == "procedure" else [
+                    u for u in us.by_type.get("procedure", ()) if u.canonical_ref == id]
+                self._note_hidden(named, docs)
+                unit = next((u for u in named if u.doc_id in allowed), None)
+                if unit is None:
+                    raise ToolError(UNKNOWN_PROCEDURE)
+                if view == "catalog":
+                    catalog = [tu.catalog_entry(unit, 1, None)]
+                elif view == "skill":
+                    rendering = render_skill(unit)
+                elif view == "mermaid":
+                    rendering = render_mermaid(ProcedureBody.model_validate(unit.body))
+                else:
+                    rendering = json.loads(json.dumps(unit.body))
+                shown = [unit.unit_id]
+            res = ProcedureLookupResult(task, id, view, catalog, rendering, self.snapshot,
+                                        us.units_id, applied.filters.to_dict(),
+                                        handle=self._result_handle())
+            return res, shown, {}
+
+        args = {"task": _filters_arg(task), "id": _filters_arg(id), "view": _filters_arg(view),
+                "as_of": _filters_arg(as_of), "limit": _filters_arg(limit)}
+        return self._call("procedure_lookup", args, run, fields, handle=handle)
+
+    def unit_search(self, query: str, types: list[str] | None = None, *, as_of=None,
+                    limit: int = 10,
+                    handle: handles_mod.Handle | dict | None = None) -> UnitSearchResult:
+        """Units of any type (or of `types`) ranked for `query` by the unit index (§11.1,
+        §11.2: no question-type routing), at most `limit`, among the units of the documents
+        of the caller's view that the filters admit (`as_of`; superseded ones excluded).
+        A hit carries the unit's envelope, its first span, its reader text (at most
+        `HIT_TEXT_MAX` characters, `truncated` beyond; never its aids) and, for a table
+        record, its pointer. `handle` pins the call."""
+        fields = self._unit_fields()
+
+        def run():
+            _must_be_str(query, "query")
+            wanted = _unit_types(types)
+            n = _unit_limit(limit)
+            us = self._units(fields)
+            applied, docs, admitted, _ = self._unit_scope({"as_of": as_of}, fields)
+            ranked = us.index.search(query, types=wanted, view=docs, admitted=admitted, k=n)
+            hits = [tu.hit(us.units[i], rank, score, HIT_TEXT_MAX)
+                    for rank, (i, score) in enumerate(ranked, 1)]
+            res = UnitSearchResult(query, list(us.types if wanted is None else wanted), hits,
+                                   self.snapshot, us.units_id, applied.filters.to_dict(),
+                                   handle=self._result_handle())
+            return res, [h["unit_id"] for h in hits], {}
+
+        args = {"query": _filters_arg(query), "types": _filters_arg(types),
+                "as_of": _filters_arg(as_of), "limit": _filters_arg(limit)}
+        return self._call("unit_search", args, run, fields, handle=handle)
+
+    def _enforcement(self, bindings_id: str, units_id: str):
+        """The loaded bindings context (`gate.server.load_enforcement`, which verifies every
+        binding), cached by store, bindings id and units id (bindings sets are write-once)."""
+        from adr_store.gate.server import load_enforcement
+
+        key = (str(self.store_path.resolve()), bindings_id, units_id)
+        with _VIEW_LOCK:
+            if key in _ENFORCEMENT:
+                _ENFORCEMENT.move_to_end(key)
+                return _ENFORCEMENT[key]
+        enf = load_enforcement(self.store_path, bindings_id)
+        with _VIEW_LOCK:
+            _ENFORCEMENT[key] = enf
+            while len(_ENFORCEMENT) > ENFORCEMENT_CACHE:
+                _ENFORCEMENT.popitem(last=False)
+        return enf
+
+    def check_rules(self, intent: dict, facts: dict | None = None, *, as_of: str | None = None,
+                    handle: handles_mod.Handle | dict | None = None) -> CheckRulesResult:
+        """The gate's decision (§12.6, `decide.judge`, the function the gate process runs) on
+        an intended call `intent` = `{tool, args}` with the caller's `facts` (§12.7, N12):
+        `{name: {value, source}}` or bare values (normalised to `{value, source: "caller"}`).
+        For `deny_request` the args carry `requested_open_at`, `rule_id` and `reason`, as the
+        gated tool does; every gated call names its `section` and `draw`. `as_of` (an ISO
+        date or datetime; default the version not superseded) picks the 33 CFR 117 version in
+        force. It executes nothing and issues no token. The bindings are `bindings/HEAD`'s
+        (NO_BINDINGS when there is none for the snapshot the call reads; refused when they
+        were built against other units than the call reads); bindings that do not load, or
+        anything the decision fails closed on, give a deny under `adr.gate.fail-closed@1`.
+        Enforcement ignores visibility: the rule ids and versions are given whatever the
+        caller can see, and a rule's text only when its source document is visible (P5).
+        Logged as a read, with the SHA-256 of the facts and never the facts. `handle` pins
+        the call's snapshot and units."""
+        from adr_store.bindings import decide as dm
+        from adr_store.bindings.manifest import BINDINGS_DIR
+
+        fields = {**self._unit_fields(), "bindings": None}
+
+        def run():
+            us = self._units(fields)
+            try:
+                bindings_id = (self.store_path / BINDINGS_DIR / "HEAD").read_text(
+                    encoding="utf-8").strip()
+            except (OSError, UnicodeDecodeError):
+                raise ToolError(NO_BINDINGS.format(self.snapshot[:12])) from None
+            fields["bindings"] = bindings_id
+            try:
+                enf = self._enforcement(bindings_id, us.units_id)
+            except Exception as e:  # noqa: BLE001 - bindings that do not load deny (P15)
+                enf, d = None, dm.fail_closed(f"the bindings do not load: {type(e).__name__}")
+            if enf is not None:
+                if enf.snapshot != self.snapshot:
+                    raise ToolError(NO_BINDINGS.format(self.snapshot[:12]))
+                if enf.units_id != us.units_id:
+                    raise ToolError(BINDINGS_UNITS.format(bindings_id[:12], enf.units_id[:12],
+                                                          us.units_id[:12]))
+                if isinstance(intent, dict) and set(intent) == {"tool", "args"}:
+                    d = dm.judge(enf, intent["tool"], intent["args"], _caller_facts(facts),
+                                 as_of)
+                else:
+                    d = dm.fail_closed("malformed intent: give {tool, args}")
+            a = self._access_now
+            text: dict[str, str | None] = {}
+            for rule_id, _ in d.rule_ids:
+                if rule_id in dm.SYSTEM_TEXT:
+                    text[rule_id] = dm.SYSTEM_TEXT[rule_id]
+                    continue
+                doc = d.sources.get(rule_id)
+                seen = a is None or doc in a.docs
+                text[rule_id] = enf.texts.get((rule_id, doc)) if seen and enf else None
+            res = CheckRulesResult(d.outcome, [list(r) for r in d.rule_ids], text,
+                                   list(d.deciding_sections), list(d.missing_facts),
+                                   d.next_allowed, d.evaluated_outcome, bindings_id,
+                                   self.snapshot, us.units_id,
+                                   handle=self._result_handle())
+            return res, [], {"decision": d.outcome,
+                             "rule_ids": [list(r) for r in d.rule_ids],
+                             "fail_closed": d.fail_closed}
+
+        args = {"intent": _filters_arg(intent), "facts_sha256": _facts_sha256(facts),
+                "as_of": _filters_arg(as_of)}
+        return self._call("check_rules", args, run, fields, handle=handle)
+
+    # -- the statement graph (Phase 5) -------------------------------------------------
+
+    @staticmethod
+    def _graph_fields() -> dict:
+        return {"graph": None, "filters": None, "applicability": None}
+
+    def _graph_id(self, fields: dict) -> str:
+        """The id of the graph the call reads (logged in `fields`): the handle's, or
+        `graph/HEAD` when it is of the call's content snapshot and the store's units (never a
+        fallback to HEAD). Resolved first, before any argument is checked, so every line
+        written after it (an answer or any later refusal) names the graph (S2)."""
+        if "graph" in self._memo:
+            return self._memo["graph"]
+        if self._pin is not None:
+            graph_id = self._pin.graph
+            if graph_id is None:
+                raise ToolError(tg.NO_HANDLE_GRAPH)
+        else:
+            graph_id = handles_mod.graph_head(self.store_path, self.snapshot)
+            if graph_id is None:
+                raise ToolError(tg.NO_GRAPH.format(self.snapshot[:12]))
+        fields["graph"] = self._memo["graph"] = graph_id
+        return graph_id
+
+    def _graph_scope(self, fields: dict, as_of: object, include_superseded: object,
+                     known_at: object) -> tg.Scope:
+        """The graph the call reads (`_graph_id`), loaded; the filters applied, then the
+        caller's view of it at build `known_at`."""
+        graph_id = self._graph_id(fields)
+        try:
+            g = graph_view.load(self.store_path, graph_id)
+        except GraphError as e:
+            if self._pin is not None:  # checked on entry: removed or damaged since
+                raise handles_mod.unavailable("graph") from e
+            raise ToolError(f"{tg.NO_GRAPH.format(self.snapshot[:12])} ({e})") from e
+        seq = g.manifest.seq
+        k = tg.known_at_arg(known_at, seq)
+        applied, view, admitted, _ = self._unit_scope(
+            {"as_of": as_of, "include_superseded": include_superseded}, fields)
+        f = applied.filters
+        gv = graph_view.visible(g, admitted, as_of=f.as_of,
+                                include_superseded=f.include_superseded,
+                                known_at=None if k == seq else k)
+        return tg.Scope(g, gv, view, k, f.to_dict(), admitted, applied)
+
+    def _graph_args(self, args: dict, as_of, include_superseded, known_at) -> dict:
+        return {k: _filters_arg(v) for k, v in args.items()} | {
+            "as_of": _filters_arg(as_of), "include_superseded": include_superseded,
+            "known_at": _filters_arg(known_at)}
+
+    def graph_find(self, text: str, kinds: list[str] | None = None, *, limit: int | None = None,
+                   as_of=None, include_superseded: bool = False, known_at: int | None = None,
+                   handle: handles_mod.Handle | dict | None = None) -> GraphFindResult:
+        """The visible nodes `text` names (`tools_graph.find`): exact label, then lexicon key,
+        then alias (a concept's alternate label, a rule id, a Phase 3 entity key); by match
+        type, degree in the view, id; at most `limit` (1 to `FIND_LIMIT`, its default).
+        `handle` pins the call."""
+        fields = self._graph_fields()
+
+        def run():
+            self._graph_id(fields)
+            _must_be_str(text, "text")
+            wanted = tg.kinds_arg(kinds)
+            size = tg.limit_arg(limit, tg.FIND_LIMIT)
+            sc = self._graph_scope(fields, as_of, include_superseded, known_at)
+            found, truncated, hidden = tg.find(sc, text, wanted, size)
+            if self._not_visible is not None:
+                self._not_visible += hidden
+            res = GraphFindResult(text, None if wanted is None else list(wanted),
+                                  [tg.node_out(n) for n, _ in found], [m for _, m in found],
+                                  truncated, self.snapshot, sc.graph_id, sc.filters,
+                                  sc.known_at, handle=self._result_handle(), limit=size)
+            return res, [n.node_id for n, _ in found], {}
+
+        args = self._graph_args({"text": text, "kinds": kinds, "limit": limit}, as_of,
+                                include_superseded, known_at)
+        return self._call("graph_find", args, run, fields, handle=handle)
+
+    def graph_neighbors(self, node: str, predicates: list[str] | None = None, *,
+                        direction: Literal["out", "in", "both"] = "out", history: bool = False,
+                        cursor: str | None = None, limit: int | None = None, as_of=None,
+                        include_superseded: bool = False, known_at: int | None = None,
+                        handle: handles_mod.Handle | dict | None = None) -> NeighborsResult:
+        """One hop from a visible node (`tools_graph.neighbor_edges`): its edges of
+        `predicates` (None: any) in `direction`, with the invalidated ones when `history`; a
+        page of `limit` edges (1 to `NEIGHBOR_PAGE`, its default) at `cursor`, an offset in
+        that order that holds across limits. `handle` pins the call."""
+        fields = self._graph_fields()
+
+        def run():
+            self._graph_id(fields)
+            if direction not in tg.DIRECTIONS:
+                raise ToolError(f"direction must be one of {', '.join(tg.DIRECTIONS)}, got "
+                                f"{_filters_arg(direction)!r}")
+            if not isinstance(history, bool):
+                raise ToolError(f"history must be true or false, got {history!r}")
+            preds = tg.predicates_arg(predicates, inverse=False, optional=True)
+            offset = tg.cursor_arg(cursor)
+            size = tg.limit_arg(limit, tg.NEIGHBOR_PAGE)
+            sc = self._graph_scope(fields, as_of, include_superseded, known_at)
+            center = sc.require(node, self._not_visible)
+            every = tg.neighbor_edges(sc.view, center.node_id, preds, direction, history)
+            edges, nxt = tg.page(every, offset, size)
+            others = sorted({e.dst if e.src == center.node_id else e.src for e in edges})
+            res = NeighborsResult(tg.node_out(center), None if preds is None else list(preds),
+                                  direction, history, [tg.edge_out(e) for e in edges],
+                                  [tg.node_out(sc.view.nodes[i]) for i in others],
+                                  self.snapshot, sc.graph_id, sc.filters, sc.known_at,
+                                  cursor=cursor, next_cursor=nxt,
+                                  handle=self._result_handle(), limit=size, total=len(every))
+            return res, [e.edge_id for e in edges], {}
+
+        args = self._graph_args({"node": node, "predicates": predicates,
+                                 "direction": direction, "history": history,
+                                 "cursor": cursor, "limit": limit}, as_of, include_superseded,
+                                known_at)
+        return self._call("graph_neighbors", args, run, fields, handle=handle)
+
+    def graph_paths(self, start: str, predicates: list[str], *, end: str | None = None,
+                    max_hops: int = 3, cursor: str | None = None, limit: int | None = None,
+                    as_of=None, include_superseded: bool = False, known_at: int | None = None,
+                    handle: handles_mod.Handle | dict | None = None) -> PathsResult:
+        """Typed walks from a visible node: without `end`, the nodes reached by following
+        `predicates` in order, one witness path each (`tools_graph.typed_walk`); with `end`,
+        every simple path of at most `max_hops` hops over `predicates`
+        (`tools_graph.all_paths`). `^name` follows `name` backwards. A page of `limit` paths
+        (1 to `PATH_PAGE`, its default) at `cursor`, an offset in that order that holds across
+        limits. `handle` pins the call."""
+        fields = self._graph_fields()
+
+        def run():
+            self._graph_id(fields)
+            if isinstance(max_hops, bool) or not isinstance(max_hops, int) or \
+                    not 1 <= max_hops <= tg.MAX_HOPS:
+                raise ToolError(f"max_hops must be from 1 to {tg.MAX_HOPS}, got "
+                                f"{_filters_arg(max_hops)!r}")
+            preds = tg.predicates_arg(predicates, inverse=True)
+            if end is None and len(preds) > max_hops:
+                raise ToolError(f"predicates: a walk without an end follows one predicate per "
+                                f"hop, at most max_hops ({max_hops}); got {len(preds)}")
+            offset = tg.cursor_arg(cursor)
+            size = tg.limit_arg(limit, tg.PATH_PAGE)
+            sc = self._graph_scope(fields, as_of, include_superseded, known_at)
+            first = sc.require(start, self._not_visible).node_id
+            if end is None:
+                found = [p for _, p in tg.typed_walk(sc.view, first, preds)]
+            else:
+                last = sc.require(end, self._not_visible).node_id
+                found = tg.all_paths(sc.view, first, last, preds, max_hops)
+            shown, nxt = tg.page(found, offset, size)
+            ids = sorted({first} | {x for p in shown for x, _ in p}) if shown else []
+            res = PathsResult(first, end, list(preds), max_hops,
+                              [tg.path_out(first, p) for p in shown],
+                              [tg.node_out(sc.view.nodes[i]) for i in ids], self.snapshot,
+                              sc.graph_id, sc.filters, sc.known_at, cursor=cursor,
+                              next_cursor=nxt, handle=self._result_handle(), limit=size,
+                              total=len(found))
+            return res, ids, {}
+
+        args = self._graph_args({"start": start, "predicates": predicates, "end": end,
+                                 "max_hops": max_hops, "cursor": cursor, "limit": limit}, as_of,
+                                include_superseded, known_at)
+        return self._call("graph_paths", args, run, fields, handle=handle)
+
+    def related(self, node: str | None = None, *, text: str | None = None, k: int = 10,
+                as_of=None, include_superseded: bool = False, known_at: int | None = None,
+                handle: handles_mod.Handle | dict | None = None) -> RelatedResult:
+        """The top `k` (at most `RELATED_MAX`) visible section and unit nodes by Personalized
+        PageRank (`graph.ppr`, `config/graph/ppr.json`) from `node`, or from the seeds of
+        `text` (`tools_graph.text_seeds`, as `p5-ppr` seeds): the visible nodes whose labels
+        occur in it, longest match first (`w_lex`), and the section nodes of the top `k_seed`
+        hits of `search(text)` (`w_dense` times the max-normalised score). `handle` pins the
+        call."""
+        fields = self._graph_fields()
+
+        def run():
+            self._graph_id(fields)
+            if (node is None) == (text is None):
+                raise ToolError("give a node or a text, not both")
+            _must_be_str(text, "text", optional=True)
+            if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= tg.RELATED_MAX:
+                raise ToolError(f"k must be between 1 and {tg.RELATED_MAX}, got "
+                                f"{_filters_arg(k)!r}")
+            try:
+                cfg = load_ppr_config()
+            except ValueError as e:
+                raise ToolError(f"the PPR configuration cannot be read: {e}") from e
+            sc = self._graph_scope(fields, as_of, include_superseded, known_at)
+            extra = {}
+            if node is not None:
+                seeds = {sc.require(node, self._not_visible).node_id: 1.0}
+            else:
+                hits, extra = self._seed_chunks(text, cfg.k_seed, sc.applied)
+                seeds, candidates = tg.text_seeds(sc.graph, sc.view, text, hits,
+                                                  w_lex=cfg.w_lex, w_dense=cfg.w_dense)
+                if self._not_visible is not None:
+                    self._not_visible += sc.hidden(candidates)
+            ranked = [(i, s) for i, s in ppr(sc.view, seeds, damping=cfg.damping,
+                                             weights=cfg.all_weights(),
+                                             default_weight=cfg.default_weight)
+                      if sc.view.nodes[i].kind in tg.RELATED_KINDS][:k]
+            res = RelatedResult(node, text, k,
+                                [{"node_id": i, "weight": w} for i, w in sorted(seeds.items())],
+                                [tg.node_out(sc.view.nodes[i]) for i, _ in ranked],
+                                [s for _, s in ranked], cfg.damping, self.snapshot,
+                                sc.graph_id, sc.filters, sc.known_at,
+                                handle=self._result_handle())
+            return res, [i for i, _ in ranked], extra
+
+        args = self._graph_args({"node": node, "text": text, "k": k}, as_of,
+                                include_superseded, known_at)
+        return self._call("related", args, run, fields, handle=handle)
+
+    def _tree_scope(self, fields: dict, as_of: object, include_superseded: object
+                    ) -> tuple[tg.Scope, list]:
+        """The call's graph scope at the current build and the caller's facet checks
+        (`facets.view_facets`: values and coherence on the view's documents only)."""
+        sc = self._graph_scope(fields, as_of, include_superseded, None)
+        return sc, facets_mod.view_facets(self.store_path, sc.graph, sc.view)
+
+    def browse(self, path: str = "/", *, page: int = 1, as_of=None,
+               include_superseded: bool = False,
+               handle: handles_mod.Handle | dict | None = None) -> BrowseResult:
+        """One page of the caller's navigation tree (`graph.tree`): the index page `page` of
+        the directory at `path` ("/" the root; "…/index-N.md" names a page), a leaf's `read`
+        handle with the text of that range (`text`, FR3), or the place of a document or section
+        node id. A hidden or absent node is
+        `UNKNOWN_NODE`, a path the caller's tree lacks `tree.UNKNOWN_PATH`. `handle` pins the
+        call."""
+        fields = self._graph_fields()
+
+        def run():
+            self._graph_id(fields)
+            sc, facets = self._tree_scope(fields, as_of, include_superseded)
+            if isinstance(path, str) and path.split(":", 1)[0] in ("document", "section") \
+                    and not path.startswith("/"):
+                sc.require(path, self._not_visible)
+            try:
+                p = tree_mod.browse_page(sc.view, facets, path, page,
+                                         store_path=self.store_path)
+            except tree_mod.TreeError as e:
+                raise ToolError(str(e)) from e
+            text = None
+            if p.kind == "leaf" and p.read is not None:     # the leaf's section (FR3)
+                whole = self.store.text(p.read["doc_id"])
+                end = p.read.get("end")
+                text = whole[p.read.get("start") or 0:len(whole) if end is None else end]
+            res = BrowseResult(p.path, p.kind, p.title, p.page, p.pages, p.text, p.children,
+                               p.node_id, p.read, self.snapshot, sc.graph_id, sc.filters,
+                               sc.known_at, handle=self._result_handle(), text=text)
+            return res, [p.path + c["name"] for c in p.children] or [p.path], {}
+
+        args = self._graph_args({"path": path, "page": page}, as_of, include_superseded, None)
+        return self._call("browse", args, run, fields, handle=handle)
+
+    def tree_view(self, *, as_of=None, include_superseded: bool = False,
+                  handle: handles_mod.Handle | dict | None = None) -> tree_mod.TreeView:
+        """Operator call (not served over MCP; `adr graph export-tree | lint | facets` and the
+        probes): the caller's view of the graph, their facet checks and the titles of the
+        documents the view hides (`tree.hidden_titles`, for lint), to export, lint or report
+        exactly the tree `browse` serves that caller. Logged as `tree_view`."""
+        fields = self._graph_fields()
+
+        def run():
+            self._graph_id(fields)
+            sc, facets = self._tree_scope(fields, as_of, include_superseded)
+            res = tree_mod.TreeView(sc.graph_id, self.snapshot, sc.view, facets,
+                                    tree_mod.hidden_titles(sc.graph, sc.view), sc.filters,
+                                    self._result_handle(), self.store_path)
+            return res, [], {}
+
+        args = self._graph_args({}, as_of, include_superseded, None)
+        return self._call("tree_view", args, run, fields, handle=handle)
+
+    def _seed_chunks(self, text: str, k: int, applied: _Applied
+                     ) -> tuple[list[tuple[str, int, int, float]], dict]:
+        """The top `k` hits of `search(text, top=k)` under the call's filters (`applied`, in
+        the caller's view), its dedup on as `search` has it by default (on when a dedup
+        overlay exists for the index's chunks: one slot per admitted cluster component, its
+        canonical member), as (doc id, start, end, score) each; and the log fields naming the
+        index and the dedup overlay. The ranking `p2-default` gives, so `related(text=)` seeds
+        as the `p5-ppr` harness system does (spec §7)."""
+        idx, active = self._active_index()
+        k = min(k, RERANK_TOP if active["rerank"] else CHANNEL_K)
+        exact = self._access_now is not None
+        lexical = None
+        if self._access_now is not None:
+            lexical = self._view_lexical(idx, self._access_now)
+            lexical = None if lexical is idx.lexical else lexical
+        dd, _ = self._dedup_state(idx)
+        if dd is None:
+            slots = [(cid, score) for cid, score in idx.retrieve(
+                text, fusion="linear", w=active["w"], top=k, allowed_docs=applied.allowed,
+                lexical=lexical, exact=exact)]
+        else:
+            collapsed, _ = self._collapsed(idx, active, text, k, applied, dd, lexical, exact)
+            slots = [(s.chunk_id, s.score) for s in collapsed]
+        hits = [(idx.chunks[cid].doc_id, idx.chunks[cid].char_start, idx.chunks[cid].char_end,
+                 float(score)) for cid, score in slots]
+        return hits, {"index": idx.fingerprint, "dedup": None if dd is None else dd.overlay_id}

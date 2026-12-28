@@ -7,7 +7,10 @@ so a later call can run on exactly the same ones.
      "dedup": <dedup overlay id> | null,
      "tools": <tool snapshot id> | null,
      "tool_index": "<tool index fingerprint>:<w>" | null,
-     "tables": <tables id> | null}
+     "tables": <tables id> | null,
+     "units": <units id> | null,
+     "unit_index": <SHA-256 of the unit-index tuning entry> | null,
+     "graph": <graph id> | null}
 
 Every result of the tool calls (`adr_store.tools`) carries one, and every tool call takes
 one (`handle`). A handle names the parts of the store, not the call: the handle of a `read`
@@ -23,8 +26,25 @@ Components (planner's calls, Task 12):
   reason (`w_name` is in the fingerprint), so tool search replays exactly.
 - `applicability` and `dedup` are the SHA-256 of the overlay files (their ids), `tools` the
   tool snapshot id, `tables` the tables id (the SHA-256 of a build manifest of the typed
-  tables, `adr_store.tables.overlay`; Phase 3 spec §9.3). `tables` is optional (default
-  null), so a handle saved before it existed still validates; the other parts are required.
+  tables, `adr_store.tables.overlay`; Phase 3 spec §9.3) and `units` the units id (the
+  SHA-256 of a knowledge-unit build manifest, `adr_store.units.overlay`; Phase 4 spec §11.3).
+  `tables` and `units` are optional (default null), so a handle saved before either existed
+  still validates; the other parts are required.
+- `unit_index` (optional, default null; spec P42) is the SHA-256 of the canonical tuning entry
+  of the units' corpus the unit tools ran on (`units.index.tuning_id`), pinned write-once at
+  `<store>/units-index/<units id>/tuning-<unit_index>.json` by the commands that write or
+  adopt a tuning (`adr-eval p4-tune`, units promotion, `adr units pin`; never a read). The
+  corpus's default entry (`units.index.default_tuning`) resolves without a file. A handle
+  with `units` and a null `unit_index` is one saved before Task 12: it runs the
+  uniform-weight lexical index. `current` names the tuning file's entry in force; when that
+  entry cannot be served (unreadable, or neither pinned for the units nor the default), the
+  units cannot be served either, and both `units` and `unit_index` are null. So every handle
+  a call returns replays.
+- `graph` (optional, default null; Phase 5 spec §10) is the graph id (the SHA-256 of a graph build
+  manifest, `adr_store.graph.overlay`) the graph tools ran on. `current` names `graph/HEAD` only
+  when its manifest is of the content snapshot and of the store's units (`units/HEAD`): a graph
+  of older units is not the store's graph. A handle saved before Phase 5 has none; the graph
+  tools refuse it and every other tool runs as before.
 - The ACL snapshot is never part of a handle (ruling R15): every call is judged against the
   current ACL, whatever its handle names (`adr_store.tools`).
 - A handle's parameters (the system label and the weights) are what the client asks for, not
@@ -39,14 +59,19 @@ Components (planner's calls, Task 12):
 `resolve(store_path, None)` is the store as it is now (`current`): HEAD, the active index when
 `index/active.json` names a saved index of that snapshot, the overlays of that snapshot (of
 that index's chunks for dedup), `tools/HEAD` and the active tool index of that tool snapshot,
-and `tables/HEAD` when its manifest is of that content snapshot and loads (every table file as
-the manifest lists it); a part that is missing or does not belong to the others is null.
+`tables/HEAD` when its manifest is of that content snapshot and loads (every table file as
+the manifest lists it), and `units/HEAD` likewise (every unit file as its manifest lists it),
+with the pinned tuning entry of the tuning file in force; a part that is missing or does not
+belong to the others is null.
 `resolve(store_path, handle)` checks that every part the handle names still exists, byte for
 byte (a file that no longer hashes to its id, or a deleted index directory, is gone), and
 refuses with "handle no longer available: <component>" otherwise; parts that do not belong
 together (an index of another snapshot, a dedup overlay without an index, a tool index of
-another tool snapshot, a weight that contradicts the index, tables of another content
-snapshot) are a "bad handle". There is no fallback to HEAD. Resolving writes nothing and
+another tool snapshot, a weight that contradicts the index, tables or units of another
+content snapshot, a unit index without units, a graph of another content snapshot or of other
+units than the handle's) are a "bad handle"; a `unit_index` whose
+pinned entry is missing or no longer hashes to it is "handle no longer available:
+unit_index". There is no fallback to HEAD. Resolving writes nothing and
 keeps no state: caches here are keyed by file versions (`_stat_key`) or by immutable ids, so
 they never change an answer.
 """
@@ -67,16 +92,19 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from adr_store import applicability as ap
 from adr_store import dedup as dedup_mod
+from adr_store.graph import overlay as graph_overlay
 from adr_store.retrieval.index import chunk_content_sha256
 from adr_store.store import Store, StoreError
 from adr_store.tables import overlay as tables_overlay
+from adr_store.units import overlay as units_overlay
 
 HEX64 = r"^[0-9a-f]{64}$"
 _HEX64 = re.compile(HEX64)
 _INDEX = re.compile(r"^([0-9a-f]{64}):([a-z0-9][a-z0-9-]*):(.+)$")
 _TOOL_INDEX = re.compile(r"^([0-9a-f]{64}):(.+)$")
 UNAVAILABLE = "handle no longer available: {}"
-COMPONENTS = ("snapshot", "index", "applicability", "dedup", "tools", "tool_index", "tables")
+COMPONENTS = ("snapshot", "index", "applicability", "dedup", "tools", "tool_index", "tables",
+              "units", "unit_index", "graph")
 REQUIRED = COMPONENTS[:6]  # the bad-handle message lists these, so its text is unchanged
 
 
@@ -132,8 +160,9 @@ def check_tool_index(v: str) -> str:
 
 
 class Handle(BaseModel):
-    """A snapshot handle. Every field but `tables` is required (null: the store had no such
-    part); `tables` defaults to null, so a handle saved before Phase 3 still validates."""
+    """A snapshot handle. Every field but `tables`, `units`, `unit_index` and `graph` is
+    required (null: the store had no such part); those four default to null, so a handle saved
+    before Phase 3, 4 or 5 (or before Task 12 pinned the unit-index tuning) still validates."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, title="Handle")
 
@@ -145,6 +174,10 @@ class Handle(BaseModel):
     tools: str | None = Field(pattern=HEX64, description="tool snapshot id")
     tool_index: str | None = Field(description="'<tool index fingerprint>:<w>'")
     tables: str | None = Field(None, pattern=HEX64, description="tables id (typed tables)")
+    units: str | None = Field(None, pattern=HEX64, description="units id (knowledge units)")
+    unit_index: str | None = Field(None, pattern=HEX64,
+                                   description="SHA-256 of the unit-index tuning entry")
+    graph: str | None = Field(None, pattern=HEX64, description="graph id (statement graph)")
 
     @field_validator("index")
     @classmethod
@@ -198,6 +231,9 @@ class Resolved:
     tools: str | None
     tool_index: dict | None  # tool_snapshot, fingerprint, w_name, lexical_only, w
     tables: str | None = None  # the tables id, its manifest checked
+    units: str | None = None  # the units id, its manifest checked
+    unit_tuning: dict | None = None  # the pinned tuning entry `unit_index` names, checked
+    graph: str | None = None  # the graph id, its manifest checked
 
 
 # -- file versions and immutable parts ---------------------------------------------------------
@@ -375,9 +411,100 @@ def tables_head(store_path: Path, snapshot: str) -> str | None:
     return tables_id if m is not None and m.snapshot == snapshot else None
 
 
-# -- the store now ---------------------------------------------------------------------------
+_UNITS: OrderedDict[str, tuple[tuple, units_overlay.UnitsManifest]] = OrderedDict()
+
+
+def units_manifest(store_path: Path, units_id: object) -> units_overlay.UnitsManifest | None:
+    """The units build manifest whose SHA-256 is `units_id`, checked as
+    `units.overlay.load_units_manifest` checks it (every unit file there with its hash and unit
+    count), or None when it is gone or damaged. A check is reused while the manifest file and
+    every unit file it lists keep the version they had when it was made (`_stat_key`)."""
+    if not isinstance(units_id, str) or _HEX64.fullmatch(units_id) is None:
+        return None
+    store_path = Path(store_path)
+    try:
+        path = units_overlay.units_manifest_path(store_path, units_id)
+    except OSError:
+        return None
+    if path is None:
+        return None
+    key = str(path)
+    with _LOCK:
+        hit = _UNITS.get(key)
+        if hit is not None:
+            _UNITS.move_to_end(key)
+    if hit is not None:
+        state, m = hit
+        if state == _units_state(path, m):
+            return m
+    try:
+        m = units_overlay.load_units_manifest(store_path, units_id)
+    except (units_overlay.UnitsError, OSError, ValueError):
+        return None
+    state = _units_state(path, m)
+    return m if None in state else _remember(_UNITS, key, (state, m))[1]
+
+
+def _units_state(path: Path, m: units_overlay.UnitsManifest) -> tuple:
+    return (_stat_key(path), *(_stat_key(path.parent / f.file) for f in m.units))
+
+
+def units_head(store_path: Path, snapshot: str) -> str | None:
+    """The units id in `units/HEAD` when its manifest loads and is of content snapshot
+    `snapshot`, else None (units of an older snapshot are never the store's now)."""
+    try:
+        units_id = (Path(store_path) / units_overlay.UNITS_DIR / "HEAD").read_text(
+            encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    m = units_manifest(store_path, units_id)
+    return units_id if m is not None and m.snapshot == snapshot else None
+
 
 _UNSET = object()
+_GRAPHS: OrderedDict[tuple, graph_overlay.GraphManifest] = OrderedDict()
+
+
+def graph_manifest(store_path: Path, graph_id: object) -> graph_overlay.GraphManifest | None:
+    """The graph build manifest whose SHA-256 is `graph_id`, or None when it is gone or is not
+    a valid manifest. Only the manifest file is checked here (its hash is the id; a parse is
+    reused while the file keeps its version); the graph tools check every file it lists when
+    they load the graph (`graph.view.load`)."""
+    if not isinstance(graph_id, str) or _HEX64.fullmatch(graph_id) is None:
+        return None
+    path = Path(store_path) / graph_overlay.GRAPH_DIR / "builds" / graph_id / "manifest.json"
+    st = _stat_key(path)
+    if st is None or file_sha256(path) != graph_id:
+        return None
+    key = (str(path), st)
+    with _LOCK:
+        if key in _GRAPHS:
+            _GRAPHS.move_to_end(key)
+            return _GRAPHS[key]
+    try:
+        m = graph_overlay.GraphManifest.model_validate_json(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    return _remember(_GRAPHS, key, m)
+
+
+def graph_head(store_path: Path, snapshot: str, units=_UNSET) -> str | None:
+    """The graph id in `graph/HEAD` when its manifest is of content snapshot `snapshot` and of
+    the store's units (`units`: the store's `units_head`, read when not given), else None."""
+    try:
+        graph_id = (Path(store_path) / graph_overlay.GRAPH_DIR / "HEAD").read_text(
+            encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return None
+    m = graph_manifest(store_path, graph_id)
+    if m is None or m.snapshot != snapshot or m.units_id is None:
+        return None
+    if units is _UNSET:
+        units = units_head(store_path, snapshot)
+    return graph_id if m.units_id == units else None
+
+
+# -- the store now ---------------------------------------------------------------------------
 
 
 def _active_index(store_path: Path, snapshot: str) -> dict | None:
@@ -425,8 +552,26 @@ def tool_head(store_path: Path) -> str | None:
     return sid if tool_snapshot_ok(store_path, sid) else None
 
 
+def current_unit_index(store_path: Path, units: str | None) -> str | None:
+    """The `unit_index` of the tuning file's entry for the corpus of build `units` when that
+    entry can be served (pinned for the build, or the corpus's default), else None (no
+    units, an unreadable tuning file, or an unpinned entry: the units cannot be served)."""
+    from adr_store.units import index as units_index  # it imports the tools' dependencies
+
+    m = None if units is None else units_manifest(store_path, units)
+    if m is None:
+        return None
+    try:
+        tid = units_index.tuning_id(units_index.load_tuning(m.corpus))
+    except (OSError, ValueError, RecursionError):
+        return None
+    found = units_index.pinned_tuning(store_path, units, tid, corpus=m.corpus)
+    return tid if found is not None else None
+
+
 def current(store_path: Path, snapshot: str, *, index=_UNSET, applicability=_UNSET,
-            dedup=_UNSET, tools=_UNSET, tool_index=_UNSET, tables=_UNSET) -> Handle:
+            dedup=_UNSET, tools=_UNSET, tool_index=_UNSET, tables=_UNSET,
+            units=_UNSET, unit_index=_UNSET, graph=_UNSET) -> Handle:
     """The handle of the store as it is now, at content snapshot `snapshot` (HEAD, as the
     caller read it). A component the caller already knows (what its call used: an active
     record, an overlay id, a tool snapshot id) is given and taken as is; the others are
@@ -450,11 +595,22 @@ def current(store_path: Path, snapshot: str, *, index=_UNSET, applicability=_UNS
         tool_index["fingerprint"], tool_index["w"]))
     if tables is _UNSET:
         tables = tables_head(store_path, snapshot)
-    parts = {"applicability": applicability, "dedup": dedup, "tools": tools, "tables": tables}
+    if units is _UNSET:
+        units = units_head(store_path, snapshot)
+    if graph is _UNSET:
+        graph = graph_head(store_path, snapshot, units)
+    if unit_index is _UNSET:
+        unit_index = current_unit_index(store_path, units if isinstance(units, str) else None)
+        if unit_index is None:      # units whose tuning in force cannot be served
+            units = None
+    parts = {"applicability": applicability, "dedup": dedup, "tools": tools, "tables": tables,
+             "units": units, "unit_index": unit_index, "graph": graph}
     parts = {k: v if isinstance(v, str) and _HEX64.fullmatch(v) else None
              for k, v in parts.items()}
     if parts["tools"] is None:
         ti = None
+    if parts["units"] is None:
+        parts["unit_index"] = None
     return Handle(snapshot=snapshot, index=index_s, tool_index=ti, **parts)
 
 
@@ -554,5 +710,31 @@ def resolve(store_path: Path, handle: Handle | dict | None) -> Resolved:
             raise unavailable("tables")
         if m.snapshot != snap:
             raise bad(f"tables {handle.tables[:12]} is for snapshot {m.snapshot[:12]}")
+    unit_tuning = None
+    if handle.units is not None:
+        um = units_manifest(store_path, handle.units)
+        if um is None:
+            raise unavailable("units")
+        if um.snapshot != snap:
+            raise bad(f"units {handle.units[:12]} is for snapshot {um.snapshot[:12]}")
+        if handle.unit_index is not None:
+            from adr_store.units import index as units_index
+            from adr_store.units.build import CORPUS_TYPES
+
+            unit_tuning = units_index.pinned_tuning(store_path, handle.units, handle.unit_index,
+                                                    CORPUS_TYPES.get(um.corpus), um.corpus)
+            if unit_tuning is None:
+                raise unavailable("unit_index")
+    elif handle.unit_index is not None:
+        raise bad("a unit index without units")
+    if handle.graph is not None:
+        gm = graph_manifest(store_path, handle.graph)
+        if gm is None:
+            raise unavailable("graph")
+        if gm.snapshot != snap:
+            raise bad(f"graph {handle.graph[:12]} is for snapshot {gm.snapshot[:12]}")
+        if handle.units is not None and gm.units_id != handle.units:
+            raise bad(f"graph {handle.graph[:12]} is built on units "
+                      f"{(gm.units_id or 'none')[:12]}, not {handle.units[:12]}")
     return Resolved(handle, store, index, handle.applicability, handle.dedup, handle.tools,
-                    tool_index, handle.tables)
+                    tool_index, handle.tables, handle.units, unit_tuning, handle.graph)

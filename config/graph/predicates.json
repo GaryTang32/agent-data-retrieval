@@ -1,0 +1,302 @@
+[
+  {
+    "name": "contains",
+    "domain": [
+      "document",
+      "section"
+    ],
+    "range": [
+      "section"
+    ],
+    "versioned": true,
+    "source": "element trees, irm_sections",
+    "cardinality": "one_to_many"
+  },
+  {
+    "name": "cites",
+    "domain": [
+      "provision"
+    ],
+    "range": [
+      "provision"
+    ],
+    "versioned": true,
+    "source": "cross_refs (resolved only)",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "exception_of",
+    "domain": [
+      "provision"
+    ],
+    "range": [
+      "provision"
+    ],
+    "versioned": true,
+    "source": "closure",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "context_of",
+    "domain": [
+      "provision"
+    ],
+    "range": [
+      "provision"
+    ],
+    "versioned": true,
+    "source": "closure",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "defines",
+    "domain": [
+      "provision"
+    ],
+    "range": [
+      "concept"
+    ],
+    "versioned": true,
+    "source": "closure, defined_terms",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "uses_term",
+    "domain": [
+      "provision"
+    ],
+    "range": [
+      "concept"
+    ],
+    "versioned": true,
+    "source": "closure, defined_terms",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "supersedes",
+    "domain": [
+      "document",
+      "provision",
+      "concept",
+      "procedure",
+      "faq",
+      "table_record"
+    ],
+    "range": [
+      "document",
+      "provision",
+      "concept",
+      "procedure",
+      "faq",
+      "table_record"
+    ],
+    "versioned": true,
+    "source": "applicability overlay, envelopes",
+    "cardinality": "one_to_one"
+  },
+  {
+    "name": "amends_part",
+    "domain": [
+      "fr_document"
+    ],
+    "range": [
+      "cfr_part"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "issued_by",
+    "domain": [
+      "fr_document"
+    ],
+    "range": [
+      "agency"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "in_docket",
+    "domain": [
+      "fr_document"
+    ],
+    "range": [
+      "docket"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables",
+    "cardinality": "many_to_one"
+  },
+  {
+    "name": "part_of_agency",
+    "domain": [
+      "agency"
+    ],
+    "range": [
+      "agency"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables",
+    "cardinality": "many_to_one"
+  },
+  {
+    "name": "names_waterway",
+    "domain": [
+      "fr_document",
+      "section"
+    ],
+    "range": [
+      "waterway"
+    ],
+    "versioned": false,
+    "source": "waterways",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "authored_by",
+    "domain": [
+      "paper"
+    ],
+    "range": [
+      "author"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables, manifest",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "published_in",
+    "domain": [
+      "paper"
+    ],
+    "range": [
+      "venue"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables, manifest",
+    "cardinality": "many_to_one"
+  },
+  {
+    "name": "in_topic",
+    "domain": [
+      "paper"
+    ],
+    "range": [
+      "topic"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables, manifest",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "also_listed_in",
+    "domain": [
+      "paper"
+    ],
+    "range": [
+      "topic"
+    ],
+    "versioned": false,
+    "source": "Phase 3 tables, manifest",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "cites_paper",
+    "domain": [
+      "paper",
+      "document"
+    ],
+    "range": [
+      "paper"
+    ],
+    "versioned": false,
+    "source": "regex on arXiv id or DOI",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "next_step",
+    "domain": [
+      "step"
+    ],
+    "range": [
+      "step"
+    ],
+    "versioned": false,
+    "source": "procedure IR",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "calls_system",
+    "domain": [
+      "step"
+    ],
+    "range": [
+      "system_code"
+    ],
+    "versioned": false,
+    "source": "procedure IR",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "calls_procedure",
+    "domain": [
+      "step"
+    ],
+    "range": [
+      "procedure"
+    ],
+    "versioned": false,
+    "source": "procedure IR",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "mentions",
+    "domain": [
+      "step",
+      "document"
+    ],
+    "range": [
+      "form",
+      "irm_ref",
+      "ticket",
+      "email",
+      "channel",
+      "user"
+    ],
+    "versioned": false,
+    "source": "regex",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "near_duplicate_of",
+    "domain": [
+      "section"
+    ],
+    "range": [
+      "section"
+    ],
+    "versioned": false,
+    "source": "dedup overlay (section level)",
+    "cardinality": "many_to_many"
+  },
+  {
+    "name": "has_unit",
+    "domain": [
+      "document",
+      "section"
+    ],
+    "range": [
+      "provision",
+      "concept",
+      "procedure",
+      "faq",
+      "table_record"
+    ],
+    "versioned": true,
+    "source": "unit envelopes",
+    "cardinality": "one_to_many"
+  }
+]

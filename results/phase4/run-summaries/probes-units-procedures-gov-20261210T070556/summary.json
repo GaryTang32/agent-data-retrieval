@@ -1,0 +1,85 @@
+{
+  "config": {
+    "acl_entries_sha256": "6c7f298fd4afbbdbe5f16c29c8912aa7c802d21c9bc126326082005a66492bc1",
+    "corpus": "gov",
+    "directory_sha256": "d83f6043cffc57653fa0ac12e9a412bcded3f35661089246731550145675c65e",
+    "kind": "units-procedures",
+    "policy_sha256": "0e3024f237fc4ed6d6ae1f536882bf7893f557357372cb269a2a562b3ffc9ba5",
+    "seed": 20261121,
+    "snapshot": "64dbc1370384959ef7b5020a78da4c8150a9e3e99b35aaddc1eeae29fd7353d0",
+    "store": ".cache/store-p2/gov",
+    "tools": [
+      "define",
+      "rule_lookup",
+      "procedure_lookup",
+      "unit_search",
+      "check_rules"
+    ],
+    "units": "6dee13be195923e1d038cbd860fad58716a76d967e79120d519eaf6e0449123a"
+  },
+  "logs": {
+    "by_store": {
+      "store": {
+        "allowed": 0,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 0,
+        "decisions": {},
+        "lines": 0,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {},
+        "unit_calls": 0,
+        "unit_lines": 0,
+        "units_missing": 0
+      }
+    },
+    "total": {
+      "allowed": 0,
+      "allowed_unresolved": 0,
+      "calls_mismatch": 0,
+      "complete": true,
+      "complete_lines": 0,
+      "decisions": {},
+      "lines": 0,
+      "logs_missing": 0,
+      "missing": {
+        "acl_decision": 0,
+        "acl_snapshot": 0,
+        "caller": 0,
+        "principals": 0
+      },
+      "text_lines": 0,
+      "tools": {},
+      "unit_calls": 0,
+      "unit_lines": 0,
+      "units_missing": 0
+    }
+  },
+  "summary": {
+    "checks": {
+      "labels_ok": 101,
+      "mermaid_round_trip": 101,
+      "skill_round_trip": 101,
+      "stable": 101,
+      "valid_ir": 101
+    },
+    "max_body_lines": 191,
+    "max_description_chars": 415,
+    "max_name_chars": 64,
+    "n": 101,
+    "names_unique": true,
+    "passed": 101,
+    "total": {
+      "n": 101,
+      "passed": 101
+    }
+  }
+}

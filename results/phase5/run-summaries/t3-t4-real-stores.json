@@ -1,0 +1,92 @@
+{
+  "corpora": {
+    "bench": {
+      "check_graph": "ok (vocabulary, domain, range, evidence, ids, intervals)",
+      "edge_spans": [
+        19774,
+        19774
+      ],
+      "edges_all_builds": 18959,
+      "edges_invalidated_kept": 0,
+      "edges_time": {
+        "no_valid_time": 18959
+      },
+      "envelope_edges_without_any_date": 0,
+      "graph": "6b665b5dcc76f9a21f92daf3894ba3f8d067f06cb36676ecec26138b7c888e2e",
+      "node_spans": [
+        13787,
+        13787
+      ],
+      "nodes": 12052,
+      "nodes_without_evidence": {
+        "document": 2000,
+        "section": 5270
+      },
+      "page_claims_text_equal": [
+        580,
+        580
+      ]
+    },
+    "gov": {
+      "as_of_probes": {
+        "chains": 7,
+        "correct": 33,
+        "probes": 33,
+        "versions": 13
+      },
+      "check_graph": "ok (vocabulary, domain, range, evidence, ids, intervals)",
+      "edge_spans": [
+        131668,
+        131668
+      ],
+      "edges_all_builds": 77833,
+      "edges_invalidated_kept": 0,
+      "edges_time": {
+        "envelope": 77833
+      },
+      "envelope_edges_without_any_date": 0,
+      "graph": "855bc0db74f1c6d0ee719db0e9ca09338f42dff969ffa655a5f8153ab3cc50e7",
+      "node_spans": [
+        29642,
+        29642
+      ],
+      "nodes": 18483,
+      "nodes_without_evidence": {
+        "document": 180,
+        "section": 4271
+      },
+      "page_claims_text_equal": [
+        17200,
+        17200
+      ]
+    },
+    "research": {
+      "check_graph": "ok (vocabulary, domain, range, evidence, ids, intervals)",
+      "edge_spans": [
+        28816,
+        28816
+      ],
+      "edges_all_builds": 24831,
+      "edges_invalidated_kept": 0,
+      "edges_time": {
+        "no_valid_time": 24831
+      },
+      "envelope_edges_without_any_date": 0,
+      "graph": "5957a36d99e1f1c50c3e526ca00c515e148e6cb09e3082ea718b390200b7beb1",
+      "node_spans": [
+        19725,
+        19725
+      ],
+      "nodes": 17379,
+      "nodes_without_evidence": {
+        "document": 245,
+        "section": 4791
+      },
+      "page_claims_text_equal": [
+        7948,
+        7948
+      ]
+    }
+  },
+  "what": "T3 and T4 of spec 16.1 on graph/HEAD of the real stores: zero calls, read-only; spans are checked to be non-empty and inside their document, page claims to equal the stored text; as_of probes on the first day, the last day (30 days on for an open version) and the day before each version of every gov chain"
+}

@@ -1,0 +1,43 @@
+{
+  "config": {
+    "budget": 2000,
+    "caller": "user:auditor",
+    "corpus": "gov",
+    "depth": 100,
+    "finished": "2026-12-10T06:50:21.633564+00:00",
+    "format": "p4-retrieval@1",
+    "golden": "gov-procedures",
+    "golden_file": "golden/gov-procedures/v0.1/items.jsonl",
+    "golden_sha256": "e01fda97a2bee3514463910aa3ac9855a101533862416644efc20f852670ce37",
+    "hit_k": 5,
+    "kind": "procedure",
+    "n_items": 41,
+    "run_id": "gov-procedures-p4-unit-search-test-p4-20261210T065007",
+    "split": "test",
+    "started": "2026-12-10T06:50:07.267044+00:00",
+    "store": ".cache/store-p2/gov",
+    "store_snapshot": "64dbc1370384959ef7b5020a78da4c8150a9e3e99b35aaddc1eeae29fd7353d0",
+    "system": "p4-unit-search",
+    "system_config": {
+      "as_of_applied": true,
+      "caller": "user:auditor",
+      "unit_index": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "units": "6dee13be195923e1d038cbd860fad58716a76d967e79120d519eaf6e0449123a"
+    },
+    "unit_depth": 100,
+    "wall_clock_s": 14.4
+  },
+  "summary": {
+    "pooled": {
+      "hit@1": 0.7804878048780488,
+      "hit@5": 0.9024390243902439,
+      "n": 41,
+      "n_defined": {
+        "hit@1": 41,
+        "hit@5": 41,
+        "rr": 41
+      },
+      "rr": 0.8351370851370852
+    }
+  }
+}

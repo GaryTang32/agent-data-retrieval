@@ -1,0 +1,147 @@
+{
+  "config": {
+    "budget": 2000,
+    "caller": "user:auditor",
+    "corpus": "bench",
+    "depth": 100,
+    "finished": "2026-12-10T06:53:00.860637+00:00",
+    "format": "p4-retrieval@1",
+    "golden": "bench-procedures",
+    "golden_file": "golden/bench-procedures/v0.1/items.jsonl",
+    "golden_sha256": "bf4bad96e86a0c8115f2824b2f1b26f49d30ba86b8f58583c2f41acea1c483a4",
+    "hit_k": 5,
+    "kind": "procedure",
+    "n_items": 35,
+    "run_id": "bench-procedures-p2-default-scoped-test-p4-20261210T065244",
+    "split": "test",
+    "started": "2026-12-10T06:52:44.521719+00:00",
+    "store": ".cache/store-p2/bench",
+    "store_snapshot": "7d8d1f8adda6a99fe515a7e40e3ae6c168bc0f743dbf6ff567efb45881ad2d3a",
+    "system": "p2-default-scoped",
+    "system_config": {
+      "as_of_applied": true,
+      "fingerprint": "8c7bb39d032b886872bf0d64c462a906c4ea0435712feae880018d0bfc121830",
+      "reference_tuning": {
+        "recorded_in": "config/phase1_tuning.json",
+        "recorded_run": "bench-p1-struct-bc-dev-retrieval-20261113T184819",
+        "ruling": "P56",
+        "source": "recorded"
+      },
+      "scoped": true,
+      "settings": {
+        "acl": {
+          "acl_snapshot": "ace030af30ee7f5ca02b46a6a4d39cc680a5716a3a45e277d803ab78f24f88bf",
+          "principals": [
+            "group:acme/0",
+            "group:acme/1",
+            "group:acme/2",
+            "group:acme/3",
+            "group:globex/0",
+            "group:globex/1",
+            "group:globex/2",
+            "group:globex/3",
+            "group:initech/0",
+            "group:initech/1",
+            "group:initech/2",
+            "group:initech/3",
+            "public",
+            "tenant:acme",
+            "tenant:globex",
+            "tenant:initech",
+            "user:auditor"
+          ],
+          "sequence": 5,
+          "store_docs": 2000,
+          "synced_at": "2026-12-10T06:45:15.203882+00:00",
+          "view": "94f2892b586073a6db3adbb5de111cf8f8870dbd12634e5e0fa33d6fd6ed0f05",
+          "visible_docs": 2000
+        },
+        "applicability": "2709180fbeef2999dcb544ce279fa0052baca3c1e0490f1cc8a8bec5356f8cfb",
+        "as_of_from_item": true,
+        "caller": "user:auditor",
+        "channel_k": 100,
+        "chunker": {
+          "breadcrumb_part_chars": 80,
+          "breadcrumb_sep": " > ",
+          "kind": "structure",
+          "max_tokens": 400,
+          "min_tokens": 40,
+          "overlap": 0,
+          "separators": [
+            "\n\n",
+            "\n",
+            ". ",
+            " "
+          ],
+          "version": 1
+        },
+        "dedup": "94a90b9859e0de553973969ed36b20392ee1cdc091a571d985509fd6c595e8e7",
+        "dedup_overlay": "94a90b9859e0de553973969ed36b20392ee1cdc091a571d985509fd6c595e8e7",
+        "filters": {
+          "as_of": null,
+          "include_superseded": false,
+          "jurisdiction": null,
+          "max_tier": null,
+          "status": null
+        },
+        "fusion": "linear",
+        "lexical_only": false,
+        "linear_w": 0.7,
+        "phase1_recorded": [
+          "bench-p1-struct-bc-dev-retrieval-20261113T184819",
+          "bench-p1-struct-bc-test-retrieval-20261113T184931"
+        ],
+        "phase1_store": ".cache/store/bench",
+        "phase1_system": "p1-struct-bc",
+        "prefix": true,
+        "rerank": false,
+        "rerank_top": null,
+        "rrf_k": null,
+        "store": ".cache/store-p2/bench",
+        "store_snapshot": "7d8d1f8adda6a99fe515a7e40e3ae6c168bc0f743dbf6ff567efb45881ad2d3a",
+        "top_n": 10,
+        "tuning": {
+          "best_ndcg@10": 0.8878342532111804,
+          "best_w": 0.7,
+          "best_w_bc": 1,
+          "grid_w": {
+            "from": 0.0,
+            "step": 0.05,
+            "to": 1.0
+          },
+          "grid_w_bc": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "metric": "ndcg@10",
+          "metrics_version": 2,
+          "n_items": 141,
+          "recorded_in": "config/phase1_tuning.json",
+          "recorded_run": "bench-p1-struct-bc-dev-retrieval-20261113T184819",
+          "ruling": "P56",
+          "source": "recorded",
+          "split": "dev"
+        },
+        "w_bc": 1
+      },
+      "w": 0.7
+    },
+    "unit_depth": 100,
+    "wall_clock_s": 16.3
+  },
+  "summary": {
+    "pooled": {
+      "hit@1": 0.7714285714285715,
+      "hit@5": 0.9142857142857143,
+      "n": 35,
+      "n_defined": {
+        "hit@1": 35,
+        "hit@5": 35,
+        "rr": 35
+      },
+      "rr": 0.8380952380952381
+    }
+  }
+}

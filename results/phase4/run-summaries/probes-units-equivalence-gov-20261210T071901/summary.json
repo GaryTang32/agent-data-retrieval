@@ -1,0 +1,915 @@
+{
+  "config": {
+    "acl_entries_sha256": "6c7f298fd4afbbdbe5f16c29c8912aa7c802d21c9bc126326082005a66492bc1",
+    "calls_per_view": 25,
+    "corpus": "gov",
+    "directory_sha256": "d83f6043cffc57653fa0ac12e9a412bcded3f35661089246731550145675c65e",
+    "kind": "units-equivalence",
+    "policy_sha256": "0e3024f237fc4ed6d6ae1f536882bf7893f557357372cb269a2a562b3ffc9ba5",
+    "seed": 20261121,
+    "snapshot": "64dbc1370384959ef7b5020a78da4c8150a9e3e99b35aaddc1eeae29fd7353d0",
+    "store": ".cache/store-p2/gov",
+    "tools": [
+      "define",
+      "rule_lookup",
+      "procedure_lookup",
+      "unit_search",
+      "check_rules"
+    ],
+    "units": "6dee13be195923e1d038cbd860fad58716a76d967e79120d519eaf6e0449123a",
+    "views": [
+      {
+        "caller": "user:acme-0",
+        "documents": 88,
+        "path": "5e001f8c6e84",
+        "units": "8bc815403d19135570790db13c0891d611e941d5f854f20633ca8a2c09743c39",
+        "units_equal": 9009,
+        "units_of_view": 9009,
+        "users": [
+          "user:acme-0"
+        ],
+        "view": "5e001f8c6e84da5b2d79436226ff573f9607026c686f63efb2d32e513cb08a0c"
+      },
+      {
+        "caller": "user:acme-1",
+        "documents": 88,
+        "path": "eb929bc8aecb",
+        "units": "f952adef71dbd0b4ee8a6b386a157e3b6d16c855a3fcec2e66cde484c30dd6f5",
+        "units_equal": 8924,
+        "units_of_view": 8924,
+        "users": [
+          "user:acme-1"
+        ],
+        "view": "eb929bc8aecbc78fe5b39b58c6fcadc0b68bac2c58678f9e7af32ce221f935f5"
+      },
+      {
+        "caller": "user:acme-2",
+        "documents": 88,
+        "path": "7f79331aef62",
+        "units": "1d4e7f526cc939d830f1160e18f8b0ab4e2acedc30aa2f1f4f63f3232735e87f",
+        "units_equal": 8924,
+        "units_of_view": 8924,
+        "users": [
+          "user:acme-2"
+        ],
+        "view": "7f79331aef6212f5fbd3b4702dc2bff1591e1b259b79602aced9c382fbe8f449"
+      },
+      {
+        "caller": "user:acme-3",
+        "documents": 85,
+        "path": "0debfbc1bd4a",
+        "units": "9147fddd21dbe3045a28801c3003f8ea835630ffbf610e93286d26390458cb91",
+        "units_equal": 8912,
+        "units_of_view": 8912,
+        "users": [
+          "user:acme-3"
+        ],
+        "view": "0debfbc1bd4ab5b7edc45ba6a5f7b2ccb7e3448605e931b76c242b6d9f912142"
+      },
+      {
+        "caller": "user:acme-4",
+        "documents": 93,
+        "path": "5815cdd122b1",
+        "units": "d092945aa634f7839e6f6e6f17033d8397608ddfff0139f7b7d32b17dfc710f6",
+        "units_equal": 9029,
+        "units_of_view": 9029,
+        "users": [
+          "user:acme-4"
+        ],
+        "view": "5815cdd122b1f1e53b415c68364597c5361305af620519b19269fab16c374d6f"
+      },
+      {
+        "caller": "user:acme-5",
+        "documents": 93,
+        "path": "aaf5b3687c8c",
+        "units": "d7ddc035145dcc274cbec22d476637bc8b6395e743748cf652c19e2158cbe663",
+        "units_equal": 8944,
+        "units_of_view": 8944,
+        "users": [
+          "user:acme-5"
+        ],
+        "view": "aaf5b3687c8c762de7cab0e9efa0bc79a2ed400ae2589b73c221b47ad8bba53e"
+      },
+      {
+        "caller": "user:auditor",
+        "documents": 180,
+        "path": "3c645efd11a6",
+        "units": "6dee13be195923e1d038cbd860fad58716a76d967e79120d519eaf6e0449123a",
+        "units_equal": 13829,
+        "units_of_view": 13829,
+        "users": [
+          "user:auditor"
+        ],
+        "view": "3c645efd11a60483884f2c00a1494be104055bfc3fe087fbf38b32be5a20e2c6"
+      },
+      {
+        "caller": "user:globex-0",
+        "documents": 79,
+        "path": "26bf7a7ace9e",
+        "units": "f2409e3259655143ecc9e666399bfe3841a5b45da5a2ebf28fd4c5fefa5fec84",
+        "units_equal": 4907,
+        "units_of_view": 4907,
+        "users": [
+          "user:globex-0"
+        ],
+        "view": "26bf7a7ace9e76d0cf8ac3cb2b4608c14daf68af503c5317a042238c7e5a081c"
+      },
+      {
+        "caller": "user:globex-1",
+        "documents": 80,
+        "path": "cf6a04998166",
+        "units": "15775569fb7c191f7b7dcc13054e81539b4c208cd55a9722a1e9d6557c01fa22",
+        "units_equal": 4911,
+        "units_of_view": 4911,
+        "users": [
+          "user:globex-1"
+        ],
+        "view": "cf6a049981667276a0467d9b6fb357eb34696aa5d5f327ce01fd23ae6107217c"
+      },
+      {
+        "caller": "user:globex-2",
+        "documents": 79,
+        "path": "ca50b31eb006",
+        "units": "0852359580383dd024fe6a5de9d60aaa27d119bb845ddef103893a27546ec028",
+        "units_equal": 4907,
+        "units_of_view": 4907,
+        "users": [
+          "user:globex-2"
+        ],
+        "view": "ca50b31eb0060e4256bddbaf16a535c2a567535c4b897f6eeb4a39e843a1cd93"
+      },
+      {
+        "caller": "user:globex-3",
+        "documents": 80,
+        "path": "bba2b3897879",
+        "units": "c49b5257dd9ba82778a4b83f65973d243ce1877ba0f9f744293fa35a4a287db4",
+        "units_equal": 4911,
+        "units_of_view": 4911,
+        "users": [
+          "user:globex-3"
+        ],
+        "view": "bba2b3897879bf3cc0464fefd162cae8e3634e76c08216fb38f25b214352a6da"
+      },
+      {
+        "caller": "user:globex-4",
+        "documents": 81,
+        "path": "b75004030e16",
+        "units": "7b79c409924004fa66f7caa567fdf8dd163cb66112aa7930ff76c364d208152d",
+        "units_equal": 4915,
+        "units_of_view": 4915,
+        "users": [
+          "user:globex-4"
+        ],
+        "view": "b75004030e161741a079b65cb05e42a9d7a2907f3774e954352727697f52ac63"
+      },
+      {
+        "caller": "user:globex-5",
+        "documents": 81,
+        "path": "3e4623e17db4",
+        "units": "7ac737ff62b4e17cd8fc6df314c6df018063de61e44748f686dd02c1b6fa0603",
+        "units_equal": 4915,
+        "units_of_view": 4915,
+        "users": [
+          "user:globex-5"
+        ],
+        "view": "3e4623e17db4765edf90d5aebc9a8a34c195820f3b9dfc4ab13d0d3195643da4"
+      },
+      {
+        "caller": "user:initech-0",
+        "documents": 86,
+        "path": "99381b0e23b5",
+        "units": "009b896086e935ecdb06d379996e619272e17e6d0aa1dceeccb3beb195112124",
+        "units_equal": 930,
+        "units_of_view": 930,
+        "users": [
+          "user:initech-0"
+        ],
+        "view": "99381b0e23b57111ab00f06f5e694f7b1c1ed0ae1f5a59bd18ef16ff97055152"
+      },
+      {
+        "caller": "user:initech-1",
+        "documents": 83,
+        "path": "701fdaab2c4a",
+        "units": "dc25e5fe2b8525acf803ded7814c639d0b33eae9209c8aa57d6f9d1208d8cf25",
+        "units_equal": 918,
+        "units_of_view": 918,
+        "users": [
+          "user:initech-1"
+        ],
+        "view": "701fdaab2c4a8b841635236ba0cba94acae09e30e8623b36b74b90fe3e7413ae"
+      },
+      {
+        "caller": "user:initech-2",
+        "documents": 84,
+        "path": "80efa75315db",
+        "units": "58634279b6296d94aa55b53d1d2ea7c1ecf49e936cb05cb3e3b2a26541bd1409",
+        "units_equal": 922,
+        "units_of_view": 922,
+        "users": [
+          "user:initech-2"
+        ],
+        "view": "80efa75315db9ccf367db558743abc2cf4321d9a322eef164d7b62a085a66f30"
+      },
+      {
+        "caller": "user:initech-3",
+        "documents": 87,
+        "path": "bdf77c20c981",
+        "units": "8833ab1aaf663a924e08d56bac59ece58030fd4e9ea2a7032ea1e34198838be3",
+        "units_equal": 933,
+        "units_of_view": 933,
+        "users": [
+          "user:initech-3"
+        ],
+        "view": "bdf77c20c981d9d83bb5fbad7c38abf7ff5b5647eca84999044c433f36826d68"
+      },
+      {
+        "caller": "user:initech-4",
+        "documents": 87,
+        "path": "5b81b0c9301f",
+        "units": "05e0fbdf71bb8c5ea09e13cf884ba160a9268b9ca8d2dab09de90642d8c0b81d",
+        "units_equal": 934,
+        "units_of_view": 934,
+        "users": [
+          "user:initech-4"
+        ],
+        "view": "5b81b0c9301f7538138717e3fa561ae0daf6218964cdbba0fd0827591dfa29ef"
+      },
+      {
+        "caller": "user:initech-5",
+        "documents": 85,
+        "path": "91f02ee025cd",
+        "units": "2e8b7f173ab7034a3dc8b26367c32c430a835465456a4e252d7241cbf3c54feb",
+        "units_equal": 926,
+        "units_of_view": 926,
+        "users": [
+          "user:initech-5"
+        ],
+        "view": "91f02ee025cd224604e74564fc03f28961d0d2d90cc95dbd6db33eda9197175c"
+      },
+      {
+        "caller": "user:outsider",
+        "documents": 40,
+        "path": "6d59b0d3a21f",
+        "units": "8576e35daac9d53716107264baf4c75c933caebb0d74e4609d091a2e0507bd4f",
+        "units_equal": 298,
+        "units_of_view": 298,
+        "users": [
+          "user:outsider"
+        ],
+        "view": "6d59b0d3a21fe4fae546f7090f417f50d8283bbf8d27fb1012f8cf7fdf86c215"
+      }
+    ]
+  },
+  "logs": {
+    "by_store": {
+      "reference/0debfbc1bd4a": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/26bf7a7ace9e": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/3c645efd11a6": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/3e4623e17db4": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/5815cdd122b1": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/5b81b0c9301f": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/5e001f8c6e84": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/6d59b0d3a21f": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/701fdaab2c4a": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/7f79331aef62": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/80efa75315db": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/91f02ee025cd": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/99381b0e23b5": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/aaf5b3687c8c": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/b75004030e16": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/bba2b3897879": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/bdf77c20c981": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/ca50b31eb006": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/cf6a04998166": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "reference/eb929bc8aecb": {
+        "allowed": 25,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 25,
+        "decisions": {
+          "allowed": 25
+        },
+        "lines": 25,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 6,
+          "procedure_lookup": 6,
+          "rule_lookup": 6,
+          "unit_search": 7
+        },
+        "unit_calls": 25,
+        "unit_lines": 25,
+        "units_missing": 0
+      },
+      "store": {
+        "allowed": 500,
+        "allowed_unresolved": 0,
+        "calls_mismatch": 0,
+        "complete": true,
+        "complete_lines": 500,
+        "decisions": {
+          "allowed": 500
+        },
+        "lines": 500,
+        "logs_missing": 0,
+        "missing": {
+          "acl_decision": 0,
+          "acl_snapshot": 0,
+          "caller": 0,
+          "principals": 0
+        },
+        "text_lines": 0,
+        "tools": {
+          "define": 120,
+          "procedure_lookup": 120,
+          "rule_lookup": 120,
+          "unit_search": 140
+        },
+        "unit_calls": 500,
+        "unit_lines": 500,
+        "units_missing": 0
+      }
+    },
+    "total": {
+      "allowed": 1000,
+      "allowed_unresolved": 0,
+      "calls_mismatch": 0,
+      "complete": true,
+      "complete_lines": 1000,
+      "decisions": {
+        "allowed": 1000
+      },
+      "lines": 1000,
+      "logs_missing": 0,
+      "missing": {
+        "acl_decision": 0,
+        "acl_snapshot": 0,
+        "caller": 0,
+        "principals": 0
+      },
+      "text_lines": 0,
+      "tools": {
+        "define": 240,
+        "procedure_lookup": 240,
+        "rule_lookup": 240,
+        "unit_search": 280
+      },
+      "unit_calls": 1000,
+      "unit_lines": 1000,
+      "units_missing": 0
+    }
+  },
+  "summary": {
+    "by_tool": {
+      "define": {
+        "identical": 120,
+        "n": 120,
+        "refused": 0
+      },
+      "procedure_lookup": {
+        "identical": 120,
+        "n": 120,
+        "refused": 36
+      },
+      "rule_lookup": {
+        "identical": 120,
+        "n": 120,
+        "refused": 34
+      },
+      "unit_search": {
+        "identical": 140,
+        "n": 140,
+        "refused": 0
+      }
+    },
+    "differing": 0,
+    "identical": 500,
+    "n": 500,
+    "total": {
+      "n": 500,
+      "passed": 500
+    },
+    "views": 20
+  }
+}

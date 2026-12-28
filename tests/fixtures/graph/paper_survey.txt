@@ -1,0 +1,12 @@
+A Survey of Things
+A. Smith and B. Jones
+Abstract
+We survey things. A study with doi 10.1000/y in the body is not a reference.
+1 Introduction
+Things matter [1, 2].
+
+References
+[1] Dr Bob Smith and C. Doe. He said hi: a study. 2026. doi:10.1000/x.
+[2] C. Roe. Unrelated work. arXiv preprint arXiv:2409.99999, 2024.
+[3] A. Smith. A Survey of Things (v2). arXiv:2501.00001v2.
+[4] D. Poe. A paper with no identifier. 2023.

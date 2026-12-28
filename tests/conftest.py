@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -11,6 +12,24 @@ from adr_eval.models import (
     ManifestDoc,
     Provenance,
 )
+
+
+@pytest.fixture(scope="module")
+def layers_on(tmp_path_factory):
+    """Every Phase 5 layer on, whatever the shipped `config/graph/layers.json` says: the tests
+    of a dropped layer's code (ruling P21) still run it. The tree reads the switches when it is
+    built, so its cache is dropped on both sides."""
+    from adr_store import tools_graph as tg
+    from adr_store.graph import tree
+
+    path = tmp_path_factory.mktemp("layers") / "layers.json"
+    path.write_text(json.dumps(dict.fromkeys(tg.LAYER_NAMES, "on")), encoding="utf-8")
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(tg, "LAYERS_PATH", path)
+        tree._TREES.clear()
+        yield path
+    tree._TREES.clear()
+
 
 DOC_A = ManifestDoc(
     doc_id="a",
@@ -51,6 +70,29 @@ def writable_state(tmp_path_factory):
     return tmp_path_factory.mktemp("adr_eval_state")
 
 
+def _default_tuning_file(path):
+    """A unit-index tuning file holding every corpus's default entry (`w = 1.0`)."""
+    from adr_store.units import index as units_index
+
+    for corpus in units_index.CORPUS_TYPES:
+        units_index.write_tuning(corpus, units_index.default_tuning(corpus), path)
+    return path
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _default_unit_tuning(tmp_path_factory):
+    """Every corpus's default unit-index tuning in force for the whole session, before any
+    module- or session-scoped fixture builds or promotes units (C8, Task 12 fix round I2):
+    whatever `config/units/tuning.json` commits, no test reads it unless it asks to."""
+    from adr_store.units import index as units_index
+
+    path = _default_tuning_file(tmp_path_factory.mktemp("units-tuning-session") / "tuning.json")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(units_index, "TUNING_PATH", path)
+        mp.setenv(units_index.TUNING_ENV, str(path))
+        yield path
+
+
 @pytest.fixture(autouse=True)
 def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     """Keep tests from writing the repo's .cache/: the shipped config's index, LLM cache, store
@@ -59,7 +101,9 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     The Phase 2 harness's store copies (`p2_store_dir`) and the default output root of
     `adr-eval p2-compare` and `adr-eval probes` go there too, and the Phase 2 configurations
     search without a caller (`p2_caller` None; the shipped config measures `user:auditor`)
-    unless a test opts in. The ACL probes' view stores and clones go there too.
+    unless a test opts in. The ACL probes' view stores and clones go there too, and so do the
+    graph probes' reference stores and clones (`adr-eval probes graph-*`, whose outputs go to
+    the probes' output root).
     The `adr` tools' default embedding cache and `StoreIndex`'s default one point there too,
     and so does the store directory `adr --corpus <name>` and `adr index <name>` use.
     The default tools-only store of `adr tools ingest --toolret`, and the ToolRet data
@@ -67,7 +111,32 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     `adr-eval tools-fetch` writes, go there too, and so does the default output root of
     `adr-eval tools-retrieval`.
     The gov-tables golden directory (`golden.tables.GOLDEN_DIR`, which `adr-eval golden tables
-    --gen` writes and gov-tables runs read) is a fresh empty directory per test.
+    --gen` writes and gov-tables runs read) is a fresh empty directory per test, and so are the
+    gov-rules, gov-procedures and bench-procedures directories (`golden.units.RULES_DIR`,
+    `GOV_PROCEDURES_DIR`, `BENCH_PROCEDURES_DIR`, which `adr-eval golden rules --gen` and
+    `adr-eval golden procedures --gen` write), and so is the simulation tasks directory
+    (`sim.tasks.TASKS_DIR`, which `adr-eval sim tasks --gen` writes and `load_tasks` reads),
+    and the default output root of `adr-eval sim drawbridge` (`sim.agent.OUT_ROOT`) goes to the
+    session directory's `runs` (N9), as does that of `adr-eval agent graph | nav`
+    (`agent5.OUT_ROOT`, Phase 5 Task 12).
+    The gov-graph and research-graph golden directories (`golden.graph.GOV_GRAPH_DIR`,
+    `RESEARCH_GRAPH_DIR`, which `adr-eval golden graph --gen` writes, and `phase5.GRAPH_DIRS`,
+    which reads them) are one fresh empty directory each per test, and the K0 output root of
+    `adr-eval golden graph --verify --plans` (`golden.graph_plans.OUT_ROOT`) goes to the session
+    directory's `runs`.
+    The default output roots of `adr-eval p4-retrieval` and `adr-eval p5-retrieval`
+    (`phase4.OUT_ROOT`, `phase5.OUT_ROOT`) go there too, the PPR tuning file
+    (`phase5.TUNING_PATH`, which `adr-eval p5-tune` writes) is a fresh path per test (absent
+    until a test writes it: the defaults apply), and
+    the unit-index tuning file (`units.index.TUNING_PATH`, which `adr-eval p4-tune` writes and
+    the unit tools read) is a fresh file per test holding every corpus's default entry
+    (`w = 1.0`, lexical-only), whatever the committed file says, so no test loads an embedding
+    model (C8). `$ADR_UNITS_TUNING` names it too, and `adr mcp` subprocesses inherit it
+    (`mcp_client.server_parameters`); CLI subprocesses inherit the environment.
+    The per-profile runtime flags (`sim.runtime.RUNTIME_CONFIG`, the committed
+    `config/runtime.json`, which `adr-eval sim runtime-check` writes) are a fresh copy of the
+    committed file per test, so no test writes the real one (N9); the environment process gets
+    the copy's path from its factory.
     The fastembed model store (.cache/fastembed) is only read."""
     from adr_eval import runner
     from adr_eval.retrieval.dense import DenseIndex
@@ -112,6 +181,47 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
 
     monkeypatch.setattr(golden_tables, "GOLDEN_DIR",
                         tmp_path_factory.mktemp("golden-gov-tables") / "v0.1")
+    from adr_eval.golden import units as golden_units
+
+    for name, d in (("RULES_DIR", "gov-rules"), ("GOV_PROCEDURES_DIR", "gov-procedures"),
+                    ("BENCH_PROCEDURES_DIR", "bench-procedures")):
+        monkeypatch.setattr(golden_units, name, tmp_path_factory.mktemp(f"golden-{d}") / d
+                            / "v0.1")
+    from adr_eval import phase4
+    from adr_store.units import index as units_index
+
+    monkeypatch.setattr(phase4, "OUT_ROOT", writable_state / "runs")
+    from adr_eval import phase5
+    from adr_eval.golden import graph as golden_graph
+    from adr_eval.golden import graph_plans
+
+    graph_dirs = {"gov-graph": tmp_path_factory.mktemp("golden-gov-graph") / "gov-graph" / "v0.1",
+                  "research-graph": tmp_path_factory.mktemp("golden-research-graph")
+                  / "research-graph" / "v0.1"}
+    monkeypatch.setattr(golden_graph, "GOV_GRAPH_DIR", graph_dirs["gov-graph"])
+    monkeypatch.setattr(golden_graph, "RESEARCH_GRAPH_DIR", graph_dirs["research-graph"])
+    monkeypatch.setattr(phase5, "GRAPH_DIRS", graph_dirs)
+    monkeypatch.setattr(graph_plans, "OUT_ROOT", writable_state / "runs")
+    monkeypatch.setattr(phase5, "OUT_ROOT", writable_state / "runs")
+    monkeypatch.setattr(phase5, "TUNING_PATH",
+                        tmp_path_factory.mktemp("graph-tuning") / "tuning.json")
+    from adr_eval import agent5
+    from adr_eval.sim import agent as sim_agent
+    from adr_eval.sim import tasks as sim_tasks
+
+    monkeypatch.setattr(agent5, "OUT_ROOT", writable_state / "runs")
+
+    monkeypatch.setattr(sim_agent, "OUT_ROOT", writable_state / "runs")
+    monkeypatch.setattr(sim_tasks, "TASKS_DIR",
+                        tmp_path_factory.mktemp("golden-sim-drawbridge") / "v0.1")
+    from adr_eval.sim import runtime as sim_runtime
+
+    flags = tmp_path_factory.mktemp("runtime-config") / "runtime.json"
+    flags.write_bytes(sim_runtime.RUNTIME_CONFIG.read_bytes())
+    monkeypatch.setattr(sim_runtime, "RUNTIME_CONFIG", flags)
+    tuning = _default_tuning_file(tmp_path_factory.mktemp("units-tuning") / "tuning.json")
+    monkeypatch.setattr(units_index, "TUNING_PATH", tuning)
+    monkeypatch.setenv(units_index.TUNING_ENV, str(tuning))
 
 
 @pytest.fixture

@@ -1,5 +1,6 @@
 """A blocking client of an `adr mcp` server process, shaped like `adr_store.tools.Tools` (the
-eight tool methods, the same result dataclasses, the same exceptions), so code written against
+tool methods of `mcp_server.TOOL_NAMES`, the same result dataclasses, the same exceptions), so
+code written against
 the Python API (the tests, the leak probes of `adr_eval.probes.acl`) can run through MCP
 unchanged.
 
@@ -17,6 +18,7 @@ Needs the `[mcp]` extra.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -40,9 +42,27 @@ def result_of(name: str, d: dict):
     if name == "search_tools":
         return tools.SearchToolsResult(**{**d, "hits": [tools.ToolHit(**h)
                                                         for h in d["hits"]]})
+    if name == "define":
+        return tools.DefineResult(**{**d, "senses": [tools.Sense(**x) for x in d["senses"]]})
+    if name == "rule_lookup":
+        return tools.RuleLookupResult(**{**d, "cards": [tools.RuleCard(**c)
+                                                        for c in d["cards"]]})
+    if name == "graph_find":
+        return tools.GraphFindResult(**{**d, "nodes": [tools.NodeOut(**n) for n in d["nodes"]]})
+    if name == "graph_neighbors":
+        return tools.NeighborsResult(**{**d, "node": tools.NodeOut(**d["node"]),
+                                        "edges": [tools.EdgeOut(**e) for e in d["edges"]],
+                                        "nodes": [tools.NodeOut(**n) for n in d["nodes"]]})
+    if name in ("graph_paths", "related"):
+        result = tools.PathsResult if name == "graph_paths" else tools.RelatedResult
+        return result(**{**d, "nodes": [tools.NodeOut(**n) for n in d["nodes"]]})
+    if name == "browse":
+        return tools.BrowseResult(**d)
     return {"read": tools.ReadResult, "load_tool": tools.LoadToolResult,
             "describe_tables": tools.DescribeResult, "query_table": tools.QueryResult,
-            "sql": tools.SqlResult}[name](**d)
+            "sql": tools.SqlResult, "procedure_lookup": tools.ProcedureLookupResult,
+            "unit_search": tools.UnitSearchResult,
+            "check_rules": tools.CheckRulesResult}[name](**d)
 
 
 def error_of(text: str) -> tools.ToolError:
@@ -51,32 +71,45 @@ def error_of(text: str) -> tools.ToolError:
 
 
 def server_parameters(store: Path, caller: str | None, *, emb_cache: Path | None = None,
-                      env: dict | None = None, cwd: Path | None = None):
-    """The `StdioServerParameters` of `adr mcp` for this store and caller."""
+                      env: dict | None = None, cwd: Path | None = None,
+                      layers: Path | None = None, all_layers: bool = False):
+    """The `StdioServerParameters` of `adr mcp` for this store and caller (`layers` and
+    `all_layers`: its `--layers` and `--all-layers`). The unit-index tuning override
+    (`$ADR_UNITS_TUNING`, `units.index.TUNING_ENV`) is passed on when set."""
     try:
         from mcp import StdioServerParameters
     except ImportError as e:
         raise McpUnavailable(NO_MCP) from e
     args = ["-m", "adr_store.cli", "mcp", "--store", str(store)]
+    from adr_store.units.index import TUNING_ENV  # the MCP SDK passes only a safe env subset
+
+    if os.environ.get(TUNING_ENV) and TUNING_ENV not in (env or {}):
+        env = {**(env or {}), TUNING_ENV: os.environ[TUNING_ENV]}
     if caller is not None:
         args += ["--as", caller]
     if emb_cache is not None:
         args += ["--emb-cache", str(emb_cache)]
+    if layers is not None:
+        args += ["--layers", str(layers)]
+    if all_layers:
+        args.append("--all-layers")
     return StdioServerParameters(command=sys.executable, args=args, env=env,
                                  cwd=None if cwd is None else str(cwd))
 
 
 class McpTools:
-    """The eight tools of one `adr mcp` server process (module docstring). Close it (or use
+    """The tools of one `adr mcp` server process (module docstring). Close it (or use
     it as a context manager) to stop the server."""
 
     def __init__(self, store: Path, caller: str | None, *, emb_cache: Path | None = None,
                  env: dict | None = None, cwd: Path | None = None,
-                 timeout: float | None = 120.0):
+                 timeout: float | None = 120.0, layers: Path | None = None,
+                 all_layers: bool = False):
         from anyio.from_thread import start_blocking_portal
         from mcp import Client
 
-        params = server_parameters(store, caller, emb_cache=emb_cache, env=env, cwd=cwd)
+        params = server_parameters(store, caller, emb_cache=emb_cache, env=env, cwd=cwd,
+                                   layers=layers, all_layers=all_layers)
         self.caller = caller
         self._portal_cm = start_blocking_portal()
         self._portal = self._portal_cm.__enter__()
@@ -147,3 +180,59 @@ class McpTools:
     def sql(self, statement, *, applicability=None, handle=None):
         return self._run("sql", statement=statement, applicability=applicability,
                          handle=handle)
+
+    def define(self, term, context=None, *, as_of=None, include_superseded=None, handle=None):
+        return self._run("define", term=term, context=context, as_of=as_of,
+                         include_superseded=include_superseded, handle=handle)
+
+    def rule_lookup(self, query=None, *, rule_id=None, part=None, as_of=None,
+                    include_superseded=None, closure=None, limit=None, handle=None):
+        return self._run("rule_lookup", query=query, rule_id=rule_id, part=part, as_of=as_of,
+                         include_superseded=include_superseded, closure=closure, limit=limit,
+                         handle=handle)
+
+    def procedure_lookup(self, task=None, *, id=None, view=None, as_of=None, limit=None,
+                         handle=None):
+        return self._run("procedure_lookup", task=task, id=id, view=view, as_of=as_of,
+                         limit=limit, handle=handle)
+
+    def unit_search(self, query, types=None, *, as_of=None, limit=None, handle=None):
+        return self._run("unit_search", query=query, types=types, as_of=as_of, limit=limit,
+                         handle=handle)
+
+    def check_rules(self, intent, facts=None, *, as_of=None, handle=None):
+        return self._run("check_rules", intent=intent, facts=facts, as_of=as_of, handle=handle)
+
+    def graph_find(self, text, kinds=None, *, limit=None, as_of=None, include_superseded=None,
+                   known_at=None, handle=None):
+        return self._run("graph_find", text=text, kinds=kinds, limit=limit, as_of=as_of,
+                         include_superseded=include_superseded, known_at=known_at,
+                         handle=handle)
+
+    def graph_neighbors(self, node, predicates=None, *, direction=None, history=None,
+                        cursor=None, limit=None, as_of=None, include_superseded=None,
+                        known_at=None, handle=None):
+        return self._run("graph_neighbors", node=node, predicates=predicates,
+                         direction=direction, history=history, cursor=cursor, limit=limit,
+                         as_of=as_of,
+                         include_superseded=include_superseded, known_at=known_at,
+                         handle=handle)
+
+    def graph_paths(self, start, predicates, *, end=None, max_hops=None, cursor=None,
+                    limit=None, as_of=None, include_superseded=None, known_at=None,
+                    handle=None):
+        return self._run("graph_paths", start=start, predicates=predicates, end=end,
+                         max_hops=max_hops, cursor=cursor, limit=limit, as_of=as_of,
+                         include_superseded=include_superseded, known_at=known_at,
+                         handle=handle)
+
+    def related(self, node=None, *, text=None, k=None, as_of=None, include_superseded=None,
+                known_at=None, handle=None):
+        return self._run("related", node=node, text=text, k=k, as_of=as_of,
+                         include_superseded=include_superseded, known_at=known_at,
+                         handle=handle)
+
+    def browse(self, path="/", *, page=None, as_of=None, include_superseded=None,
+               handle=None):
+        return self._run("browse", path=path, page=page, as_of=as_of,
+                         include_superseded=include_superseded, handle=handle)
