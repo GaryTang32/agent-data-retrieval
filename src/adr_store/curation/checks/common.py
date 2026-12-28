@@ -137,7 +137,7 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
         golden_missing=items is None and golden_error is None, golden_error=golden_error)
 
 
-def _is_text(v: Any) -> bool:
+def is_text(v: Any) -> bool:
     """Whether `v` is a string that can be hashed and printed: JSON can hold half of a surrogate
     pair."""
     try:
@@ -158,7 +158,7 @@ def _key_problem(c: Contract, key: Any) -> str | None:
                 return f"{col.name}: null"
             if problems := value_problems(col, v):
                 return problems[0]
-            if isinstance(v, str) and not _is_text(v):
+            if isinstance(v, str) and not is_text(v):
                 return f"{col.name}: not a text"
     return None
 
@@ -182,7 +182,7 @@ def _duplicate_keys(store_path: Path, m: Manifest, contracts: Mapping[str, Contr
                                  f"{t.rejected}")
             again = [r for r in rejected if "duplicate key" in r["problems"]]
             for r in again:
-                if not _is_text(r["doc_id"]):
+                if not is_text(r["doc_id"]):
                     raise ValueError("a rejected row has no doc_id")
                 if own is not None and r["doc_id"] not in own:
                     raise ValueError("a rejected row is of a document that is not in the "
@@ -224,11 +224,11 @@ def _golden_items(corpus: str, path: Path | None) -> list[dict] | None:
             item = json.loads(line)
             spans = [(e["doc_id"], e["char_start"], e["char_end"], e["quote"])
                      for e in item["evidence"]]
-            if not _is_text(item["id"]) or item["id"] in out or not all(
-                    _is_text(d) and _is_text(quote) and type(start) is type(end) is int
+            if not is_text(item["id"]) or item["id"] in out or not all(
+                    is_text(d) and is_text(quote) and type(start) is type(end) is int
                     and 0 <= start <= end for d, start, end, quote in spans):
                 raise ValueError("its id is not its own, or a span of its evidence is none")
-            if item.get("as_of") is not None and not _is_text(item["as_of"]):
+            if item.get("as_of") is not None and not is_text(item["as_of"]):
                 raise ValueError("its as_of is not a text")
         except (ValueError, KeyError, TypeError, RecursionError) as e:
             raise StoreError(f"{name}:{n}: not a golden item ({type(e).__name__}: {e})") from e

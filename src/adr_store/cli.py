@@ -72,9 +72,13 @@ debugging, the graph tools `adr graph find TEXT [--kind K]`, `adr graph neighbor
 (Phase 4 spec §11.2, code in `adr_store.tools`): `adr units define TERM`, `adr units rules
 [QUERY] [--rule-id ID]`, `adr units procedures [TASK] [--id ID --view V]` and `adr units search
 QUERY [--type T]`, each with `--store`, `--as-of`, `--as USER` and `--json`; and the curation
-command (Phase 6 spec §5, code in `adr_store.cli_curation`): `adr audit --store S [--as USER]
+commands (Phase 6 spec §5, code in `adr_store.cli_curation`): `adr audit --store S [--as USER]
 [--check NAME ...] [--as-of DATE] [--include-superseded] [--save] [--json]` (the store's faults;
-it writes nothing without `--save` and exits 0 whatever it finds). `adr`
+it writes nothing without `--save` and exits 0 whatever it finds) and `adr curate propose KIND
+--target JSON [--change JSON] [--evidence DOC:START:END ...] [--answers ID] [--reason TEXT]`,
+`adr curate approve|reject|withdraw ID --note TEXT`, `adr curate list [--status S] [--json]` and
+`adr curate show ID`, each with `--store S [--as USER]` (spec §7: proposals of repairs and the
+decisions of the store's stewards; both need `--as`, and neither changes a build). `adr`
 is not a security boundary (Phase 2 spec §7.1): whoever can run it
 can read the store directory.
 

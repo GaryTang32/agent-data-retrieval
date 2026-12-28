@@ -8,7 +8,8 @@ spec §8).
     <store>/curation/journal.json                only during a move: its token, and the old and
                                                  new ids and bases
     <store>/curation/MOVE                        the token of the last move; never deleted
-    <store>/curation/lock                        held (`flock`) by `move` and `recover`
+    <store>/curation/lock                        held (`flock`) by `move` and `recover`; proposals
+                                                 and decisions have a lock of their own
     <store>/applicability/<snapshot>/curated-<curation_id[:16]>.json   the curated validity dates
 
 `move` writes the journal, then `MOVE`, `curation/HEAD`, `units/HEAD`, `graph/HEAD` and
@@ -291,9 +292,10 @@ def _absent(store_path: Path, ids: Ids) -> list[str]:
 
 
 @contextmanager
-def _writing(store_path: Path) -> Iterator[None]:
-    """Hold the store's curation lock, waiting for it; a process that dies releases it."""
-    path = _dir(store_path) / "lock"
+def writing(store_path: Path, lock_name: str = "lock") -> Iterator[None]:
+    """Hold a lock of the store's `curation/` directory (default: that of `move` and `recover`),
+    waiting for it; a process that dies releases it."""
+    path = _dir(store_path) / lock_name
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("ab") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -321,7 +323,7 @@ def move(store_path: Path, new: Ids, base: Base | None) -> None:
     if absent := _absent(store_path, new):
         raise CurationStateError(f"{store_path}: missing or altered manifest: "
                                  f"{', '.join(absent)}")
-    with _writing(store_path):
+    with writing(store_path):
         if _read_journal(store_path):
             raise CurationStateError(f"{store_path}: an earlier move is unfinished; recover it "
                                      f"first")
@@ -347,7 +349,7 @@ def recover(store_path: Path) -> Literal["none", "finished", "undone"]:
     moves a HEAD calls this first."""
     if not _dir(store_path).is_dir():
         return "none"
-    with _writing(store_path):
+    with writing(store_path):
         j = _read_journal(store_path)
         if j is None:
             return "none"

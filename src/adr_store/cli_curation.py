@@ -1,5 +1,7 @@
-"""The curation commands of `adr` (Phase 6 spec §5): `adr audit`. `cli.py` calls `register` and
-turns the errors of a command into its exit code; the work is in `adr_store.curation`."""
+"""The curation commands of `adr` (Phase 6 spec §5, §7): `adr audit` and `adr curate`. `cli.py`
+calls `register` and turns the errors of a command into its exit code; the work is in
+`adr_store.curation`. The text of proposals and decisions is untrusted: it is printed in blocks
+whose lines begin with `BLOCK`, escaped."""
 
 from __future__ import annotations
 
@@ -8,19 +10,26 @@ import json
 import re
 import sys
 from collections import defaultdict
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import get_args
 
+from pydantic import ValidationError
+
 from adr_store.curation import audit as audit_mod
-from adr_store.curation.audit import AuditReport
-from adr_store.curation.model import Check, Finding
+from adr_store.curation import proposals
+from adr_store.curation.audit import AuditReport, Caller
+from adr_store.curation.decide import decide
+from adr_store.curation.model import Check, Finding, Kind, Proposal, Span, proposal_id
+from adr_store.curation.proposals import CurationError, Entry, Status, escaped
 
 AS_HELP = ("run as this user principal (e.g. user:acme-0) with the ACL enforced, as `adr search` "
            "does: on the caller's documents only, and refused when the ACL snapshot is missing, "
            "stale, for another content snapshot or does not know the caller (F1-F5). Without it "
            "the operator reads everything. For tests and simulation only: `adr` is not a security "
            "boundary")
+BLOCK = "  | "
+ID_HELP = "the id of the proposal, or the first 8 or more characters of it"
 
 
 def register(subparsers) -> None:
@@ -42,6 +51,150 @@ def register(subparsers) -> None:
                    help="write the report to <store>/curation/audits/, once")
     p.add_argument("--json", action="store_true", help="print the report as JSON")
     p.set_defaults(fn=_audit)
+    _register_curate(subparsers)
+
+
+def _register_curate(subparsers) -> None:
+    curate = subparsers.add_parser(
+        "curate", help="propose repairs of the store, and decide on them (Phase 6)",
+        description="Proposals of repairs, and the decisions of the store's stewards on them. A "
+                    "decision changes no build. Exit 0, or 2 when refused.")
+    sub = curate.add_subparsers(dest="action", required=True)
+
+    def command(name: str, fn, help_: str) -> argparse.ArgumentParser:
+        p = sub.add_parser(name, help=help_, description=help_)
+        p.add_argument("--store", type=Path, required=True, help="store directory")
+        p.add_argument("--as", dest="as_user", default=None, metavar="USER", help=AS_HELP)
+        p.set_defaults(fn=fn)
+        return p
+
+    p = command("propose", _propose, "write a proposal, once; its evidence must be quotes that "
+                                     "the proposer can see")
+    p.add_argument("kind", metavar="KIND", choices=get_args(Kind),
+                   help=", ".join(get_args(Kind)))
+    p.add_argument("--target", required=True, metavar="JSON", help="what to repair, an object")
+    p.add_argument("--change", default="{}", metavar="JSON", help="the change, an object")
+    p.add_argument("--evidence", nargs="+", action="extend", default=[], metavar="DOC:START:END",
+                   help="spans of stored documents to quote (repeatable)")
+    p.add_argument("--answers", default=None, metavar="FINDING",
+                   help="the id of the finding or gap it answers")
+    p.add_argument("--reason", default=None, metavar="TEXT", help="why; `retire` needs it")
+    for name, what in (("approve", "approve an open proposal"),
+                       ("reject", "reject an open proposal"),
+                       ("withdraw", "withdraw the approval of a proposal")):
+        p = command(name, _decide, f"{what}, as a steward of the store")
+        p.add_argument("id", metavar="ID", help=ID_HELP)
+        p.add_argument("--note", required=True, metavar="TEXT", help="why")
+    p = command("list", _list, "list the proposals the caller can see")
+    p.add_argument("--status", default=None, choices=get_args(Status), help="only these")
+    p.add_argument("--json", action="store_true", help="print them as JSON")
+    p = command("show", _show, "show a proposal: what it changes, its quotes and its decisions")
+    p.add_argument("id", metavar="ID", help=ID_HELP)
+
+
+def _json_object(option: str, text: str) -> dict:
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        raise CurationError(f"{option} is not JSON: {type(e).__name__}") from e
+    if not isinstance(value, dict):
+        raise CurationError(f"{option} is not a JSON object")
+    return value
+
+
+def _span(store: Path, caller: Caller, text: str) -> Span:
+    m = re.fullmatch(r"([^:]+):(\d{1,12}):(\d{1,12})", text, re.ASCII)
+    if m is None or int(m[2]) > int(m[3]):
+        raise CurationError(f"not a span (DOC:START:END): {text}")
+    return proposals.quote(store, caller, m[1], int(m[2]), int(m[3]))
+
+
+def _propose(a: argparse.Namespace) -> int:
+    caller = audit_mod.caller_of(a.store, a.as_user)
+    fields = {"target": _json_object("--target", a.target),
+              "change": _json_object("--change", a.change),
+              "evidence": [_span(a.store, caller, e) for e in a.evidence]}
+    try:
+        p = Proposal(format_version="0.1", kind=a.kind, answers=a.answers,
+                     proposer=caller.name or "", via="cli",
+                     proposed_at=proposals.timestamp(datetime.now(UTC)), reason=a.reason, **fields)
+    except ValidationError as e:
+        where = ".".join(map(str, e.errors()[0]["loc"]))
+        raise CurationError(f"{where}: {e.errors()[0]['msg']}") from e
+    pid = proposals.propose(a.store, caller, p)
+    print(f"proposed {pid}" if pid == proposal_id(p) else
+          f"already proposed, and open: {pid}")
+    return 0
+
+
+_DONE = {"approve": "approved", "reject": "rejected", "withdraw": "withdrew the approval of"}
+
+
+def _decide(a: argparse.Namespace) -> int:
+    d = decide(a.store, audit_mod.caller_of(a.store, a.as_user), a.id, a.action, a.note,
+               datetime.now(UTC))
+    print(f"{_DONE[a.action]} {d.proposal_id}{' (self-approved)' if d.self_approved else ''}")
+    if a.action != "reject":
+        print("no build has changed: run `adr curate apply` to apply the approved proposals")
+    return 0
+
+
+def _list(a: argparse.Namespace) -> int:
+    found = [e for e in proposals.entries(a.store, audit_mod.caller_of(a.store, a.as_user))
+             if a.status in (None, e.status)]
+    if a.json:
+        # ASCII: a terminal obeys some characters that JSON may hold as they are
+        print(json.dumps([{"id": e.pid, "status": e.status,
+                           "proposal": e.proposal.model_dump(mode="json"),
+                           "decisions": [d.model_dump(mode="json") for d in e.decisions]}
+                          for e in found], indent=2 if found else None))
+        return 0
+    for e in found:
+        p = e.proposal
+        print(f"{e.pid[:12]}  {e.status}  {p.kind}  by {escaped(p.proposer)} on "
+              f"{escaped(p.proposed_at)}")
+        _print_block(_pairs(p.target | p.change))
+    return 0
+
+
+def _show(a: argparse.Namespace) -> int:
+    caller = audit_mod.caller_of(a.store, a.as_user)
+    e = proposals.find(proposals.entries(a.store, caller), a.id)
+    with proposals.reading(caller):
+        before, after = proposals.before_after(a.store, e.proposal)
+        note = proposals.effect_note(a.store, e.proposal)
+    _print_entry(e, before, after, note)
+    return 0
+
+
+def _print_entry(e: Entry, before: str, after: str, note: str | None) -> None:
+    p = e.proposal
+    print(f"proposal {e.pid}")
+    print(f"{p.kind}, {e.status}, by {escaped(p.proposer)} through {p.via} on "
+          f"{escaped(p.proposed_at)}")
+    if p.answers is not None:
+        print(f"answers {escaped(p.answers)}")
+    blocks = [("target", _pairs(p.target)), ("change", _pairs(p.change)), ("before", before),
+              ("after", after), ("reason", p.reason or "")]
+    blocks += [(f"quote of {escaped(s.doc_id)} {s.start}-{s.end}", s.quote) for s in p.evidence]
+    blocks += [(f"{d.action} by {escaped(d.steward)} on {escaped(d.decided_at)}"
+                f"{' (self-approved)' if d.self_approved else ''}", d.note) for d in e.decisions]
+    for title, text in blocks:
+        if text or title.startswith(("approve", "reject", "withdraw")):
+            print(f"{title}:")
+            _print_block(text)
+    if note is not None:
+        print(f"note: {escaped(note)}")
+
+
+def _pairs(values: dict) -> str:
+    return "\n".join(f"{k}: {v if isinstance(v, str) else json.dumps(v)}"
+                     for k, v in values.items())
+
+
+def _print_block(text: str) -> None:
+    for line in text.split("\n") if text else ():
+        print(f"{BLOCK}{escaped(line)}")
 
 
 def _date(s: str) -> date:
@@ -94,10 +247,3 @@ def _print_report(r: AuditReport) -> None:
 
 def _share(part: int, whole: int) -> str:
     return f"{part} ({100 * part / whole:.1f}%)" if whole else str(part)
-
-
-def escaped(text: str) -> str:
-    """`text` as one line that a terminal shows as it is: control, format and separator characters
-    (escape sequences, line breaks, bidirectional overrides) are written as `\\x1b` or `\\u202e`."""
-    return "".join(ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii")
-                   for ch in text)
