@@ -419,6 +419,47 @@ def test_a_provision_that_stands_twice_is_quoted_from_one_of_its_places(quote, f
         "change": {"resolved_ref": "33 CFR 117.901"}}))
 
 
+@pytest.mark.parametrize("invisible", [
+    "\u034f", "\u115f", "\u1160", "\u17b4", "\u17b5", "\u2800", "\u3164", "\uffa0", "\ue000"])
+def test_letters_that_do_not_show_are_refused(invisible, valid, path):
+    ann = caller_of(path, ANN)
+    for kind, key, why in (("review", "owner", "change.owner"),
+                           ("add_alias", "label", "label must be one line"),
+                           ("add_unit", "title", "title must be one line")):
+        p = valid[kind]
+        for text in (f"Strong{invisible} signal", invisible):
+            q = p.model_copy(update={"change": p.change | {key: text}})
+            assert why in refusal(propose, path, ann, q)
+
+
+def test_a_stored_proposal_reads_the_same_with_every_version_of_unicode(valid, path, capsys):
+    """Python versions know other characters: one that is not assigned in the older is a letter in
+    the newer (U+2EBF0), or of another category. That damages no file, and is not refused."""
+    p = valid["review"]
+    for ch in ("\U0002ebf0", "\u0378"):
+        q = p.model_copy(update={"change": p.change | {"owner": f"Radio {ch}"}})
+        assert propose(path, caller_of(path, ANN), q) == cm.proposal_id(q)
+    old = stored(path, p.model_copy(update={"change": p.change | {"owner": "Radio\u200b\x1b"}}))
+    assert len(statuses(path)) == 3 and old in statuses(path, ANN)
+    assert "owner: Radio\\u200b\\x1b" in curate(capsys, path, "list")[1]
+
+
+def test_a_label_is_found_where_the_text_breaks_the_line(valid, path):
+    store, ann = Store.open(path), caller_of(path, ANN)
+    doc = valid["add_unit"].target["doc_id"]
+    quote = span_of(store, doc, "near a transmitter.\nCommunity of license")
+    alias, unit = (valid[k].model_copy(update={"evidence": [quote], "change": change})
+                   for k, change in (
+        ("add_alias", {"label": "transmitter.  community"}),
+        ("add_unit", {"type": "concept", "title": "transmitter. Community",
+                      "body": quote.quote})))
+    validate(path, ann, alias)
+    validate(path, ann, unit)
+    for label in ("transmitter.community", "trans mitter"):
+        said = refusal(validate, path, ann, alias.model_copy(update={"change": {"label": label}}))
+        assert "holds the label" in said
+
+
 def test_same_content_from_another_proposer_returns_the_open_id(valid, path):
     ann, bob = caller_of(path, ANN), caller_of(path, BOB)
     p = valid["confirm_field"]
@@ -1018,43 +1059,113 @@ def test_a_waiver_holds_the_evidence_of_each_view(full_copy, capsys):
     assert len(approved_set(path).proposals) == 2
 
 
+def stored(path: Path, p: cm.Proposal) -> str:
+    """Put the file of `p` in the store, as another program or an older version might have."""
+    pid = cm.proposal_id(p)
+    file = path / "curation" / "proposals" / f"{pid}.json"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(cm.canonical(p))
+    return pid
+
+
+def conflict(path: Path, who: str | None) -> cm.Finding:
+    f, = (f for f in findings(path, who) if f.check == "value_conflict")
+    return f
+
+
 def test_a_waiver_does_not_tell_of_a_document_that_it_does_not_quote(store_copy, capsys):
     """The finding names a document that none of its quotes is from. Who does not see that one
     must not learn from the waiver that it conflicts with theirs."""
     path = store_copy("drawbridge")
-    a, b, c, f = ta.unlocated_row(path)
+    a, b, c, _ = ta.unlocated_row(path)
     sync(path, {b, c})
     set_stewards(path, STEWARD)
     # as if only the first and the last had the draw
     _put_rows(path, BRIDGES, [r for r in _bridges(path) if r.doc_id != b])
-    f, = (f for f in findings(path, None) if f.check == "value_conflict")
+    f = conflict(path, None)
     assert {s.doc_id for s in f.evidence} == {a} and a in caller_of(path, ANN).docs
-    pid = propose(path, caller_of(path, STEWARD), waiver(f, STEWARD))
+    pid = stored(path, waiver(f, STEWARD))
     assert statuses(path, STEWARD) == statuses(path) == {pid: "open"}
     assert statuses(path, ANN) == {}
     code, out, err = curate(capsys, path, "show", pid, "--as", ANN)
     assert (code, out) == (2, "") and f"there is no proposal {pid}" in err
 
 
-@pytest.mark.parametrize("who", [STEWARD, "system:suggest"])
-def test_a_waiver_of_a_wider_finding_is_not_shown_to_who_has_a_part_of_it(who, store_copy):
-    """Two of three documents, with a finding of their own that has the same quotes: theirs is
-    visible to all who see the two, and the wider one to nobody who does not see the third."""
+@pytest.mark.parametrize("who", [ANN, STEWARD, "system:suggest"])
+def test_a_waiver_shows_to_who_has_the_finding_whoever_proposed_it(who, store_copy):
+    """Its quotes are those of the reader's own finding: that the proposer's named a third document
+    is not told, by the waiver or by its absence (ruling 19)."""
     path = store_copy("drawbridge")
-    a, b, c, f = ta.unlocated_row(path)
+    *_, c, _ = ta.unlocated_row(path)
     sync(path, {c})
-    set_stewards(path, STEWARD)
-    mine, = (f for f in findings(path, ANN) if f.check == "value_conflict")
-    assert mine.evidence == f.evidence and mine.subject != f.subject
-    ann, bob, steward = (caller_of(path, w) for w in (ANN, BOB, STEWARD))
-    wide = propose(path, steward if who == STEWARD else Caller(who, None, False, None),
-                   waiver(f, who))
-    assert statuses(path, ANN) == {} and statuses(path, STEWARD) == {wide: "open"}
-    own = propose(path, ann, waiver(mine))
-    assert own == cm.proposal_id(waiver(mine)) != wide      # nor is it said to be there
-    assert propose(path, bob, waiver(mine, BOB)) == own
-    assert set(statuses(path, ANN)) == set(statuses(path, BOB)) == {own}
-    assert set(statuses(path, STEWARD)) == {own, wide}
+    mine = conflict(path, ANN)
+    pid = stored(path, waiver(mine, who))
+    for reader in (ANN, BOB, STEWARD):
+        assert statuses(path, reader) == {pid: "open"}
+    assert propose(path, caller_of(path, BOB), waiver(mine, BOB)) == pid
+
+
+def test_what_becomes_of_the_proposer_tells_a_reader_nothing(store_copy, tmp_path, capsys):
+    """Two stores that differ in one row only, of a document that the reader does not see. What
+    the reader gets is the same in both, whatever access the proposer has gained or lost."""
+    full, less = store_copy("drawbridge"), tmp_path / "less"
+    a, b, c, _ = ta.unlocated_row(full)
+    less = cf.scratch_copy(full, less)
+    _put_rows(less, BRIDGES, [r for r in _bridges(full) if r.doc_id != c])
+    both = {ANN: ["group:acme/0", "group:globex/0"]}
+    pid = None
+
+    def reads(path: Path) -> list:
+        reader = caller_of(path, BOB)
+        assert c not in reader.docs and {a, b} <= reader.docs
+        audit_ = ca.audit(path, docs=reader.docs, steward=False, snapshot=reader.snapshot,
+                          as_of=DAY)
+        said = [curate(capsys, path, *args, "--as", BOB) for args in (
+            ["list"], ["list", "--json"], ["show", pid])]
+        return [entries(path, reader), said, audit_]
+
+    def step(name: str, *, waived: bool = False, **access) -> None:
+        for path in (full, less):
+            sync(path, {c}, **access)
+        one, other = reads(full), reads(less)
+        assert one == other, name
+        assert [e.pid for e in one[0]] == [pid] and one[1][2][0] == 0, name
+        assert (len(one[2].waived) == 1) == waived, name
+
+    for path in (full, less):
+        sync(path, {c})
+        set_stewards(path, LIMITED)
+        p = waiver(conflict(path, ANN))
+        pid = propose(path, caller_of(path, ANN), p)
+    step("P proposes")
+    step("P gains access to C", users=both)
+    assert len(conflict(full, ANN).subject["values"]) == 3
+    step("P loses it")
+    step("P leaves", users={ANN: None})
+    for path in (full, less):
+        decide(path, caller_of(path, LIMITED), pid, "approve", "", NOW)
+        ta.put_in_force(path, approved_set(path).proposals)
+    step("the waiver is in force", waived=True)
+    step("P, back, gains access to C", waived=True, users=both)
+    step("P leaves for good", waived=True, users={ANN: None})
+
+
+def test_a_finding_that_names_a_document_without_a_quote_cannot_be_waived(store_copy):
+    """For who sees that document; the others are told of no such thing (ruling 18)."""
+    path = store_copy("drawbridge")
+    *_, c, f = ta.unlocated_row(path)
+    sync(path, {c})
+    set_stewards(path, STEWARD, LIMITED)
+    steward = caller_of(path, STEWARD)
+    said = refusal(propose, path, steward, waiver(f, STEWARD))
+    assert "cannot be waived" in said and f"no quote from {c}" in said
+    # whatever evidence is given: another one would not help
+    assert refusal(propose, path, steward, waiver(f, STEWARD).model_copy(update={
+        "evidence": []})) == said
+    pid = propose(path, caller_of(path, ANN), waiver(conflict(path, ANN)))
+    assert refusal(decide, path, steward, pid, "approve", "", NOW) == said
+    decide(path, caller_of(path, LIMITED), pid, "approve", "", NOW)
+    assert statuses(path, STEWARD) == {pid: "approved"}
 
 
 def test_only_a_value_conflict_names_documents_that_it_does_not_quote(audited_stores, full_copy):
@@ -1094,7 +1205,7 @@ def test_a_finding_without_evidence_gives_a_waiver_without(store_copy):
     # it names no document: it is there for those who have the finding
     sync(path, {other})
     assert statuses(path, ANN) == {} and statuses(path, STEWARD) == {pid: "approved"}
-    # and all its documents: a part of them is not what it was decided on
+    # also when it was decided on more documents than they see: it does not say so
     third = next(d for d in ctx.store.doc_ids() if d not in (row.doc_id, other)
                  and ca.in_force(ctx.envelopes[d], DAY))
     _reject(path, BRIDGES, {"doc_id": third, "problems": ["duplicate key"], "key": {
@@ -1102,8 +1213,7 @@ def test_a_finding_without_evidence_gives_a_waiver_without(store_copy):
     sync(path, {third})
     wide = propose(path, caller_of(path, STEWARD), waiver(f, STEWARD))
     assert "value_conflict" in {f.check for f in findings(path, ANN)}
-    assert statuses(path, ANN) == {pid: "approved"}
-    assert set(statuses(path, STEWARD)) == {pid, wide}
+    assert statuses(path, ANN) == statuses(path, STEWARD) == {pid: "approved", wide: "open"}
     # for nobody else while no finding can be worked out: a refusal would tell of it
     ta._ingest(path)
     sync(path, {other})

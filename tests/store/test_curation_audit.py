@@ -54,9 +54,10 @@ DOCS = {"gov": cx.AUDIT_DOCS, "bench": cx.BENCH_AUDIT_DOCS,
             gf.md_doc(raw, f"file://research_notes/{name}.md") for name, raw in _AGAIN]}
 
 
-def sync(path: Path, hidden=(), clock=acl.utc_now) -> None:
+def sync(path: Path, hidden=(), clock=acl.utc_now, users=None) -> None:
     """The ACL of the store: `hidden` for the tenant globex, everything else public. `user:acme-0`
-    does not see the hidden documents, `user:auditor` sees all."""
+    does not see the hidden documents, `user:auditor` sees all. `users` gives some users other
+    groups than the directory of the config, or takes them out of it (None)."""
     store = Store.open(path)
     policy = acl.default_policy().model_copy(update={
         "buckets": [acl.Bucket(below=100, access="public")],
@@ -65,7 +66,11 @@ def sync(path: Path, hidden=(), clock=acl.utc_now) -> None:
                   for d in sorted(hidden) if d in store.doc_ids()]})
     file = path.with_name(f"{path.name}-policy.json")
     file.write_text(acl.render_config(policy), encoding="utf-8")
-    acl.sync(path, policy_path=file, clock=clock)
+    directory = file.with_name("directory.json")
+    data = json.loads(acl.DIRECTORY_PATH.read_bytes())
+    data["users"] = {u: g for u, g in (data["users"] | (users or {})).items() if g is not None}
+    directory.write_text(json.dumps(data))
+    acl.sync(path, directory, file, clock=clock)
 
 
 def set_stewards(path: Path, *names: str) -> None:
@@ -384,7 +389,8 @@ def test_a_waiver_without_one_of_the_quotes_does_not_count(store_copy, capsys):
 def test_a_waiver_counts_only_when_it_covers_every_document_of_the_finding(store_copy, tmp_path,
                                                                            capsys):
     """The third document of the finding has no quote in it, so that the evidence of those who see
-    two and of those who see three is the same, and only the proposer tells what was waived."""
+    two and of those who see three is the same. It counts for the two, whoever proposed it, and for
+    nobody who sees the third."""
     path = store_copy("drawbridge")
     a, b, c, f = unlocated_row(path)
     ref = cf.scratch_copy(path, tmp_path / "ref")
@@ -394,13 +400,12 @@ def test_a_waiver_counts_only_when_it_covers_every_document_of_the_finding(store
         set_stewards(p, STEWARD)
     mine, = report(capsys, path, "--as", ANN, "--check", "value_conflict").findings
     assert mine.evidence == f.evidence and mine.subject != f.subject
-    for who, seen in ((ANN, [f.finding_id]), (STEWARD, []), ("user:gone", [])):
+    for who in (ANN, STEWARD, "user:gone"):
         for p in (path, ref):
-            put_in_force(p, [waive(mine).model_copy(update={"proposer": who})]
-                         if p == path or seen else [])
+            put_in_force(p, [waive(mine).model_copy(update={"proposer": who})])
         assert report(capsys, path).waived == report(capsys, path, "--as", STEWARD).waived == []
         theirs = report(capsys, path, "--as", ANN)
-        assert theirs.waived == seen
+        assert theirs.waived == [f.finding_id]
         assert comparable(theirs) == comparable(report(capsys, ref, "--as", ANN))
     # one without evidence keeps its rule: it counts for who sees everything
     put_in_force(path, [waive(f, [])])

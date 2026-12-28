@@ -48,7 +48,7 @@ from adr_store.curation.state import (
     read_state,
     serving,
 )
-from adr_store.curation.waivers import WaiverReader, documents
+from adr_store.curation.waivers import documents
 from adr_store.records import _HEX64
 from adr_store.store import Store, StoreError, _write_once
 from adr_store.tables import overlay as tables_overlay
@@ -144,7 +144,7 @@ class _Loaded:
     view: str
     ids: Ids
     tables: str | None
-    waivers: list[Proposal]     # of the decision set in force, those that show to the caller
+    waivers: list[Proposal]     # of the decision set in force
 
 
 def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, snapshot: str | None,
@@ -236,17 +236,12 @@ def _load(store_path: Path, docs: frozenset[str] | None, steward: bool, as_of: d
     if docs is not None and acl.split_chain(acl.chains(ctx.store), docs) is not None:
         raise StoreError("the caller sees some versions of a document and not the others, as the "
                          "snapshot of the units in use holds them")
-    waivers = [] if ids.curation is None else [
-        p for p in load_set(store_path, ids.curation).proposals if p.kind == "waive"]
-    if docs is not None and not steward:
-        reader = WaiverReader(store, docs, lambda seen: load_audit_ctx(
-            store_path, docs=seen, as_of=as_of, ids=ids, read_golden=False))
-        # `_waived` has a rule of its own for those without evidence
-        waivers = [p for p in waivers if not p.evidence or reader.shows(p)]
     return _Loaded(
         ctx=ctx, snapshot=store.snapshot_id,
         view=acl.view_id(store.doc_ids() if docs is None else docs), ids=ids,
-        tables=tables_overlay.read_head(store_path), waivers=waivers)
+        tables=tables_overlay.read_head(store_path),
+        waivers=[] if ids.curation is None else [
+            p for p in load_set(store_path, ids.curation).proposals if p.kind == "waive"])
 
 
 def _no_golden(ctx: AuditCtx) -> str | None:
@@ -293,12 +288,12 @@ def _waived(findings: list[Finding], waivers: list[Proposal], docs: frozenset[st
     """The ids of the findings that a waiver hides. A waiver counts for a reader when it holds all
     the evidence that the finding has in their view, and a quote of every document it names there:
     a steward may have approved one on fewer documents, and that does not settle the wider finding.
-    One that a reader who is no steward cannot see is not among `waivers`, since it must not show
-    by hiding a finding (§9).
+    With `docs` (the reader is no steward) all its quotes must be from these: a waiver that they
+    cannot see must not show by hiding a finding (§9).
 
-    A waiver without evidence does not say what it was decided on. With `docs` (the reader is no
-    steward) it counts when its finding is about one document, which they see. For a finding of a
-    group it does not, whether or not a member is hidden, so that this tells them nothing."""
+    A waiver without evidence does not say what it was decided on. With `docs` it counts when its
+    finding is about one document, which they see. For a finding of a group it does not, whether or
+    not a member is hidden, so that this tells them nothing."""
     by_id = {f.finding_id: f for f in findings}
     out = set()
     for p in waivers:
@@ -308,7 +303,8 @@ def _waived(findings: list[Finding], waivers: list[Proposal], docs: frozenset[st
             continue
         if p.evidence:
             counts = all(s in p.evidence for s in f.evidence) and (
-                documents(f.subject, []) <= documents({}, p.evidence))
+                documents(f.subject, []) <= documents({}, p.evidence)) and (
+                docs is None or all(s.doc_id in docs for s in p.evidence))
         else:
             counts = docs is None or f.subject.get("doc_id") in docs
         if counts:

@@ -11,6 +11,7 @@ import re
 from collections.abc import Callable, Iterable
 from datetime import date
 from itertools import groupby
+from unicodedata import category
 
 from adr_store.applicability import chain_of
 from adr_store.curation.checks import CHECKS
@@ -24,6 +25,9 @@ from adr_store.units.overlay import _model_fields
 from adr_store.units.tools_units import labels
 
 LABEL_MAX = 120
+# letters, marks and a symbol without a shape of their own: the combining grapheme joiner, the
+# fillers of Hangul, two vowels of Khmer and the empty braille pattern
+INVISIBLE = "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0"
 
 
 def _sliced(view: View, evidence: list[Span]) -> None:
@@ -56,14 +60,24 @@ def label_key(label: str) -> str:
     return " ".join(label.casefold().split())
 
 
+def _is_plain(text: str) -> bool:
+    """One line that shows as it is: no control or format character, so none that a terminal obeys,
+    that turns the direction of writing or that has no width, and no letter that does not show.
+    Asked of a new proposal only, since the category of a character can differ between versions of
+    Python; one that a version does not know is let through."""
+    return is_line(text) and not any(
+        category(ch) in ("Cc", "Cf", "Cs", "Co") or ch in INVISIBLE for ch in text)
+
+
 def _one_label(what: str, text: str, evidence: list[Span]) -> None:
     """`text` can be a label, and a quote holds it, whatever its case, as whole words."""
-    if not (is_line(text) and text == text.strip() and len(text) <= LABEL_MAX
+    if not (_is_plain(text) and text == text.strip() and len(text) <= LABEL_MAX
             and any(ch.isalnum() for ch in text)):
         raise CurationError(f"the {what} must be one line of 1 to {LABEL_MAX} characters with a "
                             f"letter or digit, without spaces around it or characters that do "
                             f"not show")
-    words = re.compile(rf"(?<!\w){re.escape(text.casefold())}(?!\w)")
+    # the text may break a line between two of the words
+    words = re.compile(rf"(?<!\w){r'\s+'.join(map(re.escape, text.casefold().split()))}(?!\w)")
     if evidence and not any(words.search(s.quote.casefold()) for s in evidence):
         raise CurationError(f"no quote of the evidence holds the {what} as whole words")
 
@@ -81,6 +95,12 @@ def _waive(view: View, p: Proposal, as_of: date, deciding: bool) -> None:
         raise CurationError(f"there is no finding {id_} of {check}")
     if "waive" not in f.repair:
         raise CurationError(f"waive does not settle a finding of {check}")
+    unquoted = documents(f.subject, []) - documents({}, f.evidence)
+    if f.evidence and unquoted:
+        # a waiver of it would count for nobody who sees that document (`audit`)
+        raise CurationError(f"finding {id_} cannot be waived: it names a document that it has no "
+                            f"quote from, so that no waiver can hold all it is about; no quote "
+                            f"from {', '.join(sorted(d for d in view.docs if d[:16] in unquoted))}")
     _sliced(view, p.evidence)
     lacks = [s for s in f.evidence if s not in p.evidence]
     if deciding and lacks:
@@ -159,6 +179,8 @@ def _confirm_field(view: View, p: Proposal) -> None:
 
 
 def _review(view: View, p: Proposal) -> None:
+    if p.change["owner"] is not None and not _is_plain(p.change["owner"]):
+        raise CurationError("change.owner is not one line of plain text or null")
     _quotes_from(view, p, view.unit(p.target["unit_id"]).doc_id, versions=True, needed=False)
 
 
@@ -171,7 +193,7 @@ def _add_unit(view: View, p: Proposal) -> None:
         _one_label("title", title, p.evidence)
         _is_quoted("definition", body, p.evidence)
     else:
-        if not is_line(title):
+        if not _is_plain(title):
             raise CurationError("the title must be one line of plain text")
         _is_quoted("question", title, p.evidence)
         _is_quoted("answer", body, p.evidence)

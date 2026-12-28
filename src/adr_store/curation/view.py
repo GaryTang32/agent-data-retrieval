@@ -24,9 +24,9 @@ from adr_store.curation.audit import Caller
 from adr_store.curation.checks import STEWARD_ONLY, AuditCtx, load_audit_ctx
 from adr_store.curation.checks.common import DAMAGED, UNREADABLE
 from adr_store.curation.model import Check, Finding, Proposal
-from adr_store.curation.shape import CurationError
+from adr_store.curation.shape import CurationError, day
 from adr_store.curation.state import Ids, serving_base
-from adr_store.curation.waivers import WaiverReader, documents, find_finding
+from adr_store.curation.waivers import PARTLY_QUOTED, documents, find_finding
 from adr_store.store import Store, StoreError
 from adr_store.units.envelope import Unit
 
@@ -83,9 +83,9 @@ class View:
         ids, base = serving_base(self.path, self.store.snapshot_id)
         return ids.units, ids.units if base is None else base.units
 
-    def _load(self, units_id: str | None, docs: frozenset[str] | None) -> AuditCtx:
+    def _load(self, units_id: str | None) -> AuditCtx:
         try:
-            ctx = load_audit_ctx(self.path, docs=docs, as_of=date.min,
+            ctx = load_audit_ctx(self.path, docs=self.caller.docs, as_of=date.min,
                                  ids=Ids(None, units_id, None), read_golden=self.caller.steward)
         except UNREADABLE as e:
             raise StoreError(str(e) if isinstance(e, StoreError) else
@@ -97,17 +97,12 @@ class View:
 
     @cached_property
     def _in_use(self) -> AuditCtx:
-        return self._load(self._units_ids[0], self.caller.docs)
+        return self._load(self._units_ids[0])
 
     @cached_property
     def base(self) -> AuditCtx:
         in_use, base = self._units_ids
-        return self._in_use if base == in_use else self._load(base, self.caller.docs)
-
-    @cached_property
-    def _waivers(self) -> WaiverReader:
-        return WaiverReader(self.store, self.docs, lambda docs: (
-            self._in_use if docs == self.docs else self._load(self._units_ids[0], docs)))
+        return self._in_use if base == in_use else self._load(base)
 
     def finding(self, id_: str, as_of: date, checks: Iterable[Check]) -> Finding | None:
         """The finding of `checks` with this id, as the caller's audit gives it on `as_of`."""
@@ -129,7 +124,16 @@ class View:
         """Whether the caller can see the proposal (module docstring)."""
         if self.caller.docs is None:
             return True
-        if p.kind == "waive":
-            return (self.caller.steward or p.target["check"] not in STEWARD_ONLY) and (
-                self._waivers.shows(p))
-        return documents(p.target, p.evidence) <= {d[:16] for d in self.docs}
+        if not documents(p.target, p.evidence) <= {d[:16] for d in self.docs}:
+            return False
+        if p.kind != "waive":
+            return True
+        check = p.target["check"]
+        if check in STEWARD_ONLY and not self.caller.steward:
+            return False
+        if p.evidence and check not in PARTLY_QUOTED:
+            return True
+        try:
+            return self.finding(p.target["finding_id"], day(p), [check]) is not None
+        except DAMAGED:
+            return False        # a refusal would tell that there is such a waiver
