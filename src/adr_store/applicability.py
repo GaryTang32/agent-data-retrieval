@@ -3,6 +3,8 @@ corpus alone, and the filters that use it (Phase 2 spec §4.2–§4.4).
 
     <store>/applicability/<snapshot_id>/envelope-1.json          the overlay (canonical JSON)
     <store>/applicability/<snapshot_id>/envelope-1.report.json   the derive report (not hashed)
+    <store>/applicability/<snapshot_id>/curated-<id[:16]>.json   the overlay with the end dates of
+                                                                 a decision set (Phase 6 spec §8)
 
 The overlay id is the SHA-256 of the overlay file. The file is written once: deriving again
 writes the same bytes, and a file with other content under the same name is refused.
@@ -61,6 +63,7 @@ from typing import Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from adr_eval.corpora.gov import FR_API, specific_agency
+from adr_store.curation.state import curated_overlay_path
 from adr_store.records import SourceRecord, canonical_json
 from adr_store.store import Store, StoreError, write_atomic
 
@@ -435,6 +438,16 @@ def overlay_path(store_path: Path, snapshot: str) -> Path:
     return Path(store_path) / OVERLAY_DIR / snapshot / f"{DERIVER_NAME}.json"
 
 
+def overlay_file(store_path: Path, snapshot: str, curation: str | None) -> Path:
+    """The overlay file a reader of decision set `curation` uses: its curated overlay when there
+    is one (a set that ends no document has none), else the derived one."""
+    if curation is not None:
+        path = curated_overlay_path(store_path, snapshot, curation)
+        if path.is_file():
+            return path
+    return overlay_path(store_path, snapshot)
+
+
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -462,12 +475,13 @@ def write_report(store_path: Path, report: dict) -> Path:
     return path
 
 
-def load_overlay(store_path: Path, snapshot: str, overlay_id: str | None = None
-                 ) -> Applicability | None:
-    """The overlay of a snapshot, or None if there is none. Refuses (StoreError) a file whose
+def load_overlay(store_path: Path, snapshot: str, overlay_id: str | None = None, *,
+                 curation: str | None = None) -> Applicability | None:
+    """The overlay of a snapshot, or None if there is none; with `curation`, the one that
+    decision set reads (`overlay_file`). Refuses (StoreError) a file whose
     hash is not `overlay_id` (when given), that is not a valid canonical overlay, or that
     describes another snapshot or other documents than the snapshot's."""
-    path = overlay_path(store_path, snapshot)
+    path = overlay_file(store_path, snapshot, curation)
     if not path.is_file():
         return None
     data = path.read_bytes()

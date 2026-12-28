@@ -1,5 +1,34 @@
 {
   "$defs": {
+    "CurationRef": {
+      "additionalProperties": false,
+      "description": "What a curated build's manifest says of its origin: the decision set applied, and the\nuncurated build (of the same kind) it was applied to.",
+      "properties": {
+        "base": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Base"
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "base"
+      ],
+      "title": "CurationRef",
+      "type": "object"
+    },
     "UnitFile": {
       "additionalProperties": false,
       "description": "One unit type of a build: the contract it was checked against and its file.",
@@ -53,7 +82,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "The content of `units-<id[:16]>.json`: every unit file of one build.",
+  "description": "The content of `units-<id[:16]>.json`: every unit file of one build. `curation` is there\nonly for a build that a decision set was applied to (Phase 6 spec §8).",
   "properties": {
     "applicability": {
       "anyOf": [
@@ -70,6 +99,17 @@
     "corpus": {
       "title": "Corpus",
       "type": "string"
+    },
+    "curation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CurationRef"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "format_version": {
       "const": "0.1",

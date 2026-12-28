@@ -10,7 +10,8 @@ so a later call can run on exactly the same ones.
      "tables": <tables id> | null,
      "units": <units id> | null,
      "unit_index": <SHA-256 of the unit-index tuning entry> | null,
-     "graph": <graph id> | null}
+     "graph": <graph id> | null,
+     "curation": <curation id>}                 only when a decision set is in force
 
 Every result of the tool calls (`adr_store.tools`) carries one, and every tool call takes
 one (`handle`). A handle names the parts of the store, not the call: the handle of a `read`
@@ -45,6 +46,11 @@ Components (planner's calls, Task 12):
   when its manifest is of the content snapshot and of the store's units (`units/HEAD`): a graph
   of older units is not the store's graph. A handle saved before Phase 5 has none; the graph
   tools refuse it and every other tool runs as before.
+- `curation` (Phase 6 spec §8) is the id of the decision set the units, the graph and the
+  applicability overlay are of. It is left out of a handle's dict when there is none, so a
+  handle of a store without decisions is what it was before Phase 6, and one saved then still
+  validates and names uncurated builds. `applicability` is then the id of the set's curated
+  overlay when it has one (`applicability.overlay_file`).
 - The ACL snapshot is never part of a handle (ruling R15): every call is judged against the
   current ACL, whatever its handle names (`adr_store.tools`).
 - A handle's parameters (the system label and the weights) are what the client asks for, not
@@ -52,9 +58,11 @@ Components (planner's calls, Task 12):
   index, and any system label that could have built the index (judged from the index's own
   `meta.json`: breadcrumb prefix, w_bc and reranker). A label the index cannot run (a
   lexical `p1-struct` index called `p1-struct-bc-rr`, say) is a bad handle.
-- `current` never raises: a part whose record is damaged (an `active.json` weight outside
-  [0, 1] or NaN, a system name of the wrong shape) is null, so a call without a handle behaves
-  as it did before handles existed.
+- `current` gives a part whose record is damaged (an `active.json` weight outside [0, 1] or
+  NaN, a system name of the wrong shape, a units or graph HEAD that names no build) as null, so
+  a call without a handle behaves as it did before handles existed. Only a damaged curation
+  state is refused (`served`): read as absent, it would serve the derived data as if no
+  steward had decided anything.
 
 `resolve(store_path, None)` is the store as it is now (`current`): HEAD, the active index when
 `index/active.json` names a saved index of that snapshot, the overlays of that snapshot (of
@@ -69,9 +77,9 @@ refuses with "handle no longer available: <component>" otherwise; parts that do 
 together (an index of another snapshot, a dedup overlay without an index, a tool index of
 another tool snapshot, a weight that contradicts the index, tables or units of another
 content snapshot, a unit index without units, a graph of another content snapshot or of other
-units than the handle's) are a "bad handle"; a `unit_index` whose
-pinned entry is missing or no longer hashes to it is "handle no longer available:
-unit_index". There is no fallback to HEAD. Resolving writes nothing and
+units than the handle's, units or a graph of another decision set than the handle's) are a
+"bad handle"; a `unit_index` whose pinned entry is missing or no longer hashes to it is "handle
+no longer available: unit_index". There is no fallback to HEAD. Resolving writes nothing and
 keeps no state: caches here are keyed by file versions (`_stat_key`) or by immutable ids, so
 they never change an answer.
 """
@@ -84,15 +92,31 @@ import os
 import re
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_serializer,
+)
 
 from adr_store import applicability as ap
 from adr_store import dedup as dedup_mod
+from adr_store.curation.model import set_of
+from adr_store.curation.state import (
+    CurationStateError,
+    Ids,
+    _set_path,
+    load_set,
+    serving,
+)
 from adr_store.graph import overlay as graph_overlay
+from adr_store.records import drop_empty
 from adr_store.retrieval.index import chunk_content_sha256
 from adr_store.store import Store, StoreError
 from adr_store.tables import overlay as tables_overlay
@@ -103,6 +127,7 @@ _HEX64 = re.compile(HEX64)
 _INDEX = re.compile(r"^([0-9a-f]{64}):([a-z0-9][a-z0-9-]*):(.+)$")
 _TOOL_INDEX = re.compile(r"^([0-9a-f]{64}):(.+)$")
 UNAVAILABLE = "handle no longer available: {}"
+# the parts every handle names; `curation` is a further one, only of a store with decisions
 COMPONENTS = ("snapshot", "index", "applicability", "dedup", "tools", "tool_index", "tables",
               "units", "unit_index", "graph")
 REQUIRED = COMPONENTS[:6]  # the bad-handle message lists these, so its text is unchanged
@@ -163,6 +188,7 @@ class Handle(BaseModel):
     """A snapshot handle. Every field but `tables`, `units`, `unit_index` and `graph` is
     required (null: the store had no such part); those four default to null, so a handle saved
     before Phase 3, 4 or 5 (or before Task 12 pinned the unit-index tuning) still validates."""
+    # `curation` is explained in the module docstring only: this text is in the MCP schemas
 
     model_config = ConfigDict(extra="forbid", frozen=True, title="Handle")
 
@@ -178,6 +204,12 @@ class Handle(BaseModel):
     unit_index: str | None = Field(None, pattern=HEX64,
                                    description="SHA-256 of the unit-index tuning entry")
     graph: str | None = Field(None, pattern=HEX64, description="graph id (statement graph)")
+    curation: str | None = Field(None, pattern=HEX64,
+                                 description="curation id (the decision set applied)")
+
+    @model_serializer(mode="wrap")
+    def _without_empty(self, handler):
+        return drop_empty(handler(self), "curation")
 
     @field_validator("index")
     @classmethod
@@ -449,16 +481,55 @@ def _units_state(path: Path, m: units_overlay.UnitsManifest) -> tuple:
     return (_stat_key(path), *(_stat_key(path.parent / f.file) for f in m.units))
 
 
-def units_head(store_path: Path, snapshot: str) -> str | None:
-    """The units id in `units/HEAD` when its manifest loads and is of content snapshot
-    `snapshot`, else None (units of an older snapshot are never the store's now)."""
+_SETS: OrderedDict[tuple, bool] = OrderedDict()
+
+
+def _set_loads(store_path: Path, curation: str) -> bool:
+    """Whether the decision set `curation` loads (`state.load_set`); a success is reused while
+    its file keeps its version."""
+    path = _set_path(store_path, curation)
+    key = (str(path), _stat_key(path))
+    with _LOCK:
+        if key in _SETS:
+            return True
     try:
-        units_id = (Path(store_path) / units_overlay.UNITS_DIR / "HEAD").read_text(
-            encoding="utf-8").strip()
-    except (OSError, ValueError):
-        return None
-    m = units_manifest(store_path, units_id)
-    return units_id if m is not None and m.snapshot == snapshot else None
+        load_set(store_path, curation)
+    except CurationStateError:
+        return False
+    return _remember(_SETS, key, True)
+
+
+def served(store_path: Path, snapshot: str) -> Ids:
+    """The ids a call without a handle at content snapshot `snapshot` runs on, all from one
+    reading of the store (`curation.state.serving`):
+
+    - `units`: the build in force when its manifest loads and is of `snapshot`, else None (units
+      of an older snapshot are never the store's now).
+    - `curation`: the decision set those units are of. Units of no set are served as derived
+      data, whatever set is in force; when no units can be served, the set in force for
+      `snapshot` still gives the applicability overlay.
+    - `graph`: what `graph/HEAD` names, unchecked (`graph_head`).
+
+    CurationStateError when the curation state is damaged, when the set in force does not load,
+    and when the units are of another set than the one in force."""
+    ids = serving(store_path, snapshot)
+    if ids.curation is not None and not _set_loads(store_path, ids.curation):
+        raise CurationStateError(f"{store_path}: the decision set {ids.curation[:12]} that "
+                                 f"curation/HEAD names is missing or altered")
+    m = units_manifest(store_path, ids.units)
+    if m is None or m.snapshot != snapshot:
+        return replace(ids, units=None)
+    own = set_of(m)
+    if own is not None and own != ids.curation:
+        raise CurationStateError(f"{store_path}: units {ids.units[:12]} are of decision set "
+                                 f"{own[:12]}, the one in force is "
+                                 f"{(ids.curation or 'none')[:12]}")
+    return replace(ids, curation=own)
+
+
+def units_head(store_path: Path, snapshot: str) -> str | None:
+    """The id of the store's units build at content snapshot `snapshot`, or None (`served`)."""
+    return served(store_path, snapshot).units
 
 
 _UNSET = object()
@@ -488,20 +559,16 @@ def graph_manifest(store_path: Path, graph_id: object) -> graph_overlay.GraphMan
     return _remember(_GRAPHS, key, m)
 
 
-def graph_head(store_path: Path, snapshot: str, units=_UNSET) -> str | None:
-    """The graph id in `graph/HEAD` when its manifest is of content snapshot `snapshot` and of
-    the store's units (`units`: the store's `units_head`, read when not given), else None."""
-    try:
-        graph_id = (Path(store_path) / graph_overlay.GRAPH_DIR / "HEAD").read_text(
-            encoding="utf-8").strip()
-    except (OSError, ValueError):
+def graph_head(store_path: Path, snapshot: str, ids: Ids | None = None) -> str | None:
+    """The id of the store's graph build (`ids`: the store's `served`, read when not given) when
+    its manifest is of content snapshot `snapshot`, of the store's units and of their decision
+    set, else None."""
+    if ids is None:
+        ids = served(store_path, snapshot)
+    m = graph_manifest(store_path, ids.graph)
+    if m is None or m.snapshot != snapshot or m.units_id is None or m.units_id != ids.units:
         return None
-    m = graph_manifest(store_path, graph_id)
-    if m is None or m.snapshot != snapshot or m.units_id is None:
-        return None
-    if units is _UNSET:
-        units = units_head(store_path, snapshot)
-    return graph_id if m.units_id == units else None
+    return ids.graph if set_of(m) == set_of(units_manifest(store_path, ids.units)) else None
 
 
 # -- the store now ---------------------------------------------------------------------------
@@ -571,18 +638,31 @@ def current_unit_index(store_path: Path, units: str | None) -> str | None:
 
 def current(store_path: Path, snapshot: str, *, index=_UNSET, applicability=_UNSET,
             dedup=_UNSET, tools=_UNSET, tool_index=_UNSET, tables=_UNSET,
-            units=_UNSET, unit_index=_UNSET, graph=_UNSET) -> Handle:
+            units=_UNSET, unit_index=_UNSET, graph=_UNSET, ids: Ids | None = None) -> Handle:
     """The handle of the store as it is now, at content snapshot `snapshot` (HEAD, as the
     caller read it). A component the caller already knows (what its call used: an active
     record, an overlay id, a tool snapshot id) is given and taken as is; the others are
-    read (module docstring)."""
+    read (module docstring).
+
+    `ids` are the units, graph and decision set to name (the call's `served`, or a candidate
+    build's); read when not given, once. With `units` given and no `ids`, `curation` is the set
+    in force when those units are of it, else null. CurationStateError when the curation state
+    is damaged."""
     store_path = Path(store_path)
+    if ids is None and units is _UNSET:
+        ids = served(store_path, snapshot)
+    elif ids is None:
+        ids = serving(store_path, snapshot)
+        own = set_of(units_manifest(store_path, units))
+        ids = replace(ids, units=units, curation=own if own == ids.curation else None)
+    if units is _UNSET:
+        units = ids.units
     if index is _UNSET:
         index = _active_index(store_path, snapshot)
     index_s = _valid(check_index, lambda: encode_index(index["fingerprint"],
                                                          index["system"], index["w"]))
     if applicability is _UNSET:
-        applicability = file_sha256(ap.overlay_path(store_path, snapshot))
+        applicability = file_sha256(ap.overlay_file(store_path, snapshot, ids.curation))
     if index_s is None:  # no index (or a damaged record of it): no dedup overlay of its chunks
         dedup = None
     elif dedup is _UNSET:
@@ -595,10 +675,8 @@ def current(store_path: Path, snapshot: str, *, index=_UNSET, applicability=_UNS
         tool_index["fingerprint"], tool_index["w"]))
     if tables is _UNSET:
         tables = tables_head(store_path, snapshot)
-    if units is _UNSET:
-        units = units_head(store_path, snapshot)
     if graph is _UNSET:
-        graph = graph_head(store_path, snapshot, units)
+        graph = graph_head(store_path, snapshot, ids)
     if unit_index is _UNSET:
         unit_index = current_unit_index(store_path, units if isinstance(units, str) else None)
         if unit_index is None:      # units whose tuning in force cannot be served
@@ -611,7 +689,8 @@ def current(store_path: Path, snapshot: str, *, index=_UNSET, applicability=_UNS
         ti = None
     if parts["units"] is None:
         parts["unit_index"] = None
-    return Handle(snapshot=snapshot, index=index_s, tool_index=ti, **parts)
+    return Handle(snapshot=snapshot, index=index_s, tool_index=ti, curation=ids.curation,
+                  **parts)
 
 
 def _valid(validator, encode) -> str | None:
@@ -651,7 +730,10 @@ def resolve(store_path: Path, handle: Handle | dict | None) -> Resolved:
             store = Store.open(store_path, snapshot)
         except (OSError, StoreError) as e:
             raise _tool_error(f"{store_path}: no store here ({type(e).__name__})") from e
-        handle = current(store_path, snapshot)
+        try:
+            handle = current(store_path, snapshot)
+        except CurationStateError as e:
+            raise _tool_error(str(e)) from e
     else:
         handle = parse(handle)
         try:
@@ -678,8 +760,10 @@ def resolve(store_path: Path, handle: Handle | dict | None) -> Resolved:
         index = {"system": system, "snapshot": snap, "fingerprint": fp,
                  "lexical_only": not meta["dense"], "rerank": meta["settings"]["rerank"],
                  "w": w}
-    if handle.applicability is not None and \
-            file_sha256(ap.overlay_path(store_path, snap)) != handle.applicability:
+    if handle.curation is not None and not _set_loads(store_path, handle.curation):
+        raise unavailable("curation")
+    if handle.applicability is not None and file_sha256(ap.overlay_file(
+            store_path, snap, handle.curation)) != handle.applicability:
         raise unavailable("applicability")
     if handle.dedup is not None:
         if index is None:
@@ -717,6 +801,9 @@ def resolve(store_path: Path, handle: Handle | dict | None) -> Resolved:
             raise unavailable("units")
         if um.snapshot != snap:
             raise bad(f"units {handle.units[:12]} is for snapshot {um.snapshot[:12]}")
+        if set_of(um) != handle.curation:
+            raise bad(f"units {handle.units[:12]} are of decision set "
+                      f"{(set_of(um) or 'none')[:12]}, not {(handle.curation or 'none')[:12]}")
         if handle.unit_index is not None:
             from adr_store.units import index as units_index
             from adr_store.units.build import CORPUS_TYPES
@@ -736,5 +823,8 @@ def resolve(store_path: Path, handle: Handle | dict | None) -> Resolved:
         if handle.units is not None and gm.units_id != handle.units:
             raise bad(f"graph {handle.graph[:12]} is built on units "
                       f"{(gm.units_id or 'none')[:12]}, not {handle.units[:12]}")
+        if set_of(gm) != handle.curation:
+            raise bad(f"graph {handle.graph[:12]} is of decision set "
+                      f"{(set_of(gm) or 'none')[:12]}, not {(handle.curation or 'none')[:12]}")
     return Resolved(handle, store, index, handle.applicability, handle.dedup, handle.tools,
                     tool_index, handle.tables, handle.units, unit_tuning, handle.graph)

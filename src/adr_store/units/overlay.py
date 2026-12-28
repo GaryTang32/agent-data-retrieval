@@ -28,9 +28,17 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_serializer,
+    model_validator,
+)
 
-from adr_store.records import _HEX64, canonical_json
+from adr_store.curation.model import CurationRef
+from adr_store.records import _HEX64, canonical_json, drop_empty
 from adr_store.store import StoreError, write_atomic
 from adr_store.tables.overlay import TablesError, _write_once
 from adr_store.units.contracts import (
@@ -71,7 +79,8 @@ class UnitFile(BaseModel):
 
 
 class UnitsManifest(BaseModel):
-    """The content of `units-<id[:16]>.json`: every unit file of one build."""
+    """The content of `units-<id[:16]>.json`: every unit file of one build. `curation` is there
+    only for a build that a decision set was applied to (Phase 6 spec §8)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, title="UnitsManifest")
 
@@ -82,6 +91,11 @@ class UnitsManifest(BaseModel):
     applicability: str | None = Field(pattern=_HEX64)  # the applicability overlay id
     passes: dict[str, dict]  # model pass -> what filled its fields (prompt, cache, counts)
     units: list[UnitFile]  # sorted by type
+    curation: CurationRef | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_empty(self, handler):
+        return drop_empty(handler(self), "curation")
 
     @model_validator(mode="after")
     def _sorted(self) -> UnitsManifest:

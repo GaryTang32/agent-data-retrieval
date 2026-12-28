@@ -41,6 +41,20 @@ class _Record(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class CurationRef(_Record):
+    """What a curated build's manifest says of its origin: the decision set applied, and the
+    uncurated build (of the same kind) it was applied to."""
+
+    id: str = Field(pattern=_HEX64)
+    base: str | None = Field(pattern=_HEX64)
+
+
+def set_of(manifest: Any) -> str | None:
+    """The decision set a units or graph manifest is a build of; None for an uncurated build, or
+    no manifest."""
+    return None if manifest is None or manifest.curation is None else manifest.curation.id
+
+
 class Span(_Record):
     """A quote and where it stands in a stored document's canonical text."""
 

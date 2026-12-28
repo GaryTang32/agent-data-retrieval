@@ -114,9 +114,11 @@ def load_enforcement(store_path: Path, bindings_id: str, units_id: str | None = 
                      ) -> Enforcement:
     """The bindings `bindings_id` (loaded through `load_bindings`, which verifies them), the
     33 CFR 117 versions of their snapshot and the rule cards of the units build (`units_id`,
-    default the bindings'). Raises when any of them does not load or the ids disagree."""
+    default the bindings'); the versions' dates are those of that build's decision set. Raises
+    when any of them does not load or the ids disagree."""
     from adr_store.applicability import load_overlay
     from adr_store.bindings.manifest import BindingsError, load_bindings
+    from adr_store.curation.model import set_of
     from adr_store.units import overlay as units_overlay
 
     m, bindings = load_bindings(store_path, bindings_id)
@@ -124,11 +126,11 @@ def load_enforcement(store_path: Path, bindings_id: str, units_id: str | None = 
     if units_id != m.units_id:
         raise BindingsError(f"bindings {bindings_id[:12]} were built against units "
                             f"{m.units_id[:12]}, not {units_id[:12]}")
-    overlay = load_overlay(store_path, m.snapshot)
+    um = units_overlay.load_units_manifest(store_path, units_id)
+    overlay = load_overlay(store_path, m.snapshot, curation=set_of(um))
     if overlay is None:
         raise BindingsError(f"no applicability overlay for snapshot {m.snapshot[:12]}")
     envelopes = {d: env for d, env in overlay.records.items() if env.chain_id == dm.CHAIN}
-    um = units_overlay.load_units_manifest(store_path, units_id)
     if um.snapshot != m.snapshot:
         raise BindingsError(f"units {units_id[:12]} are of snapshot {um.snapshot[:12]}, the "
                             f"bindings of {m.snapshot[:12]}")

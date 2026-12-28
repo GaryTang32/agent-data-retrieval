@@ -21,7 +21,12 @@ import pytest
 from adr_eval.probes import graph as pg
 from adr_store import acl
 from adr_store.graph.facets import view_docs
-from adr_store.graph.overlay import CODE_VERSION, load_graph_manifest, read_graph_head
+from adr_store.graph.overlay import (
+    CODE_VERSION,
+    _manifest_bytes,
+    load_graph_manifest,
+    read_graph_head,
+)
 from adr_store.graph.tree import INDEX_LIMIT, MAX_DEPTH
 from adr_store.graph.view import load, visible
 from adr_store.store import Store
@@ -123,6 +128,17 @@ def test_head_is_the_graph_of_the_current_units_and_tables(corpus):
     assert m.snapshot == Store.open(path).snapshot_id
     assert (read_head(path), read_units_head(path)) == HEADS[corpus]
     assert (m.tables_id, m.units_id) == HEADS[corpus]
+
+
+@pytest.mark.parametrize("corpus", CORPORA)
+def test_the_head_manifest_is_its_own_bytes(corpus):
+    """Phase 6A changes no id (R1). Reads only, so not through `store_path`."""
+    path = SCRATCH / corpus
+    head = read_graph_head(path)
+    if head is None:
+        pytest.skip(f"no graph/HEAD at {path}")
+    data = (path / "graph" / "builds" / head / "manifest.json").read_bytes()
+    assert _manifest_bytes(load_graph_manifest(path, head)) == data
 
 
 @pytest.mark.parametrize("corpus", CORPORA)

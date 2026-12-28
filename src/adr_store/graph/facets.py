@@ -46,6 +46,9 @@ from urllib.parse import unquote
 
 from adr_eval.corpora import REPO_ROOT
 from adr_store import applicability as ap
+from adr_store.curation.model import set_of
+from adr_store.curation.state import serving
+from adr_store.graph.model import GraphError
 from adr_store.store import Store
 
 FACETS_PATH = REPO_ROOT / "config" / "graph" / "facets.json"
@@ -133,9 +136,9 @@ def _tables(store_path: Path, tables_id: str | None, *names: str) -> dict[str, l
     return {n: tables_overlay.load_rows(store_path, tm, n) if n in have else [] for n in names}
 
 
-def _gov(store_path: Path, store: Store, tables_id: str | None) -> Rows:
+def _gov(store_path: Path, store: Store, tables_id: str | None, curation: str | None) -> Rows:
     rows: Rows = {}
-    overlay = ap.load_overlay(store_path, store.snapshot_id)
+    overlay = ap.load_overlay(store_path, store.snapshot_id, curation=curation)
     fr = {r.doc_id: r.row for r in _tables(store_path, tables_id, "fr_documents")["fr_documents"]}
     for d in store.doc_ids():
         own = frozenset((d,))
@@ -159,7 +162,8 @@ def _gov(store_path: Path, store: Store, tables_id: str | None) -> Rows:
     return rows
 
 
-def _research(store_path: Path, store: Store, tables_id: str | None) -> Rows:
+def _research(store_path: Path, store: Store, tables_id: str | None, curation: str | None
+              ) -> Rows:
     rows: Rows = {}
     by_file: dict[str, list] = {}
     for r in _tables(store_path, tables_id, "papers")["papers"]:
@@ -184,7 +188,7 @@ def _research(store_path: Path, store: Store, tables_id: str | None) -> Rows:
     return rows
 
 
-def _bench(store_path: Path, store: Store, tables_id: str | None) -> Rows:
+def _bench(store_path: Path, store: Store, tables_id: str | None, curation: str | None) -> Rows:
     rows: Rows = {}
     for d in store.doc_ids():
         own = frozenset((d,))
@@ -206,17 +210,20 @@ _LOCK = threading.Lock()
 _ROWS: OrderedDict[tuple, Rows] = OrderedDict()
 
 
-def facet_rows(store_path: Path, corpus: str, snapshot: str, tables_id: str | None) -> Rows:
+def facet_rows(store_path: Path, corpus: str, snapshot: str, tables_id: str | None,
+               curation: str | None = None) -> Rows:
     """Every facet value of every document of `snapshot` with its evidence documents (module
-    docstring); cached by (store, snapshot, tables id, corpus): a snapshot never changes."""
+    docstring), the envelopes read from the overlay of decision set `curation`; cached by (store,
+    snapshot, tables id, corpus, curation id): what they name never changes."""
     if corpus not in _READERS:
         raise ValueError(f"no facets for corpus {corpus!r}")
-    key = (str(Path(store_path).resolve()), snapshot, tables_id, corpus)
+    key = (str(Path(store_path).resolve()), snapshot, tables_id, corpus, curation)
     with _LOCK:
         if key in _ROWS:
             _ROWS.move_to_end(key)
             return _ROWS[key]
-    rows = _READERS[corpus](Path(store_path), Store.open(store_path, snapshot), tables_id)
+    rows = _READERS[corpus](Path(store_path), Store.open(store_path, snapshot), tables_id,
+                            curation)
     with _LOCK:
         _ROWS[key] = rows
         while len(_ROWS) > ROWS_CACHE:
@@ -224,17 +231,20 @@ def facet_rows(store_path: Path, corpus: str, snapshot: str, tables_id: str | No
     return rows
 
 
-def _head(store_path: Path) -> tuple[str, str | None]:
-    """(the snapshot, the tables id) graph/HEAD was built from, else the store's HEAD and
-    tables/HEAD."""
-    from adr_store.graph.overlay import load_graph_manifest, read_graph_head
+def _head(store_path: Path) -> tuple[str, str | None, str | None]:
+    """(the snapshot, the tables id, the decision set) the graph in force (`curation.state.
+    serving`) was built from, else the store's HEAD and tables/HEAD when none loads."""
+    from adr_store.graph.overlay import load_graph_manifest
     from adr_store.tables import overlay as tables_overlay
 
-    head = read_graph_head(store_path)
+    head = serving(store_path).graph
     if head is not None:
-        m = load_graph_manifest(store_path, head)
-        return m.snapshot, m.tables_id
-    return Store.open(store_path).snapshot_id, tables_overlay.read_head(store_path)
+        try:
+            m = load_graph_manifest(store_path, head)
+            return m.snapshot, m.tables_id, set_of(m)
+        except GraphError:
+            pass
+    return Store.open(store_path).snapshot_id, tables_overlay.read_head(store_path), None
 
 
 def facet_values(store_path: Path, corpus: str, facet: str) -> dict[str, tuple[str, ...]]:
@@ -243,8 +253,8 @@ def facet_values(store_path: Path, corpus: str, facet: str) -> dict[str, tuple[s
     if facet not in candidate_facets(corpus):
         raise ValueError(f"corpus {corpus!r} has no facet {facet!r}; its facets: "
                          f"{', '.join(candidate_facets(corpus))}")
-    snapshot, tables_id = _head(store_path)
-    rows = facet_rows(store_path, corpus, snapshot, tables_id).get(facet, {})
+    snapshot, tables_id, curation = _head(store_path)
+    rows = facet_rows(store_path, corpus, snapshot, tables_id, curation).get(facet, {})
     return {d: tuple(v for v, _ in vs) for d, vs in sorted(rows.items())}
 
 
@@ -296,15 +306,17 @@ _VIEW_FACETS: OrderedDict[tuple, list[FacetCheck]] = OrderedDict()
 def view_facets(store_path: Path, graph, view) -> list[FacetCheck]:
     """The root checks of every candidate facet of the graph's corpus for the caller whose view
     of `graph` is `view` (module docstring), with their values; cached by (store, snapshot,
-    tables id, the view's documents)."""
+    tables id, the graph's decision set, the view's documents)."""
     m = graph.manifest
     docs = view_docs(view)
-    key = (str(Path(store_path).resolve()), m.snapshot, m.tables_id, m.corpus, docs)
+    curation = set_of(m)
+    key = (str(Path(store_path).resolve()), m.snapshot, m.tables_id, m.corpus, curation, docs)
     with _LOCK:
         if key in _VIEW_FACETS:
             _VIEW_FACETS.move_to_end(key)
             return _VIEW_FACETS[key]
-    out = checks(facet_rows(store_path, m.corpus, m.snapshot, m.tables_id), m.corpus, docs)
+    out = checks(facet_rows(store_path, m.corpus, m.snapshot, m.tables_id, curation), m.corpus,
+                 docs)
     with _LOCK:
         _VIEW_FACETS[key] = out
         while len(_VIEW_FACETS) > ROWS_CACHE * 2:
@@ -316,10 +328,10 @@ def coherence_report(store_path: Path, corpus: str, *,
                      docs: frozenset[str] | None = None) -> list[FacetCheck]:
     """Each candidate facet judged at the root over `docs` (default: every document of the
     snapshot graph/HEAD was built from that no later version supersedes), passing or not."""
-    snapshot, tables_id = _head(store_path)
+    snapshot, tables_id, curation = _head(store_path)
     if docs is None:
         store = Store.open(store_path, snapshot)
-        overlay = ap.load_overlay(store_path, snapshot)
+        overlay = ap.load_overlay(store_path, snapshot, curation=curation)
         docs = frozenset(d for d in store.doc_ids() if overlay is None or (
             (env := overlay.records.get(d)) is None or env.superseded_by is None))
-    return checks(facet_rows(store_path, corpus, snapshot, tables_id), corpus, docs)
+    return checks(facet_rows(store_path, corpus, snapshot, tables_id, curation), corpus, docs)

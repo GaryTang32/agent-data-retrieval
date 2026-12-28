@@ -38,6 +38,7 @@ from typing import Any
 from adr_store import applicability as ap
 from adr_store.applicability import Applicability
 from adr_store.chunking import StoreChunk
+from adr_store.curation.model import set_of
 from adr_store.dedup import DedupOverlay
 from adr_store.graph.model import (
     PREDICATES_PATH,
@@ -177,8 +178,8 @@ def load_ctx(inputs: Inputs, docs: frozenset[str] | None = None) -> SourceCtx:
                 raise GraphError(str(e)) from e
     dd, chunks = _dedup_of(inputs)
     return SourceCtx(inputs=inputs, store=store, units=units, tables=tables,
-                     applicability=ap.load_overlay(path, inputs.snapshot), dedup=dd,
-                     docs=docs, chunks=chunks)
+                     applicability=ap.load_overlay(path, inputs.snapshot, curation=set_of(m)),
+                     dedup=dd, docs=docs, chunks=chunks)
 
 
 # -- merge, check, shard -----------------------------------------------------------------------

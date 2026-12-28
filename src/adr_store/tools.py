@@ -170,8 +170,11 @@ snapshots only), and an older tool snapshot's tools likewise; the `view` logged 
 snapshot read. A replay gives the result again, the dedup note of a handle without a dedup
 overlay included (an overlay built since is not used, and the note is `dedup.missing`'s, as
 before). Without a handle, a result's handle is the store as the call found it: what the call
-used, and the rest as it is now (`handles.current`, which never fails: a damaged record is a
-null part, so such a call behaves as before handles existed). A handle given is logged in
+used, and the rest as it is now (`handles.current`: a damaged record is a null part, so such a
+call behaves as before handles existed). The units, the graph, the decision set in force and
+with it the applicability overlay come from one reading per call (`Tools._served`), so a move
+of them (`curation.state.move`) during the call does not mix two states; a damaged curation
+state refuses the call, whatever the tool (Phase 6 spec §8). A handle given is logged in
 `args` (as a dict); every line carries `handle` (the result's, or the one given when the call
 failed). `search` and `grep` page with `cursor`, the previous result's `next_cursor`: for
 `search` a rank offset (ranks offset+1 to offset+top of the same ranking, at most `CHANNEL_K`
@@ -317,8 +320,9 @@ from adr_store.applicability import (
     Filters,
     exclusion_reason,
     load_overlay,
-    overlay_path,
+    overlay_file,
 )
+from adr_store.curation.state import Ids
 from adr_store.embedding import EmbeddingCache
 from adr_store.graph import facets as facets_mod
 from adr_store.graph import tree as tree_mod
@@ -1331,7 +1335,18 @@ class Tools:
             known["dedup"] = handles_mod.file_sha256(dedup_mod.overlay_path(
                 self.store_path, self.snapshot, self._index.chunker,
                 self._content_sha256(self._index)))
-        return handles_mod.current(self.store_path, self.snapshot, **known).model_dump()
+        return handles_mod.current(self.store_path, self.snapshot, ids=self._served(),
+                                   **known).model_dump()
+
+    def _served(self) -> Ids:
+        """The decision set, units and graph the call runs on: the handle's, or the store's as
+        the call first read them (`handles.served`), so one call never mixes two moves. Every
+        result needs them for its handle, so a damaged curation state refuses the call."""
+        if "served" not in self._memo:
+            h = None if self._pin is None else self._pin.handle
+            self._memo["served"] = handles_mod.served(self.store_path, self.snapshot) \
+                if h is None else Ids(h.curation, h.units, h.graph)
+        return self._memo["served"]
 
     def _access(self) -> Access | None:
         """The caller's access to the store as it is now (None without the ACL layer); a
@@ -1400,9 +1415,10 @@ class Tools:
     # -- applicability ------------------------------------------------------------------
 
     def _applicability(self) -> Applicability | None:
-        """The applicability overlay of the snapshot, or None: a stat on every call, the
-        parse reused while the file is the same. With a handle: the overlay it names (by id),
-        or none when it names none."""
+        """The applicability overlay of the snapshot and the decision set in force (its curated
+        overlay, when it has one), or None: a stat on every call, the parse reused while the
+        file is the same. With a handle: the overlay it names (by id), or none when it names
+        none."""
         overlay = self._applicability_file()
         if self._pin is not None and (overlay is None or overlay.overlay_id !=
                                       self._pin.applicability):
@@ -1414,13 +1430,16 @@ class Tools:
         return overlay
 
     def _applicability_file(self) -> Applicability | None:
-        key = _stat_key(overlay_path(self.store_path, self.snapshot))
+        curation = self._served().curation
+        path = overlay_file(self.store_path, self.snapshot, curation)
+        key = _stat_key(path)
         if key is None:
             return None
-        key = (self.snapshot, key)
+        key = (self.snapshot, path.name, key)
         if self._overlay is not None and self._overlay[0] == key:
             return self._overlay[1]
-        overlay = load_overlay(self.store_path, self.snapshot)
+        overlay = (load_overlay(self.store_path, self.snapshot) if curation is None else
+                   load_overlay(self.store_path, self.snapshot, curation=curation))
         self._overlay = None if overlay is None else (key, overlay)
         return overlay
 
@@ -2473,7 +2492,7 @@ class Tools:
             if units_id is None:
                 raise ToolError(NO_HANDLE_UNITS)
         else:
-            units_id = handles_mod.units_head(self.store_path, self.snapshot)
+            units_id = self._served().units
             if units_id is None:
                 raise ToolError(NO_UNITS.format(self.snapshot[:12]))
         m = handles_mod.units_manifest(self.store_path, units_id)
@@ -2883,7 +2902,7 @@ class Tools:
             if graph_id is None:
                 raise ToolError(tg.NO_HANDLE_GRAPH)
         else:
-            graph_id = handles_mod.graph_head(self.store_path, self.snapshot)
+            graph_id = handles_mod.graph_head(self.store_path, self.snapshot, self._served())
             if graph_id is None:
                 raise ToolError(tg.NO_GRAPH.format(self.snapshot[:12]))
         fields["graph"] = self._memo["graph"] = graph_id

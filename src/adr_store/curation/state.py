@@ -38,7 +38,7 @@ import re
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -203,8 +203,17 @@ def _read_journal(store_path: Path) -> _Journal | None:
     return _parse(path, _JOURNAL, _bytes(path))
 
 
+def _build_head(path: Path) -> bytes | None:
+    """The bytes of a units or graph HEAD; one that cannot be read names nothing."""
+    try:
+        return _bytes(path)
+    except CurationStateError:
+        return None
+
+
 def _read_files(store_path: Path) -> tuple[bytes | None, ...]:
-    return tuple(_bytes(p) for p in _state_paths(store_path))
+    head, units, graph, base = _state_paths(store_path)
+    return _bytes(head), _build_head(units), _build_head(graph), _bytes(base)
 
 
 def _state(store_path: Path) -> tuple[Ids, Base | None]:
@@ -238,9 +247,17 @@ def _state(store_path: Path) -> tuple[Ids, Base | None]:
     raise CurationStateError(f"{store_path}: the HEADs changed during each of {_TRIES} readings")
 
 
-def serving(store_path: Path) -> Ids:
-    """The ids every reader uses: one consistent set, also during a move."""
-    return _state(store_path)[0]
+def serving(store_path: Path, snapshot: str | None = None) -> Ids:
+    """The ids every reader uses: one consistent set, also during a move. With `snapshot`, the
+    curation id is left out when the set was applied to another snapshot (`in_force`), and a set
+    without the base that says so is refused."""
+    ids, base = _state(store_path)
+    if snapshot is None or ids.curation is None:
+        return ids
+    if base is None:
+        raise CurationStateError(f"{_state_paths(store_path)[3]} is missing: it names the "
+                                 f"snapshot of the decision set {ids.curation[:12]} in force")
+    return ids if base.snapshot == snapshot else replace(ids, curation=None)
 
 
 def read_base(store_path: Path) -> Base | None:
@@ -251,8 +268,7 @@ def read_base(store_path: Path) -> Base | None:
 def in_force(store_path: Path, snapshot: str) -> str | None:
     """The curation id in force for `snapshot`, or None: a set applies only to the snapshot it
     was applied to, so after an ingest there is none until it is applied again."""
-    ids, base = _state(store_path)
-    return ids.curation if base is not None and base.snapshot == snapshot else None
+    return serving(store_path, snapshot).curation
 
 
 # -- moving ----------------------------------------------------------------------------------
@@ -309,6 +325,8 @@ def move(store_path: Path, new: Ids, base: Base | None) -> None:
         if _read_journal(store_path):
             raise CurationStateError(f"{store_path}: an earlier move is unfinished; recover it "
                                      f"first")
+        for head in _state_paths(store_path)[1:3]:
+            _bytes(head)  # one that cannot be read is refused: the journal must name what it held
         old, old_base = _state(store_path)
         j = _Journal(uuid.uuid4().hex, old, new, old_base, base)
         path = _journal_path(store_path)

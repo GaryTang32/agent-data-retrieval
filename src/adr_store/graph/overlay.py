@@ -23,7 +23,8 @@ calls `_set_graph_head`).
 `pages.jsonl` holds the build's pages (`pages.page_row`, one per line, sorted by page id), each
 of a concept node of the build. A build made without pages (`BuiltGraph.pages` None, as before
 the pages layer) has no such file and no `pages` key in its manifest, so a manifest written
-before pages existed still loads, with no pages.
+before pages existed still loads, with no pages. Likewise `curation` is a key only of a build
+whose units a decision set was applied to (Phase 6 spec §8).
 """
 
 from __future__ import annotations
@@ -35,11 +36,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, model_serializer
 
+from adr_store.curation.model import CurationRef
 from adr_store.graph.model import Edge, GraphError, Node, merge_contributions
 from adr_store.graph.pages import Page, page_from_row, page_row
-from adr_store.records import _HEX64
+from adr_store.records import _HEX64, drop_empty
 from adr_store.store import write_atomic
 from adr_store.tables.overlay import TablesError, _write_once
 from adr_store.tables.parse import base_key
@@ -79,6 +81,11 @@ class GraphManifest(BaseModel):
     lexicon: ShardFile
     counts: dict[str, int]
     pages: ShardFile | None = None   # pages.jsonl (None: a build without pages)
+    curation: CurationRef | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_empty(self, handler):
+        return drop_empty(handler(self), "curation")
 
 
 @dataclass(frozen=True)
@@ -125,12 +132,9 @@ def _json(obj: Any) -> bytes:
 
 
 def _manifest_bytes(m: GraphManifest) -> bytes:
-    """The canonical bytes of a manifest; `pages` left out when there is none (module
-    docstring)."""
-    data = m.model_dump(mode="json")
-    if data.get("pages") is None:
-        data.pop("pages", None)
-    return _json(data)
+    """The canonical bytes of a manifest; `pages` and `curation` left out when there is none
+    (module docstring)."""
+    return _json(drop_empty(m.model_dump(mode="json"), "pages"))
 
 
 def _put(path: Path, data: bytes) -> None:
