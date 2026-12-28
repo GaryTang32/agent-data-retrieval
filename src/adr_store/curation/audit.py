@@ -55,6 +55,8 @@ from adr_store.tables import overlay as tables_overlay
 REFUSED = ("this store cannot be audited for you now, or there is none here; a steward's or the "
            "operator's audit says why")
 _TRIES = 3
+# what a damaged text raises in a check, the first to read it; anything else there is a bug
+_DAMAGED_TEXT = (StoreError, OSError, UnicodeDecodeError)
 
 
 class AuditRefused(StoreError):
@@ -101,11 +103,13 @@ class AuditReport(_Part):
 
 @dataclass(frozen=True)
 class Caller:
-    """Who asks: `name` None is the operator, who reads every document (`docs` None)."""
+    """Who asks: `name` None is the operator, who reads every document (`docs` None). `snapshot`
+    is the content snapshot that `docs` were worked out for (None for the operator)."""
 
     name: str | None
     docs: frozenset[str] | None
     steward: bool
+    snapshot: str | None
 
 
 def caller_of(store_path: Path, as_user: str | None) -> Caller:
@@ -113,7 +117,7 @@ def caller_of(store_path: Path, as_user: str | None) -> Caller:
     (F1-F5, and F1 when their documents split a version chain); AuditRefused when the store or its
     list of stewards cannot be read, since then no access, or no role, can be worked out."""
     if as_user is None:
-        return Caller(None, None, True)
+        return Caller(None, None, True, None)
     try:
         store = Store.open(store_path)
         access = acl.resolve(store.path, as_user, store.snapshot_id)
@@ -129,7 +133,7 @@ def caller_of(store_path: Path, as_user: str | None) -> Caller:
     except StoreError as e:
         raise AuditRefused("the list of stewards of this store is not valid; its operator must "
                            "correct it") from e
-    return Caller(as_user, access.docs, as_user in stewards)
+    return Caller(as_user, access.docs, as_user in stewards, store.snapshot_id)
 
 
 # -- the report ------------------------------------------------------------------------------------
@@ -144,12 +148,15 @@ class _Loaded:
     waivers: list[Proposal]     # of the decision set in force
 
 
-def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, as_of: date,
-          checks: Sequence[Check] | None = None, include_superseded: bool = False) -> AuditReport:
+def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, snapshot: str | None,
+          as_of: date, checks: Sequence[Check] | None = None,
+          include_superseded: bool = False) -> AuditReport:
     """The report of `checks` (default: all the caller may see) on `docs` (None: every document),
-    as of `as_of`. AuditRefused for a check of `STEWARD_ONLY`, or a store that cannot be read
-    (module docstring), unless `steward`; for anyone when the store changes during each of
-    `_TRIES` readings. StoreError for a path without a store."""
+    as of `as_of`. `snapshot` is the content snapshot `docs` were worked out for, None only for
+    the operator: AclDenied F2 when the store is at another by now, as for a tool call.
+    AuditRefused for a check of `STEWARD_ONLY`, or a store that cannot be read (module docstring),
+    unless `steward`; for anyone when the store changes during each of `_TRIES` readings.
+    StoreError for a path without a store."""
     # one spelling of the path: the reasons leave it out, and must not take "." for it
     store_path = Path(store_path).resolve()
     wanted = [c for c in get_args(Check) if (steward or c not in STEWARD_ONLY)
@@ -161,7 +168,8 @@ def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, as_of
         stale = parts.stale_parts(store_path) if steward else []
         got: _Loaded | Exception
         try:
-            got = _load(store_path, docs, steward, as_of, include_superseded)
+            got = _load(store_path, docs, steward, as_of, include_superseded,
+                        "stale_golden" in wanted)
         except UNREADABLE as e:
             got = e
         if _state(store_path) == state:
@@ -169,6 +177,11 @@ def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, as_of
     else:
         raise AuditRefused(f"the store changed during each of {_TRIES} readings; run the audit "
                            f"again")
+    if snapshot is not None and snapshot != (
+            got.snapshot if isinstance(got, _Loaded) else state[0]):
+        raise acl.AclDenied("F2", f"the store is no longer at content snapshot {snapshot[:12]}, "
+                                  f"for which the caller's access was worked out; run the audit "
+                                  f"again")
     if isinstance(got, Exception):
         if not steward:
             raise AuditRefused(REFUSED) from got
@@ -182,7 +195,7 @@ def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, as_of
             continue
         try:
             findings += stale if c == "stale_part" else CHECKS[c](got.ctx)
-        except UNREADABLE as e:         # a text that no manifest names is damaged
+        except _DAMAGED_TEXT as e:
             if not steward:
                 raise AuditRefused(REFUSED) from e
             not_run[c] = _reason(e, store_path)
@@ -213,11 +226,11 @@ def _state(store_path: Path) -> tuple:
 
 
 def _load(store_path: Path, docs: frozenset[str] | None, steward: bool, as_of: date,
-          include_superseded: bool) -> _Loaded:
+          include_superseded: bool, read_golden: bool) -> _Loaded:
     store = Store.open(store_path)
     ids = serving(store_path, store.snapshot_id)
     ctx = load_audit_ctx(store_path, docs=docs, as_of=as_of, ids=ids,
-                         include_superseded=include_superseded)
+                         include_superseded=include_superseded, read_golden=read_golden)
     if not steward and ctx.store.snapshot_id != store.snapshot_id:
         raise StoreError("the units in use are of another snapshot than the store's: no tool "
                          "reads them, and the caller's access is known for the store's only")
@@ -245,14 +258,12 @@ def _unread(store_path: Path, docs: frozenset[str] | None, as_of: date, include_
     since they say what is wrong."""
     try:
         store = Store.open(store_path)
-        snapshot, held = store.snapshot_id, store.doc_ids()
+        snapshot, view = store.snapshot_id, acl.view_id(store.doc_ids() if docs is None else docs)
     except UNREADABLE:
-        snapshot, held = "", None
-    seen = docs if docs is not None else held
+        snapshot, view = "", "" if docs is None else acl.view_id(docs)
     return AuditReport(
         format_version="0.1", corpus="", as_of=as_of, include_superseded=include_superseded,
-        snapshot=snapshot, ids={}, view="" if seen is None else acl.view_id(seen),
-        checks=["stale_part"],
+        snapshot=snapshot, ids={}, view=view, checks=["stale_part"],
         coverage=Coverage(units=0, with_owner=0, with_tier=0, with_review_due=0, reviewed=0,
                           expired_served=0),
         findings=_sorted(stale), waived=[], orphaned=[],

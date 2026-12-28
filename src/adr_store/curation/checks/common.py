@@ -60,23 +60,27 @@ CheckFn = Callable[[AuditCtx], list[Finding]]
 CHECKS: dict[Check, CheckFn] = {}      # filled by each check module
 STEWARD_ONLY: tuple[Check, ...] = ("stale_part", "stale_golden")   # shown to no one else
 # what reading a damaged file of a store raises: the store's own error, or that of a file which is
-# not there, holds no JSON, or holds JSON of another shape
-UNREADABLE = (StoreError, OSError, ValueError, KeyError, TypeError, AttributeError)
+# not there, holds no JSON, or holds JSON of another shape or nested too deep. For reading only:
+# around other code it would hide a bug
+UNREADABLE = (StoreError, OSError, ValueError, KeyError, TypeError, AttributeError,
+              RecursionError)
 QUOTE_MAX = 400     # characters quoted of a whole unit, which can be a whole paper
 
 
 def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date,
                    include_superseded: bool = False, ids: Ids | None = None,
-                   golden: Path | None = None) -> AuditCtx:
+                   golden: Path | None = None, read_golden: bool = True) -> AuditCtx:
     """The data of an audit of `ids` (default: what the store serves), as of `as_of`. Validity is
     the overlay the units build names, which was the derived one or that of its decision set.
     `docs` None means every document. `golden` is the golden items file to read (default: the one
     `config/curation.json` names for the corpus); one that is absent is reported by
-    `golden_missing`. Refuses (StoreError) a store without units, a units build
-    that does not load, and one whose overlay is missing or another: the dates of the units and of
-    the documents would then disagree, and most findings would be false. A table report that cannot
-    be read is refused too: the check that reads it would be silent. A golden file that cannot be
-    read stops only `stale_golden` (`golden_error`).
+    `golden_missing`. Without `read_golden` none is opened, and there are no items.
+
+    Refuses (StoreError) a store without units, a units build that does not load, and one whose
+    overlay is missing or another: the dates of the units and of the documents would then disagree,
+    and most findings would be false. A table report that cannot be read is refused too: the check
+    that reads it would be silent. A golden file that cannot be read stops only `stale_golden`
+    (`golden_error`).
 
     A version's envelope names its neighbours in the chain whether or not `docs` holds them;
     access is given by chain (`acl.assign`), so a caller's documents hold a chain's versions all
@@ -96,7 +100,7 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
         duplicate_keys = _duplicate_keys(Path(store_path), tm, docs)
     items, golden_error = None, None
     try:
-        items = _golden_items(m.corpus, golden)
+        items = _golden_items(m.corpus, golden) if read_golden else []
     except StoreError as e:
         golden_error = str(e)
     return AuditCtx(
@@ -166,7 +170,7 @@ def _golden_items(corpus: str, path: Path | None) -> list[dict] | None:
                     isinstance(d, str) and isinstance(quote, str) and 0 <= start <= end
                     for d, start, end, quote in spans):
                 raise ValueError("its id is not its own, or a span of its evidence is none")
-        except (ValueError, KeyError, TypeError) as e:
+        except (ValueError, KeyError, TypeError, RecursionError) as e:
             raise StoreError(f"{name}:{n}: not a golden item ({type(e).__name__}: {e})") from e
         out[item["id"]] = item
     return list(out.values())

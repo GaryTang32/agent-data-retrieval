@@ -56,7 +56,7 @@ def _date(s: str) -> date:
 def _audit(a: argparse.Namespace) -> int:
     caller = audit_mod.caller_of(a.store, a.as_user)
     r = audit_mod.audit(a.store, docs=caller.docs, steward=caller.steward,
-                        as_of=a.as_of or date.today(), checks=a.checks,
+                        snapshot=caller.snapshot, as_of=a.as_of or date.today(), checks=a.checks,
                         include_superseded=a.include_superseded)
     if a.save:
         print(f"saved {audit_mod.save_audit(a.store, r)}", file=sys.stderr)

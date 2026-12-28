@@ -2,6 +2,7 @@
 and T1). A caller's report is compared, whole, with that of a store holding only their documents."""
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -418,6 +419,49 @@ def test_non_steward_sees_no_stale_part_golden_or_ids(gov_store_copy, capsys):
         assert r.findings == [f for f in whole.findings if f.check != "stale_golden"]
 
 
+NESTED = "[" * 200_000
+
+
+def test_a_golden_line_nested_too_deep_is_named(gov_store_copy, capsys):
+    sync(gov_store_copy)
+    before, mine = report(capsys, gov_store_copy), report(capsys, gov_store_copy, "--as", ANN)
+    golden = cc.GOLDEN_ROOT / cc.curation_config().golden["gov"]
+    golden.parent.mkdir(parents=True)
+    golden.write_text(NESTED)
+    r = report(capsys, gov_store_copy)
+    assert ":1: not a golden item (RecursionError" in r.not_run["stale_golden"]
+    assert r.findings == before.findings
+    assert report(capsys, gov_store_copy, "--as", ANN) == mine
+
+
+def test_the_golden_file_is_read_for_its_check_only(gov_store_copy, monkeypatch, capsys):
+    path, golden = gov_store_copy, cc.GOLDEN_ROOT / cc.curation_config().golden["gov"]
+    sync(path)
+    set_stewards(path, STEWARD)
+    opened, real = [], io.open
+
+    def recording(file, *args, **kwargs):
+        opened.append(str(file))
+        return real(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", recording)
+    monkeypatch.setattr("builtins.open", recording)
+    runs = [("--as", ANN), ("--as", ANN, "--json"), ("--check", "dead_reference", "--json"),
+            ("--as", STEWARD, "--check", "open_ended", "stale_part", "--json")]
+    missing = [adr(capsys, path, *args) for args in runs]
+    assert [code for code, _, _ in missing] == [0] * len(runs) and str(golden) not in opened
+    golden.parent.mkdir(parents=True)
+    golden.write_text("{")
+    opened.clear()
+    assert [adr(capsys, path, *args) for args in runs] == missing and str(golden) not in opened
+    adr(capsys, path)
+    assert str(golden) in opened        # for its own check it is
+    golden.unlink()
+    golden.mkdir()
+    opened.clear()
+    assert [adr(capsys, path, *args) for args in runs] == missing and str(golden) not in opened
+
+
 def test_orphans_of_the_units_in_use_are_for_stewards(gov_store_copy, capsys):
     path = gov_store_copy
     sync(path)
@@ -436,7 +480,7 @@ def test_orphans_of_the_units_in_use_are_for_stewards(gov_store_copy, capsys):
 
 @pytest.mark.parametrize("data", ["{", "{}", "5", "[1]", '[{"pid": 5}]', '[{"pid": null}]',
                                   '[{"pid": "a\\u001b[2J"}]', '[{"pid": "%s\\n"}]' % ("a" * 64),
-                                  '[{"reason": "x"}]'])
+                                  '[{"reason": "x"}]', pytest.param(NESTED, id="nested")])
 def test_a_damaged_list_of_orphans_is_named_and_stops_no_check(data, gov_store_copy, capsys):
     path = gov_store_copy
     sync(path)
@@ -584,6 +628,23 @@ def test_a_snapshot_of_another_shape_is_reported_like_a_damaged_one(data, gov_st
     assert adr(capsys, path, "--as", ANN) == (2, "", f"error: {ca.REFUSED}\n")
 
 
+@pytest.mark.parametrize("doc_id", [5, None])
+def test_a_snapshot_whose_document_ids_are_no_strings_is_reported(doc_id, gov_store_copy, capsys):
+    path = gov_store_copy
+    data = json.dumps({"documents": [{"doc_id": doc_id, "record_sha256": "x"}]})
+    sid = hashlib.sha256(data.encode()).hexdigest()
+    sync(path)
+    set_stewards(path, STEWARD)
+    (path / "snapshots" / f"{sid}.json").write_text(data)
+    (path / "HEAD").write_text(sid)
+    r = report(capsys, path)
+    assert r.checks == ["stale_part"] and r.findings and r.view == ""
+    assert set(r.not_run) == set(CHECKS) - {"stale_part"}
+    for who in (STEWARD, ANN):
+        code, out, err = adr(capsys, path, "--as", who)
+        assert (code, out) == (2, "") and str(path) not in err
+
+
 def test_a_check_that_cannot_read_a_text_does_not_stop_the_others(gov_store_copy, capsys):
     path = gov_store_copy
     sync(path)
@@ -594,6 +655,28 @@ def test_a_check_that_cannot_read_a_text_does_not_stop_the_others(gov_store_copy
     assert "dead_reference" in {f.check for f in r.findings}
     code, out, err = adr(capsys, path, "--as", ANN)
     assert (code, out) == (2, "") and cx.DOC_OPEN[:12] not in err and str(path) not in err
+
+
+def test_a_text_that_is_not_utf_8_is_damage_and_not_a_bug(gov_store_copy, capsys):
+    path = gov_store_copy
+    sync(path)
+    next((path / "text").glob(f"*/{cx.DOC_OPEN}.txt")).write_bytes(b"\xff")
+    assert list(report(capsys, path).not_run) == ["open_ended", "stale_golden"]
+    assert adr(capsys, path, "--as", ANN) == (2, "", f"error: {ca.REFUSED}\n")
+
+
+@pytest.mark.parametrize("error", [KeyError, TypeError, AttributeError, ValueError,
+                                   RecursionError])
+def test_a_bug_in_a_check_is_not_taken_for_a_damaged_store(error, gov_store_copy, monkeypatch,
+                                                           capsys):
+    def check(ctx):
+        raise error("a bug")
+
+    sync(gov_store_copy)
+    monkeypatch.setitem(CHECKS, "dead_reference", check)
+    for who in ((), ("--as", ANN)):
+        code, out, err = adr(capsys, gov_store_copy, *who)
+        assert (code, out) == (3, "") and "a bug" in err
 
 
 def test_units_of_an_older_snapshot_are_for_stewards(gov_store_copy, capsys):
@@ -660,29 +743,79 @@ def test_acl_faults_refuse(fault, args, gov_store_copy, capsys):
     assert err.count("\n") == 1 and tree(path) == before
 
 
+def _unknown_head(path: Path) -> None:
+    (path / "HEAD").write_text("0" * 64)
+
+
+@pytest.mark.parametrize("move_", [_ingest, _unknown_head])
+@pytest.mark.parametrize("when", ["before the audit", "while the store is read"])
+def test_access_is_not_applied_to_another_snapshot(move_, when, gov_store_copy, monkeypatch,
+                                                   capsys):
+    """An ingest lands after the caller's documents were worked out: F2, as for a tool call."""
+    path = gov_store_copy
+    sync(path)
+    set_stewards(path, STEWARD)
+    before = Store.open(path).snapshot_id
+    owner, name = {"before the audit": (ca, "caller_of"),
+                   "while the store is read": (ca.parts, "stale_parts")}[when]
+    real, calls = getattr(owner, name), []
+
+    def then_move(*args):
+        out = real(*args)
+        calls.append(1)
+        if len(calls) == 1:
+            move_(path)
+        return out
+
+    monkeypatch.setattr(owner, name, then_move)
+    code, out, err = adr(capsys, path, "--as", STEWARD)
+    assert (code, out) == (2, "") and err.startswith("error: access denied (F2)")
+    assert before[:12] in err and err.count("\n") == 1
+
+
+def test_a_callers_access_to_another_snapshot_is_not_used(gov_store_copy, monkeypatch, capsys):
+    """As above for one who is no steward: the units in use are of the snapshot that comes back."""
+    path = gov_store_copy
+    old = (path / "HEAD").read_text()
+    _ingest(path)
+    sync(path)
+    real = ca.caller_of
+
+    def caller_of(*args):
+        caller = real(*args)
+        (path / "HEAD").write_text(old)
+        return caller
+
+    monkeypatch.setattr(ca, "caller_of", caller_of)
+    code, out, err = adr(capsys, path, "--as", ANN)
+    assert (code, out) == (2, "") and err.startswith("error: access denied (F2)")
+
+
 def test_an_empty_caller_is_not_the_operator(gov_store_copy, capsys):
     sync(gov_store_copy)
     assert adr(capsys, gov_store_copy, "--as", "")[:2] == (2, "")
 
 
 def test_documents_that_split_a_chain_are_refused(gov_store_copy):
-    docs = frozenset(Store.open(gov_store_copy).doc_ids()) - {cx.DOC_OLD}
+    store = Store.open(gov_store_copy)
+    docs, at = frozenset(store.doc_ids()) - {cx.DOC_OLD}, store.snapshot_id
     with pytest.raises(StoreError) as e:
-        ca.audit(gov_store_copy, docs=docs, steward=False, as_of=DAY)
+        ca.audit(gov_store_copy, docs=docs, steward=False, snapshot=at, as_of=DAY)
     assert not re.search("[0-9a-f]{12}", str(e.value))
-    r = ca.audit(gov_store_copy, docs=docs, steward=True, as_of=DAY)
+    r = ca.audit(gov_store_copy, docs=docs, steward=True, snapshot=at, as_of=DAY)
     assert set(r.not_run) == set(CHECKS) - {"stale_part"}
 
 
 def test_caller_of(gov_store_copy):
     path, hidden = gov_store_copy, {cx.DOC_OPEN}
-    assert ca.caller_of(path, None) == ca.Caller(None, None, True)      # the operator
+    assert ca.caller_of(path, None) == ca.Caller(None, None, True, None)      # the operator
     sync(path, hidden)
-    all_ = frozenset(Store.open(path).doc_ids())
-    assert ca.caller_of(path, ANN) == ca.Caller(ANN, all_ - hidden, False)
+    store = Store.open(path)
+    all_, at = frozenset(store.doc_ids()), store.snapshot_id
+    assert ca.caller_of(path, ANN) == ca.Caller(ANN, all_ - hidden, False, at)
     set_stewards(path, ANN)
-    assert ca.caller_of(path, ANN) == ca.Caller(ANN, all_ - hidden, True)
-    assert ca.caller_of(path, STEWARD) == ca.Caller(STEWARD, all_, False)
+    assert ca.caller_of(path, ANN) == ca.Caller(ANN, all_ - hidden, True, at)
+    assert ca.caller_of(path, STEWARD) == ca.Caller(STEWARD, all_, False, at)
 
 
 # -- stewards --------------------------------------------------------------------------------------
