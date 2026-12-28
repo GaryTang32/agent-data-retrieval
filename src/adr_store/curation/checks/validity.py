@@ -4,15 +4,15 @@ never ends, and `version_overlap`, two texts of one provision in force at once."
 from __future__ import annotations
 
 import json
-from datetime import date
 
-from adr_store.applicability import Envelope, _dates_range
+from adr_store.applicability import _dates_range
 from adr_store.curation.checks.common import (
     CHECKS,
     AuditCtx,
     audited,
     by_id,
     finding,
+    overlap,
     reslice,
 )
 from adr_store.curation.model import Finding, Span
@@ -49,17 +49,6 @@ def open_ended(ctx: AuditCtx) -> list[Finding]:
     return by_id(out)
 
 
-def _overlap(a: Envelope | None, b: Envelope | None) -> bool:
-    """Whether two validity intervals share a day; an unknown start or end is open, and an end is
-    exclusive, so versions that meet do not overlap."""
-    def begins_before_end(x: Envelope | None, y: Envelope | None) -> bool:
-        start: date | None = None if x is None else x.valid_from
-        end: date | None = None if y is None else y.valid_to
-        return start is None or end is None or start < end
-
-    return begins_before_end(a, b) and begins_before_end(b, a)
-
-
 def version_overlap(ctx: AuditCtx) -> list[Finding]:
     """One finding per provision (one `canonical_ref` of rule cards) with different texts, in
     different documents, valid on one day; it names every such text. Two texts of one ref in one
@@ -73,7 +62,7 @@ def version_overlap(ctx: AuditCtx) -> list[Finding]:
         units.sort(key=lambda u: (u.hashes["text"], u.unit_id))
         hit = [u for u in units if any(
             v.hashes["text"] != u.hashes["text"] and v.doc_id != u.doc_id
-            and _overlap(ctx.envelopes.get(u.doc_id), ctx.envelopes.get(v.doc_id))
+            and overlap(ctx, u.doc_id, v.doc_id)
             for v in units)]
         if not hit:
             continue

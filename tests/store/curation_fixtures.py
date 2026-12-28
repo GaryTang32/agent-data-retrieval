@@ -14,7 +14,12 @@ three things to plant a fault in and three more that only look like one:
   165;
 - `TEMPORARY`: six temporary rules with an end date and one (`DOC_OPEN`) without, beside the three
   Federal Register documents of the graph tests;
-- the IRM chapter, whose procedures have two verified fields, one unverified and one absent."""
+- the IRM chapter, whose procedures have two verified fields, one unverified and one absent.
+For the checks on conflicts (`test_curation_checks_b.py`) it also holds two versions of a 47 CFR 73
+excerpt with one wording (`DEFINITIONS`): eight terms defined for the part, four of them again for
+a section. The research and bench ones hold two documents that define the same terms, each in its
+own spelling, beside the same six other lines (`_glossary`). The `drawbridge` store is the unit
+tests' store with the drawbridge tables, audited the same way."""
 
 from __future__ import annotations
 
@@ -149,9 +154,43 @@ TEMPORARY = [temporary_rule(f"2026-0300{k}", f"This rule is effective from March
                                       "December 28, 2026", "May 1, 2027", "May 2, 2027"])]
 OPEN_ENDED = temporary_rule("2026-03009", OPEN_DATES)
 DOC_OPEN = OPEN_ENDED[0].doc_id
+_DEFINED = [("Antenna farm", "an area set aside for antenna structures"),
+            ("Auxiliary facility", "a transmitter that is used when the main one is not"),
+            ("Blanketing", "interference, caused by a strong signal, near a transmitter"),
+            ("Community of license", "the community that a station is authorized to serve"),
+            ("Daytime", "the time between local sunrise and local sunset"),
+            ("Main studio", "the studio from which most programs of a station originate"),
+            ("Nighttime", "the time between local sunset and local sunrise"),
+            ("Service contour", "the line within which a station is protected")]
+
+
+def definitions_doc(date: str):
+    """A 47 CFR 73 excerpt as of `date`; only the head of the part, which no unit holds, differs."""
+    whole = "".join(f"<P><I>{t}</I> means {d}.</P>\n" for t, d in _DEFINED)
+    again = "".join(f"<P>({m}) As used in this section, <I>{t}</I> means {d}, as measured in the "
+                    f"field.</P>\n" for m, (t, d) in zip("abcd", _DEFINED, strict=False))
+    raw = f"""<?xml version="1.0" encoding="UTF-8"?>
+<DIV5 N="73" TYPE="PART">
+<HEAD>PART 73&#8212;RADIO BROADCAST SERVICES ({date})</HEAD>
+<DIV6 N="A" TYPE="SUBPART">
+<HEAD>Subpart A&#8212;AM Broadcast Stations</HEAD>
+<DIV8 N="73.14" TYPE="SECTION">
+<HEAD>&#xA7; 73.14 Definitions.</HEAD>
+<P>For the purposes of this part:</P>
+{whole}</DIV8>
+<DIV8 N="73.15" TYPE="SECTION">
+<HEAD>&#xA7; 73.15 Field measurements.</HEAD>
+{again}</DIV8>
+</DIV6>
+</DIV5>
+"""
+    return _doc(raw.encode(), "xml", date, ecfr_url(47, "73", date))
+
+
+DEFINITIONS = [definitions_doc(ECFR_OLD), definitions_doc(ECFR_NEW)]
 AUDIT_DOCS = [ecfr_117_version(ECFR_OLDEST), ecfr_117_version(ECFR_OLD),
               ecfr_117_version(ECFR_NEW), uf.ecfr_165_doc(), uf.irm_doc(), *TEMPORARY, OPEN_ENDED,
-              *gf.GRAPH_FR_DOCS]
+              *gf.GRAPH_FR_DOCS, *DEFINITIONS]
 
 
 def _bench_again(name: str, row: int):
@@ -161,12 +200,38 @@ def _bench_again(name: str, row: int):
                 f"{uf.BENCH_CONFIG['documents']['url']}#row={row}&doc_id=dsid_fixture_{name}_2")
 
 
-BENCH_AUDIT_DOCS = [*gf.BENCH_DOCS, _bench_again("runbook", 5), _bench_again("faq", 6)]
+_LONG = ["mean time to recovery (MTTR)", "service level objective (SLO)",
+         "root cause analysis (RCA)", "point in time recovery (PITR)",
+         "content delivery network (CDN)", "change advisory board (CAB)",
+         "virtual private network (VPN)", "single sign on (SSO)"]
+_SHARED = ["This page is reviewed by the platform team.", "Ask in the channel before you edit it.",
+           "The numbers below are from the last quarter.", "Older values are kept in the archive.",
+           "Every team has one contact person.", "Do not copy this page into a ticket."]
+
+
+def _glossary(head: str, word: str) -> bytes:
+    """A document that defines `_LONG`, spelled with `word` (a `str` method), and holds
+    `_SHARED`."""
+    terms = [f"We track the {getattr(t.split(' (')[0], word)()} ({t.split(' (')[1]} here."
+             for t in _LONG]
+    return (head + "\n\n".join([*terms, *_SHARED]) + "\n").encode()
+
+
+def _bench_glossary(word: str, row: int):
+    return _doc(_glossary(f"# Glossary {row}\n\nSource: confluence\n\n", word), "md",
+                uf.BENCH_CONFIG["revision"], f"{uf.BENCH_CONFIG['documents']['url']}#row={row}"
+                f"&doc_id=dsid_fixture_glossary_{row}")
+
+
+BENCH_AUDIT_DOCS = [*gf.BENCH_DOCS, _bench_again("runbook", 5), _bench_again("faq", 6),
+                    _bench_glossary("lower", 7), _bench_glossary("title", 8)]
 _TERMS = ["Retrieval Augmented Generation (RAG)", "Mean Reciprocal Rank (MRR)",
           "Knowledge Graph Embedding (KGE)", "Dense Passage Retrieval (DPR)"]
 RESEARCH_AUDIT_DOCS = [*gf.RESEARCH_DOCS, gf.md_doc(
     ("# Terms\n\n" + "\n\n".join(f"We study {t} in this note." for t in _TERMS) + "\n").encode(),
-    "file://research_notes/terms.md")]
+    "file://research_notes/terms.md"), *(gf.md_doc(
+        _glossary(f"# Glossary {word}\n\n", word), f"file://research_notes/glossary_{word}.md")
+        for word in ("lower", "title"))]
 DOC_OLDEST, DOC_OLD, DOC_NEW, _, DOC_IRM = (d.doc_id for d, _ in AUDIT_DOCS[:5])
 
 
@@ -201,15 +266,25 @@ def make_audited(path: Path, corpus: str = "gov", docs=None) -> Store:
     return store
 
 
+def make_drawbridge(path: Path) -> Store:
+    """The unit tests' store whose tables hold the drawbridge tables, units and graph promoted."""
+    store = uf.make_units_store_with_tables(path)
+    uf.promote_units(path)
+    gf.promote_graph(path)
+    return store
+
+
 @pytest.fixture(scope="module")
 def audited_stores(tmp_path_factory):
-    """`stores(corpus)`: the store of `make_audited`, made once; not to be written to."""
+    """`stores(name)`: the store of `make_audited` of a corpus, or of `make_drawbridge` for
+    "drawbridge", made once; not to be written to."""
     made: dict[str, Store] = {}
 
-    def stores(corpus: str) -> Store:
-        if corpus not in made:
-            made[corpus] = make_audited(tmp_path_factory.mktemp("audited") / corpus, corpus)
-        return made[corpus]
+    def stores(name: str) -> Store:
+        if name not in made:
+            path = tmp_path_factory.mktemp("audited") / name
+            made[name] = make_drawbridge(path) if name == "drawbridge" else make_audited(path, name)
+        return made[name]
 
     return stores
 

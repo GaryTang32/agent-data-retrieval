@@ -3,6 +3,7 @@ what is in force, and evidence re-sliced from the stored text (Phase 6 spec §5)
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -11,6 +12,7 @@ from typing import Any
 
 from adr_store import applicability as ap
 from adr_store.applicability import Applicability, Envelope
+from adr_store.curation import config
 from adr_store.curation.model import (
     SEVERITY,
     Check,
@@ -23,6 +25,7 @@ from adr_store.curation.model import (
 from adr_store.curation.state import Ids, curated_overlay_path, load_set, serving
 from adr_store.store import Store, StoreError
 from adr_store.tables import overlay as tables_overlay
+from adr_store.tables.overlay import Manifest
 from adr_store.units import overlay as units_overlay
 from adr_store.units.envelope import Unit
 from adr_store.units.overlay import UnitsManifest
@@ -32,7 +35,11 @@ from adr_store.units.overlay import UnitsManifest
 class AuditCtx:
     """What an audit reads: the store at the units' snapshot, the units of one build, the
     applicability envelope of each document (none when the snapshot has no overlay) and the rows
-    of the tables in force; with `docs`, only those of these documents."""
+    of the tables in force; with `docs`, only those of these documents. `duplicate_keys` are the
+    rows that a table of `value_conflict` rejected because an earlier one had their key (table ->
+    `{doc_id, key}`); `golden` the items of the corpus's golden file, all of them whatever `docs`
+    says (only a steward's audit shows `stale_golden`), and `golden_missing` whether there is no
+    such file."""
 
     store: Store
     corpus: str
@@ -42,20 +49,29 @@ class AuditCtx:
     as_of: date
     include_superseded: bool
     tables: dict[str, list]
+    duplicate_keys: dict[str, list[dict]] = field(default_factory=dict)
+    golden: list[dict] = field(default_factory=list)
+    golden_missing: bool = False
     _texts: dict[str, str] = field(default_factory=dict, repr=False)
 
 
 CheckFn = Callable[[AuditCtx], list[Finding]]
 CHECKS: dict[Check, CheckFn] = {}      # filled by each check module
+STEWARD_ONLY: tuple[Check, ...] = ("stale_part", "stale_golden")   # shown to no one else
+QUOTE_MAX = 400     # characters quoted of a whole unit, which can be a whole paper
 
 
 def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date,
-                   include_superseded: bool = False, ids: Ids | None = None) -> AuditCtx:
+                   include_superseded: bool = False, ids: Ids | None = None,
+                   golden: Path | None = None) -> AuditCtx:
     """The data of an audit of `ids` (default: what the store serves), as of `as_of`. Validity is
     the overlay the units build names, which was the derived one or that of its decision set.
-    `docs` None means every document. Refuses (StoreError) a store without units, a units build
+    `docs` None means every document. `golden` is the golden items file to read (default: the one
+    `config/curation.json` names for the corpus); one that is absent is reported by
+    `golden_missing`. Refuses (StoreError) a store without units, a units build
     that does not load, and one whose overlay is missing or another: the dates of the units and of
-    the documents would then disagree, and most findings would be false.
+    the documents would then disagree, and most findings would be false. A damaged golden file and
+    a table report that cannot be read are refused too: the check that reads them would be silent.
 
     A version's envelope names its neighbours in the chain whether or not `docs` holds them;
     access is given by chain (`acl.assign`), so a caller's documents hold a chain's versions all
@@ -67,23 +83,85 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
     m = units_overlay.load_units_manifest(store_path, ids.units)
     overlay = _overlay_of(Path(store_path), m)
     tables: dict[str, list] = {}
+    duplicate_keys: dict[str, list[dict]] = {}
     if (tables_id := tables_overlay.read_head(store_path)) is not None:
         tm = tables_overlay.load_manifest(store_path, tables_id)
         tables = {t.table: [r for r in tables_overlay.load_rows(store_path, tm, t.table)
                             if docs is None or r.doc_id in docs] for t in tm.tables}
+        duplicate_keys = _duplicate_keys(Path(store_path), tm, docs)
+    items = _golden_items(m.corpus, golden)
     return AuditCtx(
         store=Store.open(store_path, m.snapshot), corpus=m.corpus,
         units=[u for u in units_overlay.load_units(store_path, m)
                if docs is None or u.doc_id in docs],
         envelopes={d: e for d, e in ({} if overlay is None else overlay.records).items()
                    if docs is None or d in docs},
-        docs=docs, as_of=as_of, include_superseded=include_superseded, tables=tables)
+        docs=docs, as_of=as_of, include_superseded=include_superseded, tables=tables,
+        duplicate_keys=duplicate_keys, golden=items or [], golden_missing=items is None)
+
+
+def _duplicate_keys(store_path: Path, m: Manifest, docs: frozenset[str] | None
+                    ) -> dict[str, list[dict]]:
+    """The rows each table of `value_columns` rejected as a second row of a key (table ->
+    `{doc_id, key}`, those of `docs`), from the reports beside the tables. A table that rejected
+    none is left out."""
+    out: dict[str, list[dict]] = {}
+    for t in m.tables:
+        if not t.rejected or t.table not in config.curation_config().value_columns:
+            continue
+        path = (store_path / tables_overlay.TABLES_DIR / m.snapshot / t.file).with_suffix(
+            ".report.json")
+        try:
+            rejected = json.loads(path.read_bytes())["rejected"]
+            if len(rejected) != t.rejected:
+                raise ValueError(f"it lists {len(rejected)} rejected rows, the manifest "
+                                 f"{t.rejected}")
+            rows = [{"doc_id": r["doc_id"], "key": r["key"]} for r in rejected
+                    if "duplicate key" in r["problems"] and (docs is None or r["doc_id"] in docs)]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise StoreError(f"{path}: the report of table {t.table} cannot be read "
+                             f"({type(e).__name__}: {e}); write it again with `adr tables build`"
+                             ) from e
+        if rows:
+            out[t.table] = rows
+    return out
+
+
+def _golden_items(corpus: str, path: Path | None) -> list[dict] | None:
+    """The items of a golden file (None: that of the corpus), or None when there is no such file.
+    Each has an `id` of its own and `evidence`, spans of documents."""
+    if path is None:
+        name = config.curation_config().golden.get(corpus)
+        if name is None:
+            return None
+        path = config.GOLDEN_ROOT / name
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        raise StoreError(f"{path}: the golden file cannot be read: {e}") from e
+    out: dict[str, dict] = {}
+    for n, line in enumerate(text.split("\n"), 1):      # a string may hold U+2028: no splitlines()
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+            spans = [(e["doc_id"], e["char_start"], e["char_end"]) for e in item["evidence"]]
+            if not isinstance(item["id"], str) or item["id"] in out or not all(
+                    isinstance(d, str) and 0 <= start <= end for d, start, end in spans):
+                raise ValueError("its id is not its own, or a span of its evidence is none")
+        except (ValueError, KeyError, TypeError) as e:
+            raise StoreError(f"{path}:{n}: not a golden item ({type(e).__name__}: {e})") from e
+        out[item["id"]] = item
+    return list(out.values())
 
 
 def _overlay_of(store_path: Path, m: UnitsManifest) -> Applicability | None:
     """The applicability overlay the units manifest names (for one that names none, the one there
     is)."""
     curation = set_of(m)
+    path, command = overlay_place(store_path, m)
     try:
         overlay = ap.load_overlay(store_path, m.snapshot, m.applicability, curation=curation)
         if overlay is not None or m.applicability is None:
@@ -91,17 +169,19 @@ def _overlay_of(store_path: Path, m: UnitsManifest) -> Applicability | None:
         problem = "it is missing"
     except StoreError as e:
         problem = str(e)
-    # only a set that ends a document has an overlay of its own
-    if curation is not None and any(p.kind == "set_end"
-                                    for p in load_set(store_path, curation).proposals):
-        path = curated_overlay_path(store_path, m.snapshot, curation)
-        command = "adr curate apply"
-    else:
-        path = ap.overlay_path(store_path, m.snapshot)
-        command = f"adr applicability derive --store {store_path}"
     raise StoreError(f"{path} is not the applicability overlay {m.applicability[:12]} that the "
                      f"units in use were built with ({problem}); move the file away if it is "
-                     f"there and restore it with `{command}`")
+                     f"there and restore it with `{command} --store {store_path}`")
+
+
+def overlay_place(store_path: Path, m: UnitsManifest) -> tuple[Path, str]:
+    """Where the applicability overlay of a units build belongs, and the command that writes it:
+    only a set that ends a document has an overlay of its own."""
+    curation = set_of(m)
+    if curation is not None and any(p.kind == "set_end"
+                                    for p in load_set(store_path, curation).proposals):
+        return curated_overlay_path(store_path, m.snapshot, curation), "adr curate apply"
+    return ap.overlay_path(store_path, m.snapshot), "adr applicability derive"
 
 
 def in_force(env: Envelope | None, as_of: date) -> bool:
@@ -120,6 +200,18 @@ def audited(ctx: AuditCtx, doc_id: str) -> bool:
     env = ctx.envelopes.get(doc_id)
     return in_force(env, ctx.as_of) or (
         ctx.include_superseded and env is not None and env.superseded_by is not None)
+
+
+def overlap(ctx: AuditCtx, a: str, b: str) -> bool:
+    """Whether the validity of two documents shares a day; an unknown start or end is open, and an
+    end is exclusive, so versions that meet do not overlap."""
+    def begins_before_end(x: Envelope | None, y: Envelope | None) -> bool:
+        start = None if x is None else x.valid_from
+        end = None if y is None else y.valid_to
+        return start is None or end is None or start < end
+
+    x, y = ctx.envelopes.get(a), ctx.envelopes.get(b)
+    return begins_before_end(x, y) and begins_before_end(y, x)
 
 
 def reslice(ctx: AuditCtx, doc_id: str, start: int, end: int) -> Span:

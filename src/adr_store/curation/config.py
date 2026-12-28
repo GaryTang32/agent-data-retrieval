@@ -9,6 +9,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "curation.json"
+GOLDEN_ROOT = CONFIG_PATH.parents[1]    # what the paths of `golden` are relative to
 
 
 class CurationConfig(BaseModel):

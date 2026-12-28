@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from adr_store.curation.checks.common import (
     CHECKS,
+    QUOTE_MAX,
     AuditCtx,
     audited,
     by_id,
@@ -15,8 +16,6 @@ from adr_store.curation.checks.common import (
 from adr_store.curation.model import Finding
 from adr_store.units.envelope import Unit
 from adr_store.units.overlay import _model_fields
-
-QUOTE_MAX = 400     # characters shown of a unit whose review is due: a unit can be a whole paper
 
 
 def _groups(ctx: AuditCtx, values) -> dict[tuple, list[Unit]]:

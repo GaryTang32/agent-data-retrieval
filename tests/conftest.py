@@ -137,6 +137,8 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     `config/runtime.json`, which `adr-eval sim runtime-check` writes) are a fresh copy of the
     committed file per test, so no test writes the real one (N9); the environment process gets
     the copy's path from its factory.
+    The golden files an audit reads for `stale_golden` (`curation.config.GOLDEN_ROOT` holds them)
+    are absent: a fresh empty directory per test.
     The fastembed model store (.cache/fastembed) is only read."""
     from adr_eval import runner
     from adr_eval.retrieval.dense import DenseIndex
@@ -219,6 +221,9 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     flags = tmp_path_factory.mktemp("runtime-config") / "runtime.json"
     flags.write_bytes(sim_runtime.RUNTIME_CONFIG.read_bytes())
     monkeypatch.setattr(sim_runtime, "RUNTIME_CONFIG", flags)
+    from adr_store.curation import config as curation_config
+
+    monkeypatch.setattr(curation_config, "GOLDEN_ROOT", tmp_path_factory.mktemp("golden-audit"))
     tuning = _default_tuning_file(tmp_path_factory.mktemp("units-tuning") / "tuning.json")
     monkeypatch.setattr(units_index, "TUNING_PATH", tuning)
     monkeypatch.setenv(units_index.TUNING_ENV, str(tuning))
