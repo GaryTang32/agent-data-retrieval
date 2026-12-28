@@ -397,6 +397,214 @@ def test_a_stop_from_the_bind_onward_removes_the_socket(gate, tmp_path, step, co
     assert ("cannot listen on" in p.stderr) == (code == 2)
 
 
+# the gate in a process of its own, with signals sent to itself at chosen steps. argv[1] is JSON:
+# {step: [signal names]} for the steps bind, listen, ready, select (between the loop's check and
+# its wait), refuse, accept, close (of the listening socket) and exit (after the gate returned),
+# and "fail": bind, listen, accept or gone (accept finds no connection); "swallow": true (SIGTERM
+# from a destructor, where Python drops an exception); "background": true (SIGINT ignored from
+# the start); "serve": true (call `serve`, then report what it put back). A gate that does not
+# stop ends with status 77.
+SIGNALLED_GATE = """
+import atexit, builtins, json, os, selectors, signal, socket, sys, threading, time
+from pathlib import Path
+from adr_store.gate import server
+
+plan = json.loads(sys.argv[1])
+fail = plan.get("fail")
+# as in a terminal, whatever started the tests, or as in a shell's background job
+signal.signal(signal.SIGINT,
+              signal.SIG_IGN if plan.get("background") else signal.default_int_handler)
+
+def send(step):
+    for name in plan.pop(step, []):
+        os.kill(os.getpid(), getattr(signal, name))
+
+def hook(cls, name, step, before=None):
+    real = getattr(cls, name)
+    def hooked(self, *args, **kw):
+        if before is not None:
+            before(self)
+        out = real(self, *args, **kw)
+        if self in listening:
+            send(step)
+        return out
+    setattr(cls, name, hooked)
+
+listening = []
+
+def fail_listen(self):
+    if fail == "listen":
+        raise OSError("no listen")
+
+def fail_accept(self):
+    global fail
+    if fail in ("accept", "gone"):
+        error = BlockingIOError() if fail == "gone" else OSError("no descriptors")
+        fail = None
+        send("accept")
+        raise error
+
+hook(socket.socket, "bind", "bind", listening.append)
+hook(socket.socket, "listen", "listen", fail_listen)
+hook(socket.socket, "close", "close")
+hook(socket.socket, "accept", "accepted", fail_accept)
+
+real_select = selectors.DefaultSelector.select
+def select(self, *args, **kw):
+    send("select")
+    return real_select(self, *args, **kw)
+selectors.DefaultSelector.select = select
+
+real_refuse = server._refuse
+def refuse(gate, conn):
+    send("refuse")
+    real_refuse(gate, conn)
+server._refuse = refuse
+
+class Dropped:
+    def __del__(self):
+        os.kill(os.getpid(), signal.SIGTERM)
+
+real_print = print
+def ready(*args, **kw):
+    real_print(*args, **kw)
+    if str(args[0]).startswith("gate ready"):
+        if plan.get("swallow"):
+            Dropped()
+        send("ready")
+builtins.print = ready
+atexit.register(send, "exit")
+
+def give_up():
+    time.sleep(plan.get("give_up", 15))
+    os._exit(77)
+threading.Thread(target=give_up, daemon=True).start()
+
+r, w = os.pipe()
+os.write(w, bytes.fromhex(sys.argv[2]))
+os.close(w)
+if not plan.get("serve"):
+    sys.exit(server.main([*sys.argv[3:], "--key-fd", str(r)]))
+
+def mine(signum, frame):
+    pass
+wake_r, wake_w = socket.socketpair()
+wake_w.setblocking(False)
+signal.signal(signal.SIGTERM, mine)
+signal.signal(signal.SIGINT, mine)
+signal.set_wakeup_fd(wake_w.fileno())
+store, bindings, log, path = sys.argv[4::2]
+if fail == "bind":
+    socket.socket.bind = lambda self, p: (_ for _ in ()).throw(OSError("no bind"))
+code = server.serve(Path(store), bindings, None, Path(log), Path(path), r)
+kept = [signal.getsignal(s) is mine for s in (signal.SIGTERM, signal.SIGINT)]
+kept.append(signal.set_wakeup_fd(-1) == wake_w.fileno())
+real_print("kept", kept, flush=True)
+sys.exit(code)
+"""
+
+
+def signalled(gate, log_dir, plan):  # noqa: F811
+    """The arguments of `SIGNALLED_GATE` on the socket path of `gate` (stopped first)."""
+    gate.process.stop()
+    return [sys.executable, "-c", SIGNALLED_GATE, json.dumps(plan), gate.key.hex(), "--store",
+            str(gate.store.path), "--bindings", gate.bindings_id, "--log", str(log_dir),
+            "--socket", str(gate.process.socket_path)]
+
+
+T, I = "SIGTERM", "SIGINT"  # noqa: E741
+
+
+@pytest.mark.parametrize("plan, code", [
+    ({"ready": [T]}, 0), ({"ready": [I]}, 0), ({"bind": [I]}, 0), ({"listen": [I]}, 0),
+    # the second signal comes from inside the close of the socket
+    ({"ready": [I], "close": [T]}, 0), ({"ready": [T], "close": [I]}, 0),
+    ({"ready": [I], "close": [I]}, 0), ({"ready": [T], "close": [T]}, 0),
+    ({"fail": "listen", "close": [T]}, 2), ({"fail": "listen", "close": [I]}, 2),
+    ({"fail": "listen", "bind": [T, I]}, 2),
+    # bursts, to the very end of the process
+    ({"bind": [T, I], "listen": [I, T], "close": [I, T, I]}, 0),
+    ({"ready": [T, I, T], "close": [T, I], "exit": [T, I]}, 0),
+    # between the loop's check and its wait; a stop that Python drops as an exception
+    ({"select": [T]}, 0), ({"select": [I]}, 0), ({"swallow": True}, 0)],
+    ids=lambda v: json.dumps(v).translate(str.maketrans("", "", '{}[]" ')))
+def test_no_signal_interrupts_the_stop(gate, tmp_path, plan, code):  # noqa: F811
+    p = subprocess.run(signalled(gate, tmp_path / "log-stop", plan), capture_output=True,
+                       text=True, timeout=120)
+    assert p.returncode == code, p.stderr
+    assert not gate.process.socket_path.exists()
+    assert "Traceback" not in p.stderr and "Exception ignored" not in p.stderr
+
+
+@pytest.mark.parametrize("plan, code", [
+    ({"ready": [T]}, 0), ({"fail": "listen"}, 2), ({"fail": "bind"}, 2)], ids=["0", "2", "2b"])
+def test_serve_puts_the_callers_signal_handling_back(gate, tmp_path, plan, code):  # noqa: F811
+    p = subprocess.run(signalled(gate, tmp_path / "log-stop", {**plan, "serve": True}),
+                       capture_output=True, text=True, timeout=120)
+    assert p.returncode == code, p.stderr
+    assert p.stdout.splitlines()[-1] == "kept [True, True, True]"
+
+
+def test_serve_outside_the_main_thread_raises_and_binds_nothing(gate, tmp_path):  # noqa: F811
+    gate.process.stop()
+    r, w = os.pipe()
+    os.write(w, gate.key)
+    os.close(w)
+    got = []
+
+    def run():
+        try:
+            got.append(gate_server.serve(gate.store.path, gate.bindings_id, None,
+                                         tmp_path / "log-thread", gate.process.socket_path, r))
+        except ValueError as e:
+            got.append(e)
+
+    before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    t = threading.Thread(target=run)
+    t.start()
+    t.join(timeout=60)
+    assert len(got) == 1 and isinstance(got[0], ValueError)
+    assert not gate.process.socket_path.exists()
+    assert before == (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+
+
+@pytest.mark.parametrize("plan", [
+    {"refuse": [T, I]},                      # a stop during a refusal: it is finished first
+    {"fail": "accept", "accept": [T]},       # a stop as the back-off begins
+    # no stop: the loop goes on
+    {"fail": "gone"}, {"fail": "accept"}, {"background": True, "ready": [I]}],
+    ids=["refuse", "back-off", "gone", "accept-error", "ignored-interrupt"])
+def test_the_loop_around_a_stop_a_refusal_and_a_failed_accept(gate, tmp_path,  # noqa: F811
+                                                              plan):
+    log_dir = tmp_path / "log-loop"
+    args = [*signalled(gate, log_dir, {**plan, "give_up": 60}), "--max-connections", "1"]
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    holder = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        assert p.stdout.readline().startswith(b"gate ready")
+        client = GateClient(gate.process.socket_path, gate.key, deadline=10.0)
+        req = gate.request("schedule_opening", opening(), COMMERCIAL)
+        if "refuse" in plan:
+            holder.connect(str(gate.process.socket_path))        # takes the only slot
+            got = client.judge(req)
+            assert "too many connections" in got["explanation"]["message"]
+            (line,) = [json.loads(x) for x in gate_log.read_lines(log_dir / "gate.jsonl")]
+            assert line["seq"] == got["seq"] == 1
+        elif "accept" in plan:
+            holder.connect(str(gate.process.socket_path))
+        else:
+            assert client.judge(req)["decision"] == "allow"
+            p.terminate()
+        assert p.wait(timeout=30) == 0, p.stderr.read()
+        assert not gate.process.socket_path.exists()
+    finally:
+        holder.close()
+        p.kill()
+        p.wait()
+        p.stdout.close()
+        p.stderr.close()
+
+
 def test_the_socket_lives_in_a_private_directory(gate, tmp_path):  # noqa: F811
     d = gate.process.socket_path.parent
     assert (d.stat().st_mode & 0o777) == 0o700

@@ -16,7 +16,14 @@ the units build. An existing log must verify end to end (`log.verify_chain`) and
 continued. The socket's directory must be private (mode 0700; it is created so when absent)
 and the socket is made 0600. Any startup failure prints one line on stderr and exits 2, with
 no socket: a client then meets silence, which it treats as a fail-closed deny.
-SIGTERM or an interrupt from the bind onward stops the gate with exit 0 and removes the socket.
+
+**Stopping.** From the bind onward SIGTERM and SIGINT, one or many, only ask for a stop: the
+handler records it and wakes the accept loop, which ends; the socket is closed and removed and
+the gate exits 0 (2 when it could not listen, with the socket removed all the same). Nothing is
+interrupted, so a stop waits for what the main thread is doing: a failed accept's back-off
+(`ACCEPT_BACKOFF_S`), or the refusal of a connection over the cap, which waits its turn behind at
+most one decision for each connection being served and then has `DRAIN_S` to send its reply.
+Connections being served are not waited for: they end with the process.
 
 **Instance.** At startup the gate draws a random instance id (16 bytes from `secrets`, hex);
 it is in every reply and log line and in every token's HMAC payload, so a restarted gate's
@@ -65,6 +72,7 @@ import contextlib
 import json
 import os
 import secrets
+import selectors
 import signal
 import socket
 import stat
@@ -417,10 +425,92 @@ def _serve_one(gate: Gate, conn: socket.socket, deadline: float,
             slots.release()
 
 
+class _Stop:
+    """A stop asked for by SIGTERM or SIGINT. The handler only records it (`asked`), so it never
+    interrupts what the main thread is doing, and Python's wakeup descriptor makes this object
+    readable, so a signal that lands just before a select still ends that select. A SIGINT the
+    process was started with ignored (a shell's background job) stays ignored."""
+
+    def __init__(self) -> None:
+        self.asked = False
+        self._previous: dict[int, object] = {}
+        self._wakeup: int | None = None
+        self._r, self._w = socket.socketpair()
+        self._r.setblocking(False)
+        self._w.setblocking(False)
+
+    def _ask(self, signum, frame) -> None:
+        self.asked = True
+
+    def fileno(self) -> int:
+        return self._r.fileno()
+
+    def install(self) -> None:
+        """Take both signals over; ValueError outside the main thread (`signal.signal`)."""
+        self._wakeup = signal.set_wakeup_fd(self._w.fileno(), warn_on_full_buffer=False)
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            previous = signal.getsignal(signum)
+            if signum == signal.SIGINT and previous is signal.SIG_IGN:
+                continue
+            signal.signal(signum, self._ask)
+            self._previous[signum] = previous
+
+    def drain(self) -> None:
+        """Drop the wakeup bytes, so a signal that is no stop does not keep the loop awake."""
+        with contextlib.suppress(BlockingIOError):
+            while self._r.recv(4096):
+                pass
+
+    def restore(self, *, ignore: bool) -> None:
+        """Give the signals and the wakeup descriptor back as `install` found them; with
+        `ignore` the signals are ignored instead (the process is about to end)."""
+        for signum, previous in self._previous.items():
+            if ignore:
+                signal.signal(signum, signal.SIG_IGN)
+            elif previous is not None:            # None: not set from Python, nothing to set
+                signal.signal(signum, previous)
+        if self._wakeup is not None:
+            signal.set_wakeup_fd(self._wakeup)
+        self._r.close()
+        self._w.close()
+
+
+def _accept_until(stop: _Stop, srv: socket.socket, gate: Gate, deadline: float,
+                  max_connections: int) -> None:
+    """Serve the connections of `srv` until a stop is asked for (module text)."""
+    slots = threading.BoundedSemaphore(max_connections)
+    srv.setblocking(False)              # a connection gone since the select never blocks accept
+    with selectors.DefaultSelector() as sel:
+        sel.register(srv, selectors.EVENT_READ)
+        sel.register(stop, selectors.EVENT_READ)
+        while not stop.asked:
+            if not any(key.fileobj is srv for key, _ in sel.select()):
+                stop.drain()
+                continue
+            try:
+                conn, _ = srv.accept()
+            except BlockingIOError:         # the connection went away: select again
+                continue
+            except OSError:                 # e.g. out of descriptors: back off, never spin
+                time.sleep(ACCEPT_BACKOFF_S)
+                continue
+            conn.setblocking(True)          # some systems pass the listener's mode on
+            if not slots.acquire(blocking=False):
+                _refuse(gate, conn)
+                continue
+            threading.Thread(target=_serve_one, args=(gate, conn, deadline, slots),
+                             daemon=True).start()
+
+
 def serve(store_path: Path, bindings_id: str, units_id: str | None, log_dir: Path,
           socket_path: Path, key_fd: int, *, models: Path | None = None,
-          deadline: float = IO_DEADLINE_S, max_connections: int = MAX_CONNECTIONS) -> int:
-    """Run the gate until terminated (module text); 2 when it cannot start."""
+          deadline: float = IO_DEADLINE_S, max_connections: int = MAX_CONNECTIONS,
+          process_ends: bool = False) -> int:
+    """Run the gate until a stop (module text); 2 when it cannot start. Main thread only (the
+    signal handlers; ValueError elsewhere, with nothing bound). The caller's handlers and
+    wakeup descriptor are put back at the end. With `process_ends` (the commands, which exit
+    with the result) SIGTERM and SIGINT are left ignored instead, so a late one cannot change
+    the exit status."""
     from adr_store.bindings import review
 
     key = _read_key(key_fd)
@@ -440,18 +530,14 @@ def serve(store_path: Path, bindings_id: str, units_id: str | None, log_dir: Pat
         _private_dir(socket_path.parent)
         if socket_path.exists() or socket_path.is_symlink():
             socket_path.unlink()
+        stop = _Stop()
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     except (GateStartError, OSError) as e:
         print(f"error: gate: {e}", file=sys.stderr)
         return 2
     del key
-
-    def stop(signum, frame):
-        signal.signal(signum, signal.SIG_IGN)       # a second one never interrupts the cleanup
-        raise SystemExit(0)
-
     try:
-        signal.signal(signal.SIGTERM, stop)         # before bind: no stop leaves the socket
+        stop.install()                      # before bind: no stop leaves the socket
         try:
             srv.bind(str(socket_path))
             os.chmod(socket_path, 0o600)
@@ -459,29 +545,21 @@ def serve(store_path: Path, bindings_id: str, units_id: str | None, log_dir: Pat
         except OSError as e:
             print(f"error: gate: cannot listen on {socket_path}: {e}", file=sys.stderr)
             return 2
-        print(f"gate ready on {socket_path} (instance {gate.instance}, bindings "
-              f"{bindings_id[:12]}, units {gate.units_id[:12]}, log {gate.log_path}, {gate.seq} "
-              f"line(s) before)", flush=True)
-        slots = threading.BoundedSemaphore(max_connections)
-        while True:
-            try:
-                conn, _ = srv.accept()
-            except OSError:                 # e.g. out of descriptors: back off, never spin
-                time.sleep(ACCEPT_BACKOFF_S)
-                continue
-            if not slots.acquire(blocking=False):
-                _refuse(gate, conn)
-                continue
-            threading.Thread(target=_serve_one, args=(gate, conn, deadline, slots),
-                             daemon=True).start()
-    except (SystemExit, KeyboardInterrupt):
+        if not stop.asked:
+            print(f"gate ready on {socket_path} (instance {gate.instance}, bindings "
+                  f"{bindings_id[:12]}, units {gate.units_id[:12]}, log {gate.log_path}, "
+                  f"{gate.seq} line(s) before)", flush=True)
+            _accept_until(stop, srv, gate, deadline, max_connections)
         return 0
-    finally:
-        bound = bool(srv.getsockname())     # asked of the kernel: a failed bind owns no file
-        srv.close()
-        if bound:
-            with contextlib.suppress(OSError):
-                socket_path.unlink()
+    finally:                                # neither signal interrupts this
+        try:
+            bound = bool(srv.getsockname())     # asked of the kernel: a failed bind owns no file
+            srv.close()
+            if bound:
+                with contextlib.suppress(OSError):
+                    socket_path.unlink()
+        finally:
+            stop.restore(ignore=process_ends)
 
 
 def add_arguments(p: argparse.ArgumentParser) -> None:
@@ -511,7 +589,7 @@ def main(argv: list[str] | None = None) -> int:
     add_arguments(ap)
     a = ap.parse_args(argv)
     return serve(a.store, a.bindings, a.units, a.log, a.socket, a.key_fd, models=a.models,
-                 deadline=a.deadline, max_connections=a.max_connections)
+                 deadline=a.deadline, max_connections=a.max_connections, process_ends=True)
 
 
 if __name__ == "__main__":

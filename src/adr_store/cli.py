@@ -1948,7 +1948,7 @@ def _bindings_show(a: argparse.Namespace) -> int:
 def _gate_serve(a: argparse.Namespace) -> int:
     return gate_server.serve(a.store, a.bindings, a.units, a.log, a.socket, a.key_fd,
                              models=a.models, deadline=a.deadline,
-                             max_connections=a.max_connections)
+                             max_connections=a.max_connections, process_ends=True)
 
 
 def _gate_log_file(path: Path) -> Path:

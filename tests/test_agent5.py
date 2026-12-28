@@ -180,6 +180,8 @@ def test_arms_differ_only_in_tools(kind, gov, g_items):
     mcp = {t.name: t for t in agent5._mcp_tools(str(path))}
     for s in agent5.tool_specs(path, ("read", "browse", "graph_paths")):
         assert s["description"] == agent5._compiled_doc(mcp[s["name"]].description)
+        if sys.version_info >= (3, 13):       # nothing to dedent: the server's own bytes
+            assert s["description"] == mcp[s["name"]].description
         assert s["description"] in agent5.system_prompt(kind, [s])
         assert "handle" not in s["input_schema"]["properties"]
     assert agent5.G_PROMPT_VERSION == "graph-agent@1"
