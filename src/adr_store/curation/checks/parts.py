@@ -57,7 +57,12 @@ _READS = {"tables": ("applicability",), "units": ("applicability", "tables"),
           "graph": ("applicability", "tables", "units", "index")}
 _APPLY = ("adr curate apply --store STORE --as STEWARD",)
 _DERIVE = ("adr applicability derive --store STORE",)
+# the corpora with a golden set for the gate of a part: for units those of `adr units gate --gold`
+# (gov-rules, gov-procedures, bench-procedures), for graphs the names of the sets
+UNIT_GOLD = ("gov", "bench")
 _GRAPH_GOLD = {"gov": " --gold gov-graph", "research": " --gold research-graph"}
+_NOT_COMPARED = "the new build is then promoted without a comparison with the old one"
+_TABLES_OF = ("gov", "research")        # the corpora that `adr tables build` can build
 
 
 def stale_parts(store_path: Path) -> list[Finding]:
@@ -217,7 +222,8 @@ class _Reading:
             return
         if of == "decision set":
             repair = _Repair(commands=_APPLY)
-        elif expected is None and found is not None:    # its HEAD is gone: `part` may be right
+        elif expected is None and found is not None and (of != "tables" or m.corpus in _TABLES_OF):
+            # its HEAD is gone: `part` may be right
             repair = self.build_first(of, found)
         else:
             repair = self.rebuild(part, m)
@@ -225,15 +231,19 @@ class _Reading:
                    f"use now: {_short(expected)}", repair)
 
     def rebuild(self, part: str, m: Any) -> _Repair:
-        """Replace a sound build `m`, on which the gate compares the new one with it, unless the
-        gate cannot run `m`: it asks units at the snapshot of the store, and a graph with its
-        units."""
-        runs = part != "units" or m.snapshot == self.snapshot
+        """Replace a sound build `m`, on which the gate compares the new one with it, unless it
+        cannot: it needs gold cases for units, which it asks at the snapshot of the store, and
+        runs a graph with its units. (A graph without a golden set has only its build checked, and
+        its HEAD can stay.)"""
+        runs = part != "units" or (m.snapshot == self.snapshot and m.corpus in UNIT_GOLD)
         if isinstance(m, GraphManifest) and m.units_id is not None:
             units = handles.units_manifest(self.path, m.units_id)
             runs = units is not None and units.snapshot == m.snapshot
-        note = "the gate needs a current ACL snapshot (adr acl sync)" if part == "units" and runs \
-            else ""
+        note = ""
+        if not runs or (part == "graph" and m.corpus not in _GRAPH_GOLD):
+            note = _NOT_COMPARED
+        elif part == "units":
+            note = "the gate needs a current ACL snapshot (adr acl sync)"
         return _Repair(() if runs else (self.path / part / "HEAD",),
                        self.derive_first(m) + _commands(part, m, first=not runs), note, builds=part)
 
@@ -247,10 +257,10 @@ class _Reading:
             else:
                 m = _manifest(self.path, part, id_)
                 away += self.altered(part, id_, m)
-        note = "" if m is not None else {
-            "tables": "with --with-extraction if the build in use had the extraction tables",
-            "units": "with --with-passes and the model passes of the build in use, if it had any",
-            "graph": ""}[part]
+        note = _NOT_COMPARED + ("" if m is not None else {
+            "tables": "; with --with-extraction if the build in use had the extraction tables",
+            "units": "; with --with-passes and the model passes of the build in use, if it had any",
+            "graph": ""}[part])
         return _Repair(tuple(p for p in away if p.exists()),
                        self.derive_first(m) + _commands(part, m, first=True), note, builds=part)
 

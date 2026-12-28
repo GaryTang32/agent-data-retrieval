@@ -14,18 +14,20 @@ from types import SimpleNamespace
 
 import pytest
 
+from adr_eval import phase4
 from adr_eval.cache import Cache
 from adr_eval.golden import graph as golden_graph
-from adr_eval.golden.units import ProcedureItem
+from adr_eval.golden.units import PROCEDURE_CORPORA, ProcedureItem
 from adr_eval.llm import CachedStubClient
 from adr_eval.models import GoldenItem, Provenance, load_items
 from adr_eval.probes import curation_faults as cf
+from adr_eval.runner import RunError
 from adr_store import acl, cli, tools
 from adr_store import applicability as ap
 from adr_store.curation import config as cc
 from adr_store.curation import model as cm
 from adr_store.curation import state as cs
-from adr_store.curation.checks import CHECKS, STEWARD_ONLY, AuditCtx, load_audit_ctx
+from adr_store.curation.checks import CHECKS, STEWARD_ONLY, AuditCtx, load_audit_ctx, parts
 from adr_store.curation.checks.parts import stale_parts
 from adr_store.curation.state import serving
 from adr_store.graph.overlay import load_graph_manifest
@@ -39,6 +41,7 @@ from adr_store.units.build import span_problems
 from adr_store.units.contracts import load_unit_contracts, validate_unit
 from adr_store.units.envelope import text_sha256
 from tests.store import curation_fixtures as cx
+from tests.store import graph_fixtures as gf
 from tests.store import units_fixtures as uf
 from tests.store.tables_fixtures import fr_doc
 from tests.store.test_curation_checks_a import audit, envelope, names, tree
@@ -478,6 +481,7 @@ def test_a_tables_report_that_cannot_be_read_is_refused(fault, store_copy):
 
 # -- stale_part ------------------------------------------------------------------------------------
 
+NOT_COMPARED = "the new build is then promoted without a comparison with the old one"
 BUILT = {"tables": "adr tables build", "units": "adr units build", "graph": "adr graph build",
          "index": "adr index STORE --system p1-struct", "curation": "adr curate apply",
          "applicability": "adr applicability derive"}
@@ -570,18 +574,21 @@ def test_a_part_that_was_never_built_is_not_stale(gov_store_copy):
     assert "adr tables build" in f.detail
 
 
-@pytest.mark.parametrize("part", ["tables", "units"])
-def test_the_named_repair_of_a_head_that_is_gone_builds_that_part(part, gov_store_copy, procedures,
-                                                                  capsys, tmp_path):
+@pytest.mark.parametrize("corpus,part", [
+    ("gov", "tables"), ("gov", "units"), ("research", "tables"), ("research", "units"),
+    ("bench", "units")])
+def test_the_named_repair_of_a_head_that_is_gone_builds_that_part(corpus, part, store_copy,
+                                                                  procedures, capsys, tmp_path):
     """Not the parts built from it: the graph has no build without units."""
-    (gov_store_copy / part / "HEAD").unlink()
-    found = stale_parts(gov_store_copy)
+    path = store_copy(corpus)
+    (path / part / "HEAD").unlink()
+    found = stale_parts(path)
     assert {f.subject["part"] for f in found} == {"tables": {"units", "graph"},
                                                   "units": {"graph"}}[part]
     assert all(f"adr {part} build" in f.detail and "after the repair" not in f.detail
-               for f in found)
-    repair(gov_store_copy, found[0], capsys, tmp_path / "away")
-    assert stale_parts(gov_store_copy) == []
+               and NOT_COMPARED in f.detail for f in found)
+    repair(path, found[0], capsys, tmp_path / "away")
+    assert stale_parts(path) == []
 
 
 def test_units_built_beside_the_tables_of_another_corpus_are_not_stale(gov_store_copy):
@@ -721,9 +728,6 @@ def files_read(path) -> dict[str, Path]:
     build = path / "graph" / "builds" / ids.graph
     files = {
         "store HEAD": path / "HEAD", "snapshot": path / "snapshots" / f"{snapshot}.json",
-        "tables HEAD": path / "tables" / "HEAD",
-        "tables": path / "tables" / snapshot / f"tables-{tables[:16]}.json",
-        "table": path / "tables" / snapshot / to.load_manifest(path, tables).tables[0].file,
         "units HEAD": path / "units" / "HEAD",
         "units": path / "units" / snapshot / f"units-{ids.units[:16]}.json",
         "unit file": path / "units" / snapshot / uo.load_units_manifest(
@@ -733,6 +737,11 @@ def files_read(path) -> dict[str, Path]:
         "active index": path / "index" / "active.json", "index": path / "index" / index
         / "meta.json",
         "overlay": ap.overlay_path(path, snapshot)}
+    if tables is not None:                      # bench has none
+        files |= {
+            "tables HEAD": path / "tables" / "HEAD",
+            "tables": path / "tables" / snapshot / f"tables-{tables[:16]}.json",
+            "table": path / "tables" / snapshot / to.load_manifest(path, tables).tables[0].file}
     return files if ids.curation is None else files | {
         "curated overlay": cs.curated_overlay_path(path, snapshot, ids.curation),
         "curation HEAD": path / "curation" / "HEAD", "set": cs.set_path(path, ids.curation),
@@ -771,7 +780,7 @@ def damaged(file: Path, fault: str):
 def test_the_files_of_a_store_are_all_listed(gov_store_copy, monkeypatch):
     curated(gov_store_copy)
     files = files_read(gov_store_copy)
-    assert list(files) == FILES
+    assert sorted(files) == sorted(FILES)
     real, read = Path.open, set()
 
     def spy(self, *args, **kw):
@@ -944,13 +953,15 @@ def procedures(audited_stores, monkeypatch):
 
 
 @pytest.mark.parametrize("fault", ["truncated", "missing", "a directory"])
-@pytest.mark.parametrize("file,part", [
-    ("tables", "tables"), ("table", "tables"), ("units", "units"), ("unit file", "units"),
-    ("graph", "graph"), ("shard", "graph"), ("index", "index"), ("overlay", "applicability")])
-def test_the_named_repair_of_a_damaged_file_repairs_it(file, part, fault, gov_store_copy,
+@pytest.mark.parametrize("corpus,file,part", [
+    ("gov", "tables", "tables"), ("gov", "table", "tables"), ("gov", "index", "index"),
+    ("gov", "overlay", "applicability"), *(
+        (c, *fp) for c in CORPORA for fp in [("units", "units"), ("unit file", "units"),
+                                             ("graph", "graph"), ("shard", "graph")])])
+def test_the_named_repair_of_a_damaged_file_repairs_it(corpus, file, part, fault, store_copy,
                                                        procedures, capsys, tmp_path):
     """The rebuild has the id of the build it replaces, so nothing else is to do."""
-    path = gov_store_copy
+    path = store_copy(corpus)
     f = files_read(path)[file]
     kept = f.read_bytes()
     f.unlink()
@@ -962,59 +973,89 @@ def test_the_named_repair_of_a_damaged_file_repairs_it(file, part, fault, gov_st
     assert found.subject["part"] == part
     away = [path / n for n in re.findall(r"`([^`]+)`", found.detail) if not n.startswith("adr ")]
     assert fault == "missing" or any(f.is_relative_to(a) for a in away)
-    if file == "units":                         # which passes it had is not known any more
+    assert (NOT_COMPARED in found.detail) == (part in ("tables", "units", "graph"))
+    # which passes the units had is not known any more (those of research had none)
+    if file == "units" and corpus != "research":
         found = with_passes(found)
     repair(path, found, capsys, tmp_path / "away")
     assert stale_parts(path) == []
 
 
 @pytest.mark.parametrize("fault", ["empty", "wrong shape", "a directory", "gone build"])
-@pytest.mark.parametrize("part", ["tables", "units", "graph"])
-def test_the_named_repair_of_a_damaged_head_repairs_it(part, fault, gov_store_copy, procedures,
-                                                       capsys, tmp_path):
-    head = gov_store_copy / part / "HEAD"
+@pytest.mark.parametrize("corpus,part", [
+    ("gov", "tables"), *((c, p) for c in CORPORA for p in ("units", "graph"))])
+def test_the_named_repair_of_a_damaged_head_repairs_it(corpus, part, fault, store_copy,
+                                                       procedures, capsys, tmp_path):
+    path = store_copy(corpus)
+    head = path / part / "HEAD"
     head.unlink()
     if fault == "a directory":
         head.mkdir()
     else:
         head.write_text({"empty": "", "wrong shape": "[]\n", "gone build": "0" * 64}[fault])
-    found, = stale_parts(gov_store_copy)
-    if part == "units":
+    found, = stale_parts(path)
+    assert NOT_COMPARED in found.detail
+    if part == "units" and corpus != "research":
         found = with_passes(found)
-    repair(gov_store_copy, found, capsys, tmp_path / "away")
-    assert stale_parts(gov_store_copy) == []
+    repair(path, found, capsys, tmp_path / "away")
+    assert stale_parts(path) == []
 
 
-def gold_of(path, part: str) -> None:
-    """One gold case for the gate of the part: a gate compares a build with a HEAD on no less."""
-    (path.parent / "gold").mkdir(exist_ok=True)
-    text = ""
-    if part == "units":
-        text = ProcedureItem(
-            id="gov-procedures-001", corpus="gov-procedures", snapshot="s", question="a notice",
+def procedure_item(corpus: str) -> str:
+    return ProcedureItem(
+            id=f"{corpus}-001", corpus=corpus, snapshot="s", question="a notice",
             gold="IRM 1.1", evidence=[], split="dev", status="auto_verified",
             provenance=Provenance(model="m", prompt_hash="p", seed=1,
                                   created=datetime(2026, 12, 28, tzinfo=UTC))
             ).model_dump_json() + "\n"
-    elif part == "graph":
-        directory = golden_graph.graph_dir("gov")       # `--gold gov-graph`, redirected in tests
+
+
+GRAPH_TEMPLATE = {
+    "gov": ("amends_between", {"part": "117", "start": "2020-01-01", "end": "2026-12-01"},
+            "fr_document"),
+    "research": ("author_venues", {"author": "A"}, "venue")}
+
+
+def gold_of(path, corpus: str, part: str) -> None:
+    """One gold case for the gate of the part, where the corpus has a golden set: a gate compares
+    a build with a HEAD on no less."""
+    (path.parent / "gold").mkdir(exist_ok=True)
+    text = ""
+    if part == "units" and corpus in parts.UNIT_GOLD:
+        text = procedure_item(f"{corpus}-procedures")
+    elif part == "graph" and corpus in GRAPH_TEMPLATE:
+        template, params, answer = GRAPH_TEMPLATE[corpus]
+        directory = golden_graph.graph_dir(corpus)      # `--gold gov-graph`, redirected in tests
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "items.jsonl").write_text(golden_graph.GraphItem(
-            item_id="gov-graph-001", corpus="gov", template="amends_between",
-            params={"part": "117", "start": "2020-01-01", "end": "2026-12-01"}, question="q",
-            answer_type="fr_document", gold_ids=[], gold_evidence=[], as_of=None, split="dev",
-            prompt_version="p").model_dump_json() + "\n")
+            item_id=f"{corpus}-graph-001", corpus=corpus, template=template, params=params,
+            question="q", answer_type=answer, gold_ids=[], gold_evidence=[], as_of=None,
+            split="dev", prompt_version="p").model_dump_json() + "\n")
     (path.parent / "gold" / "items.jsonl").write_text(text)
 
 
-def repair_all(path, capsys, away: Path) -> list[str]:
-    """Do what the findings say, one part at a time, in the order they give; the parts."""
-    order, done = ["applicability", "tables", "units", "index", "graph"], []
+def test_the_corpora_with_unit_gold_are_those_the_gate_takes(tmp_path):
+    """`parts.UNIT_GOLD` is written out again, since adr_store does not read adr_eval."""
+    (tmp_path / "items.jsonl").write_text(
+        "".join(procedure_item(c) for c in PROCEDURE_CORPORA))
+    assert {c.payload["corpus"].split("-")[0] for c in phase4.gold_cases(tmp_path)} == set(
+        parts.UNIT_GOLD)
+    for corpus in ("research-rules", "research-procedures", "research"):
+        (tmp_path / "items.jsonl").write_text(json.dumps({"corpus": corpus}) + "\n")
+        with pytest.raises(RunError, match="not a unit gold case"):
+            phase4.gold_cases(tmp_path)
+
+
+def repair_all(path, corpus: str, capsys, away: Path) -> dict[str, bool]:
+    """Do what the findings say, one part at a time, in the order they give; for each part, whether
+    the detail says that the new build is not compared with the old one."""
+    order, done = ["applicability", "tables", "units", "index", "graph"], {}
     while found := stale_parts(path):
         f = min(found, key=lambda f: order.index(f.subject["part"]))
-        done.append(f.subject["part"])
-        assert len(done) < 8, f.detail
-        gold_of(path, done[-1])
+        part = f.subject["part"]
+        assert part not in done, f.detail
+        done[part] = NOT_COMPARED in f.detail
+        gold_of(path, corpus, part)
         if "adr units gate" in f.detail and "--gold" in f.detail:
             assert "the gate needs a current ACL snapshot (adr acl sync)" in f.detail
             acl.sync(path)
@@ -1022,28 +1063,49 @@ def repair_all(path, capsys, away: Path) -> list[str]:
     return done
 
 
-def test_the_named_repairs_after_an_ingest_make_the_store_whole(gov_store_copy, procedures, capsys,
-                                                                tmp_path):
+INGESTED = {"gov": lambda: fr_doc("2026-09999"),
+            "research": lambda: gf.md_doc(b"# New notes\n\nA text.\n",
+                                          "file://research_notes/new.md"),
+            "bench": lambda: cx._bench_glossary("upper", 9)}
+
+
+@pytest.mark.parametrize("corpus", CORPORA)
+def test_the_named_repairs_after_an_ingest_make_the_store_whole(corpus, store_copy, procedures,
+                                                                capsys, tmp_path):
     """Its validity too: the new snapshot has no applicability overlay until one is derived, and
     tables and units are built without one when there is none."""
-    store = Store.open(gov_store_copy)
-    before = uo.load_units_manifest(gov_store_copy, serving(gov_store_copy).units)
+    path = store_copy(corpus)
+    store = Store.open(path)
+    before = uo.load_units_manifest(path, serving(path).units)
     assert before.applicability is not None
-    store.add(*fr_doc("2026-09999"))
+    store.add(*INGESTED[corpus]())
     after = store.commit()
-    assert repair_all(gov_store_copy, capsys, tmp_path / "away") == [
-        "tables", "units", "index", "graph"]
-    units = uo.load_units_manifest(gov_store_copy, serving(gov_store_copy).units)
+    # units of another snapshot cannot be asked, and there is no graph gold of bench
+    not_compared = {"tables": False, "units": True, "index": False, "graph": corpus == "bench"}
+    if corpus == "bench":
+        del not_compared["tables"]
+    assert repair_all(path, corpus, capsys, tmp_path / "away") == not_compared
+    units = uo.load_units_manifest(path, serving(path).units)
     assert units.snapshot == after and units.applicability is not None
-    assert load_audit_ctx(gov_store_copy, docs=None, as_of=cf.AS_OF).envelopes
+    assert load_audit_ctx(path, docs=None, as_of=cf.AS_OF).envelopes
 
 
-@pytest.mark.parametrize("kind", [k for k in cf.STALE if k != "tables-snapshot"])
-def test_the_named_repair_of_a_stale_part_repairs_it(kind, gov_store_copy, procedures, capsys,
+@pytest.mark.parametrize("corpus", CORPORA)
+@pytest.mark.parametrize("kind", cf.STALE)
+def test_the_named_repair_of_a_stale_part_repairs_it(kind, corpus, store_copy, procedures, capsys,
                                                      tmp_path):
-    """(The tables gate reads the overlay of the old snapshot, which `make_stale` makes up.)"""
-    cf.make_stale(gov_store_copy, [kind], SEED)
-    assert repair_all(gov_store_copy, capsys, tmp_path / "away")[0] == kind.split("-")[0]
+    if (kind, corpus) in {("tables-snapshot", "gov"), ("tables-snapshot", "bench")}:
+        return      # its gate reads an overlay that `make_stale` makes up; bench has no tables
+    path = store_copy(corpus)
+    cf.make_stale(path, [kind], SEED)
+    not_compared = {
+        "tables-snapshot": False, "index-snapshot": False,
+        "units-snapshot": True,             # not at the snapshot of the store
+        "units-tables": corpus == "research",               # no golden set
+        "graph-snapshot": True, "graph-units": True,        # its units are not its own, or gone
+        "graph-tables": corpus == "bench"}[kind]            # no golden set
+    done = repair_all(path, corpus, capsys, tmp_path / "away")
+    assert next(iter(done.items())) == (kind.split("-")[0], not_compared)
 
 
 @pytest.mark.parametrize("fault", ["snapshot", "own record", "fingerprint"])
