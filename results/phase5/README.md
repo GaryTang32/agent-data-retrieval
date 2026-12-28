@@ -22,8 +22,10 @@ Every interval is the paired 95% bootstrap (10,000 resamples, seed 20261108), la
 `verdicts.json` holds the verdicts as computed.
 
 Points that need care when reading these numbers:
-- **The graph arm loses in both strata.** It is lower on the questions that fit its reply cap as
-  well as on those that do not, so the cap does not explain the gap ([G](#k2-and-l1-comparison-g)).
+- **The reply cap is not the whole explanation for the graph arm's loss, but it is part of it.** The
+  gap remains on the questions an ideal plan can answer within the cap; the cap still cost items
+  there ([G](#k2-and-l1-comparison-g)).
+- **Most of the graph arm's loss is on gov** ([by corpus](#by-corpus-and-stratum)).
 - **The harness changed once after the freeze**, prompted by a test item, when both G runs were
   complete and one N arm was partly done ([departures](#departures)).
 - **The gold and the graph read the same sources** ([circularity](#circularity)).
@@ -38,7 +40,7 @@ named.
 | # | Result | Number |
 |---|---|---|
 | T1 | Pass | All 3 graphs rebuild in a fresh process to the same graph id and the same bytes, with the same lint report and community caches |
-| T2 | Pass | All 4 agent test runs replay identically at 0 calls (138, 138, 75 and 75 items). All 35 test retrieval runs give the same rows and summaries when run again; only run times and ACL sync stamps differ. The probe sets were identical in Task 14 |
+| T2 | Pass | All 4 agent test runs replay identically at 0 calls (138, 138, 75 and 75 items). N tree does so only with `config/graph/layers.json` as of `4d26f4c`, because the layers are now off ([limits](#limits)). All 35 test retrieval runs give the same rows and summaries when run again; only run times and ACL sync stamps differ. The probe sets were identical in Task 14 |
 | T3 | Pass | Graph checks pass on every node and edge (closed vocabulary, domain, range, ids). Every stored span lies inside its document: 63,154 node spans and 180,258 edge spans. All 25,728 page claims equal the stored text. Document and section nodes carry no separate evidence; they are places in a document themselves ([`t3-t4-real-stores.json`](run-summaries/t3-t4-real-stores.json)) |
 | T4 | Pass | Every edge has valid time or `no_valid_time`. 33 of 33 `as_of` probes over the 7 gov chains return the version in force. No edge of the real graphs has been invalidated yet, so keeping invalidated edges is shown on fixtures only |
 | T5 | Pass | Median share of rows recomputed for a 1% edit: gov 0.04%, research 0.23%, bench 0.85% (bar 3%). Maximum: 9.68%, 0.42%, 1.33%. Local, and identical to a full build, in all 30 draws |
@@ -78,7 +80,28 @@ three tool calls each, leaving the third reply for the answer. Otherwise it is `
 | `within_caps` | 64 | 0.844 → 0.531 | −0.312 [−0.438, −0.188] | 23,968 → 17,574 (0.73×) |
 | `cap_bound` | 74 | 0.649 → 0.324 | −0.324 [−0.473, −0.176] | 26,075 → 17,795 (0.68×) |
 
-The gap is about the same in both, so the cap does not explain it.
+The gap remains on items an ideal plan can answer within the cap, so the cap is not the whole
+explanation. It still cost items there: `within_caps` says that a plan exists that fits, not that
+the agent had replies to spare. Every item, exact or not, used all 3 replies. Of the 30
+`within_caps` misses, 9 were cut short on a route that takes one hop per reply:
+- 5 `docket_predecessor` items had found the docket but never listed its documents.
+- 2 more listed them with their last reply, which left none for the answer.
+- 2 `author_venues` items had found the author's paper but never looked up its venue.
+
+#### By corpus and stratum
+
+The similar pooled gaps hide a difference between the corpora. **This split is descriptive: it was
+looked at after the results and changes no verdict.**
+
+| Corpus | Stratum | Items | Exact, flat → graph | Difference |
+|---|---|---|---|---|
+| gov | `within_caps` | 41 | 31 → 13 | −0.439 [−0.610, −0.268] |
+| gov | `cap_bound` | 39 | 27 → 11 | −0.410 [−0.615, −0.205] |
+| research | `within_caps` | 23 | 23 → 21 | −0.087 [−0.217, 0.000] |
+| research | `cap_bound` | 35 | 21 → 13 | −0.229 [−0.457, 0.000] |
+
+On gov the gap is large in both strata. On research it is small where a plan fits the cap and
+larger where none does, but both research intervals reach 0.
 
 By template, exact answers (flat → graph):
 
@@ -93,10 +116,18 @@ By template, exact answers (flat → graph):
 | asof_cites | 14 | 10 | 3 | | | | |
 | agency_part | 11 | 9 | 5 | | | | |
 
-K0 shows the graph holds every one of these answers, so the loss is in using the tools. One visible
-cause on the citation templates: all 3,334 `cites` edges of the gov graph join paragraphs, so an
-agent that asks a section for its `cites` edges is told there are none. How many misses this
-explains was not measured.
+K0 shows the graph holds every one of these answers, so the loss lies between the graph and the
+answer: the shape of the tools, their defaults, the reply cap and the agent's use of them. Two
+causes are visible in the transcripts:
+- **Sections have no `cites` edges.** All 3,334 `cites` edges of the gov graph join paragraphs, so
+  an agent that asks a section for them is told there are none. **28 of the 80 misses** met that
+  empty answer, 15 of them `within_caps`. So did 4 items that were answered exactly.
+- **Ended edges are hidden by default.** The edges of a temporary rule end when the rule does, and
+  the tools show ended edges only when asked (`include_superseded`, or an `as_of` date while the
+  rule was in force). 4 misses were told that a document has "no edges" for this reason: 3 of the
+  10 `docket_predecessor` items and 1 `waterway_sections` item.
+
+Meeting a cause does not prove that it alone produced the miss.
 
 ### Unreadable replies
 
@@ -116,7 +147,12 @@ with an `answer`, so these items count as unanswered. G was not re-tuned or re-r
 (a) is a bound that favours the graph arm, not an estimate. Even there K2 fails (0.674 < 0.90) and
 L1 is dropped, although that gap could be chance. (b) scores 34 graph items and 16 flat items; 6
 become exact in each arm and the difference does not move. One item per arm held more than one list
-and was left out; taking its last list changes nothing. Per-stratum figures are in
+and was left out; taking its last list changes nothing.
+
+(b) is not recovered retrieval. By a keyword match on the final reply ("from memory", "guess", "I
+recall"), 5 of the 6 graph answers that become exact and 4 of the 6 flat ones say that at least
+part of the answer came from memory or a guess. So do 4 of the graph arm's 58 measured exact
+answers, and none of the flat arm's 102. Per-stratum figures are in
 [`posthoc-G-unreadable-sensitivity.json`](run-summaries/posthoc-G-unreadable-sensitivity.json).
 
 ## L4: comparison N
@@ -247,7 +283,10 @@ replies, in the order of the table).
     now follows FILE, and the MCP probes pass their switches on. Tests of dropped layers now turn
     the layers on themselves, and one test holds `layers.json` to `verdicts.json`. No measured
     number depends on this.
-11. **research-graph has 58 test items**, not the "about 64" of the spec.
+11. **N1 and F1 reached the L4 verdict by hand.** The local evidence file given to
+    `adr-eval p5-verdicts` states both as true. The values were copied from the pass flags in
+    `realdata.json`, whose facet detail is in `facets.json`; the command read neither file itself.
+12. **research-graph has 58 test items**, not the "about 64" of the spec.
 
 ## Known parser and alias limits
 
