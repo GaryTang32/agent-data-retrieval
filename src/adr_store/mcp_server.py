@@ -1359,6 +1359,8 @@ def serve(store_path: Path, caller: str | None, emb_cache: Path | None = None, *
     if caller is None:
         print(f"error: {NO_CALLER}", file=sys.stderr)
         return 2
+    if layers is not None:      # the tree's pages and communities follow the same file
+        tg.LAYERS_PATH = Path(layers)
     try:
         switches = load_layers(LAYERS_PATH if layers is None else layers)
         server = build_server(store_path, caller, emb_cache=emb_cache, layers=switches,
@@ -1381,7 +1383,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("--layers", type=Path, default=None, metavar="FILE",
                    help="the Phase 5 layer switches (default config/graph/layers.json): the "
                         "graph tools are served while graph_tools is on, related while ppr "
-                        "is on too, browse while tree is on")
+                        "is on too, browse while tree is on, its pages and "
+                        "communities while those are on")
     p.add_argument("--all-layers", action="store_true",
                    help="serve every graph tool whatever the layer switches say (probes)")
 

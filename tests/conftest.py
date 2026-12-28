@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -11,6 +12,24 @@ from adr_eval.models import (
     ManifestDoc,
     Provenance,
 )
+
+
+@pytest.fixture(scope="module")
+def layers_on(tmp_path_factory):
+    """Every Phase 5 layer on, whatever the shipped `config/graph/layers.json` says: the tests
+    of a dropped layer's code (ruling P21) still run it. The tree reads the switches when it is
+    built, so its cache is dropped on both sides."""
+    from adr_store import tools_graph as tg
+    from adr_store.graph import tree
+
+    path = tmp_path_factory.mktemp("layers") / "layers.json"
+    path.write_text(json.dumps(dict.fromkeys(tg.LAYER_NAMES, "on")), encoding="utf-8")
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(tg, "LAYERS_PATH", path)
+        tree._TREES.clear()
+        yield path
+    tree._TREES.clear()
+
 
 DOC_A = ManifestDoc(
     doc_id="a",

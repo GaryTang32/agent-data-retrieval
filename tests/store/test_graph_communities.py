@@ -42,6 +42,8 @@ from tests.store.graph_fixtures import DOC_FR2, make_gov_graph_store  # noqa: E4
 from tests.store.tables_fixtures import T0  # noqa: E402
 from tests.test_phase5 import graph_store, p5  # noqa: E402, F401  (fixtures)
 
+pytestmark = pytest.mark.usefixtures("layers_on")     # layer code, shipped off or not (P21)
+
 NOW = T0 + timedelta(minutes=1)
 AUDITOR = "user:auditor"
 REPO = Path(__file__).parents[2]

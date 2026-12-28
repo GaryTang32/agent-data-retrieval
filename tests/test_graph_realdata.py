@@ -97,6 +97,18 @@ def adr(*args: str) -> subprocess.CompletedProcess:
                           env={**os.environ, "PYTHONHASHSEED": "random", "HF_HUB_OFFLINE": "1"})
 
 
+def adr_layers_on(layers: Path, *args: str) -> subprocess.CompletedProcess:
+    """`adr` with every Phase 5 layer on, whatever the shipped switches say (ruling P21)."""
+    from adr_store.tools_graph import LAYER_NAMES
+
+    layers.write_text(json.dumps(dict.fromkeys(LAYER_NAMES, "on")), encoding="utf-8")
+    code = ("import sys; from pathlib import Path; from adr_store import cli, tools_graph; "
+            "tools_graph.LAYERS_PATH = Path(sys.argv[1]); sys.exit(cli.main(sys.argv[2:]))")
+    return subprocess.run([sys.executable, "-c", code, str(layers), *args], capture_output=True,
+                          text=True, check=True, cwd=REPO,
+                          env={**os.environ, "PYTHONHASHSEED": "random", "HF_HUB_OFFLINE": "1"})
+
+
 def files(root: Path) -> dict[str, bytes]:
     return {p.relative_to(root).as_posix(): p.read_bytes()
             for p in sorted(root.rglob("*")) if p.is_file()}
@@ -160,8 +172,9 @@ def test_a_fresh_process_rebuilds_the_same_graph_lint_and_communities(corpus, tm
     """T1: in a scratch copy without the store's graph (only the earlier builds of graph/HEAD's
     chain, its parent as graph/HEAD: a build's id names its parent and sequence number),
     `adr graph build` in a fresh process gives graph/HEAD's id and files byte for byte; `adr
-    graph lint` there (which computes the community caches) gives the store's lint report and
-    community caches byte for byte; N1 holds in every view."""
+    graph lint` there with every layer on (which computes the community caches) gives the store's
+    lint report and community caches byte for byte; N1 holds in every view, and with the shipped
+    switches too."""
     import shutil
 
     path = store_path(corpus)
@@ -179,14 +192,19 @@ def test_a_fresh_process_rebuilds_the_same_graph_lint_and_communities(corpus, tm
     rel = Path("graph") / "builds" / head
     assert files(copy / rel) == files(path / rel)
     (copy / "graph" / "HEAD").write_text(head + "\n", encoding="ascii")
-    report = adr("graph", "lint", "--store", str(copy), "--json").stdout
-    assert report == adr("graph", "lint", "--store", str(path), "--json").stdout
-    lint = json.loads(report)
-    assert lint["ok"] and len(lint["views"]) == 20
-    for v in lint["views"]:
-        assert v["graph"] == head and v["max_page_bytes"] <= INDEX_LIMIT
-        assert v["max_level"] <= MAX_DEPTH and v["reachable"] == v["documents"]
-        assert v["broken_links"] == v["hidden_titles"] == v["oversized"] == 0
+    # with every layer on (the tree as measured, its community caches computed), then with the
+    # shipped switches (the tree as served)
+    layers = tmp_path / "layers.json"
+    report = adr_layers_on(layers, "graph", "lint", "--store", str(copy), "--json").stdout
+    assert report == adr_layers_on(layers, "graph", "lint", "--store", str(path),
+                                   "--json").stdout
+    for text in (report, adr("graph", "lint", "--store", str(copy), "--json").stdout):
+        lint = json.loads(text)
+        assert lint["ok"] and len(lint["views"]) == 20
+        for v in lint["views"]:
+            assert v["graph"] == head and v["max_page_bytes"] <= INDEX_LIMIT
+            assert v["max_level"] <= MAX_DEPTH and v["reachable"] == v["documents"]
+            assert v["broken_links"] == v["hidden_titles"] == v["oversized"] == 0
     mine = files(copy / "graph" / "communities")
     assert mine and all(files(path / "graph" / "communities").get(k) == b
                         for k, b in mine.items())

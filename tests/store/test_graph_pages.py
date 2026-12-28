@@ -46,6 +46,8 @@ from tests.store.graph_fixtures import (
 from tests.store.tables_fixtures import T0
 from tests.test_phase5 import graph_store, p5  # noqa: F401  (fixtures)
 
+pytestmark = pytest.mark.usefixtures("layers_on")     # layer code, shipped off or not (P21)
+
 NOW = T0 + timedelta(minutes=1)
 AUDITOR = "user:auditor"
 

@@ -35,6 +35,8 @@ from adr_store.graph.overlay import (
 from tests.store.graph_fixtures import DOC_FR1, DOC_FR2, DOC_FR3, make_gov_graph_store
 from tests.store.tables_fixtures import T0
 
+pytestmark = pytest.mark.usefixtures("layers_on")     # layer code, shipped off or not (P21)
+
 NOW = T0 + timedelta(minutes=1)
 N_LEAK = 60             # a multiple of the five tools
 N_EQUIVALENCE = 105     # a multiple of 7 views times 5 tools

@@ -1950,7 +1950,8 @@ def run_graph_mcp(store_path: Path, *, n: int = N_MCP, seed: int = SEED5, n_leak
 
         def make_server(caller):    # its community caches go to the scratch directory too
             return mcp_client.McpTools(store_path, caller, emb_cache=cache, cwd=REPO_ROOT,
-                                       env=server_env, timeout=timeout, all_layers=True)
+                                       env=server_env, timeout=timeout, all_layers=True,
+                                       layers=tg.LAYERS_PATH)
 
     log = log_path(store_path)
     offset, calls0 = log_size(log), graph_calls(log)
