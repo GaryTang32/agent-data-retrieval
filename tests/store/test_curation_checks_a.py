@@ -176,9 +176,12 @@ def test_planting_in_a_scratch_copy_leaves_its_source_as_it_was(audited_stores, 
     assert path == tmp_path / "copy"
     copied = tree(path)
     assert {k: v for k, v in copied.items() if k != cf.MARKER} == before
-    assert json.loads((path / cf.MARKER).read_bytes()) == {"scratch_copy_of": str(source)}
+    assert json.loads((path / cf.MARKER).read_bytes()) == {
+        "path": str(path.resolve()), "scratch_copy_of": str(source.resolve())}
     # existing files are replaced, never written into: not even hard links carry a change over
     linked = shutil.copytree(path, tmp_path / "linked", copy_function=os.link)
+    (linked / cf.MARKER).unlink()
+    (linked / cf.MARKER).write_text(json.dumps({"path": str(linked.resolve())}))
     for c in CHECKS_A:
         cf.plant(linked, c, 1, SEED)
         cf.near_misses(linked, c, 1, SEED)
@@ -216,6 +219,38 @@ def test_a_store_that_is_not_a_scratch_copy_is_refused(writer, gov_store_copy):
     with pytest.raises(ValueError, match="not a scratch copy"):
         WRITERS[writer](gov_store_copy)
     assert tree(gov_store_copy) == before
+
+
+@pytest.mark.parametrize("marker", ["another copy's", "no path", "not JSON", "a list"])
+@pytest.mark.parametrize("writer", WRITERS)
+def test_a_marker_that_does_not_name_the_store_it_is_in_is_refused(writer, marker, store_copy,
+                                                                  audited_stores, tmp_path):
+    path = tmp_path / "live"
+    shutil.copytree(audited_stores("gov").path, path)
+    if marker == "another copy's":
+        shutil.copy(store_copy("gov") / cf.MARKER, path / cf.MARKER)
+    else:
+        (path / cf.MARKER).write_text(
+            {"no path": '{"scratch_copy_of": "/x"}', "not JSON": "{", "a list": "[]"}[marker])
+    before = tree(path)
+    with pytest.raises(ValueError, match="not a scratch copy"):
+        WRITERS[writer](path)
+    assert tree(path) == before
+
+
+def test_a_copy_of_a_copy_that_was_cut_short_has_no_marker(gov_store_copy, tmp_path,
+                                                           monkeypatch):
+    def stop(*a, **k):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(cf, "write_atomic", stop)         # stopped after the last file was copied
+        with pytest.raises(KeyboardInterrupt):
+            cf.scratch_copy(gov_store_copy, tmp_path / "cut")
+    assert (tmp_path / "cut" / "HEAD").is_file()
+    assert not (tmp_path / "cut" / cf.MARKER).exists()
+    whole = cf.scratch_copy(gov_store_copy, tmp_path / "whole")
+    assert len(cf.plant(whole, "review_overdue", 1, SEED)) == 1
 
 
 @pytest.mark.parametrize("part", ["units", "graph/HEAD", "docs"])

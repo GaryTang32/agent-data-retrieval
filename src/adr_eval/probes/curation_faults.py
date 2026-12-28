@@ -17,8 +17,9 @@ the graph's shards keep describing the store the copy was made from. Existing fi
 never written into.
 
 **Only a scratch copy is written to.** `scratch_copy` marks what it makes with a file `MARKER` that
-names the source; every function that writes refuses a store without it, and one with a link that
-leads out of it.
+names the source and the copy itself; every function that writes refuses a store without it, one
+whose marker names another path (a marker that was copied along with a store, or a copy that was
+moved), and one with a link that leads out of it.
 
 **Draws** are seeded, and no target is drawn twice in one call. A target at fault is never drawn
 again, neither by a second `plant` nor by `near_misses`; so on one copy call `plant` first.
@@ -55,7 +56,7 @@ from adr_store.units import overlay as units_overlay
 from adr_store.units.envelope import Unit, _rehashed, link_versions
 
 AS_OF = date(2026, 12, 28)
-MARKER = "scratch-copy.json"        # in the root of a scratch copy: the store it was made from
+MARKER = "scratch-copy.json"        # in the root of a scratch copy: its path and its source's
 
 _CORPORA: dict[Check, tuple[str, ...]] = {
     "dead_reference": ("gov",),
@@ -90,25 +91,36 @@ def can_hold(corpus: str, check: Check) -> bool:
 
 def scratch_copy(src: Path, dst: Path) -> Path:
     """Copy the store `src` to `dst`, which must not exist, and mark it as a scratch copy. Links
-    are followed, so the copy shares nothing with its source. The marker is written last: a copy
-    that was cut short is refused like any other store."""
+    are followed, so the copy shares nothing with its source. The marker is written last, and a
+    marker of the source is left out: a copy that was cut short has none and is refused like any
+    other store."""
     src, dst = Path(src), Path(dst)
     if dst.resolve().is_relative_to(src.resolve()):
         raise ValueError(f"{dst} is inside the store it would be a copy of")
-    shutil.copytree(src, dst)
-    write_atomic(dst / MARKER, (json.dumps({"scratch_copy_of": str(src.resolve())})
-                                + "\n").encode("utf-8"))
+    shutil.copytree(src, dst, ignore=lambda directory, names: [
+        MARKER] if Path(directory) == src and MARKER in names else [])
+    write_atomic(dst / MARKER, (json.dumps({
+        "path": str(dst.resolve()), "scratch_copy_of": str(src.resolve())}) + "\n").encode("utf-8"))
     return dst
+
+
+def _marked_path(store_path: Path) -> str | None:
+    """The path that the store's marker gives as its own; None without a (readable) marker."""
+    try:
+        marker = json.loads((store_path / MARKER).read_bytes())
+    except (OSError, ValueError):
+        return None
+    return marker.get("path") if isinstance(marker, dict) else None
 
 
 def _scratch(path: Path) -> Path:
     """`path`, refused (ValueError) unless it is a scratch copy with nothing outside it and no
     decision set in force."""
     path = Path(path)
-    if not (path / MARKER).is_file():
-        raise ValueError(f"{path} is not a scratch copy (it has no {MARKER}); faults are planted "
-                         f"only in one made by `scratch_copy`")
     root = path.resolve()
+    if _marked_path(path) != str(root):
+        raise ValueError(f"{path} is not a scratch copy (it has no {MARKER} that names it); faults "
+                         f"are planted only in one made by `scratch_copy`")
     for directory, dirs, files in os.walk(root):
         for name in (*dirs, *files):
             p = Path(directory, name)
