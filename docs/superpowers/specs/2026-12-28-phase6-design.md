@@ -80,7 +80,7 @@ pages. They stay open and are never reported as met (P2).
 | In-force concept labels with several definitions; in one scope | 40; **0** | 3; **0** | 1; **0** |
 | One provision with two texts in force at once | **0** | – | – |
 | Concept texts repeated across in-force documents | 22 | 145 | 21 |
-| Golden test questions whose evidence is only in superseded text | 21 | – | – |
+| Golden test questions whose evidence is only in superseded text (corrected during the build: the first draft said 21, which could not be reproduced) | 19 of 297 | – | – |
 | Logged tool calls (all from our own tests) | 76,178 | 52,583 | 30,596 |
 
 What follows for the design:
@@ -118,13 +118,13 @@ and its waiver, across rebuilds. When the document itself is replaced the questi
 |---|---|---|
 | `dead_reference` | An in-force unit cites a provision that is not in its document | error |
 | `open_ended` | A temporary rule for which no end date was parsed | error |
-| `version_overlap` | Two in-force texts of one provision whose validity overlaps | error |
+| `version_overlap` | Two in-force texts of one provision, in different documents, whose validity overlaps | error |
 | `definition_conflict` | One label, one scope, two different in-force definitions | error |
 | `value_conflict` | Two in-force drawbridge rows for the same draw and different values, or a row the table writer rejected as a duplicate key | error |
 | `stale_part` | A HEAD (tables, units, graph, index) built from another part than the store's current one | error |
 | `unverified_field` | A model-written field that is `auto-accepted` | warning |
 | `review_overdue` | A unit whose recorded review date has passed | warning |
-| `stale_golden` | A golden item whose evidence is superseded or absent | warning |
+| `stale_golden` | A golden item the store can no longer answer: an evidence document is absent, or the item names no date, its evidence is superseded and its quotes are gone from the version in force | warning |
 | `duplicate_unit` | The same unit text in two in-force documents | info |
 
 - **In force** means: not superseded, not a proposed rule, and not outside its known dates on the
