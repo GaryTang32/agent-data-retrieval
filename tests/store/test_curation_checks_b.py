@@ -587,18 +587,19 @@ def test_the_named_repair_of_a_head_that_is_gone_builds_that_part(part, gov_stor
 def test_units_built_beside_the_tables_of_another_corpus_are_not_stale(gov_store_copy):
     path = gov_store_copy                   # the units build leaves such tables out
     tables = to.load_manifest(path, to.read_head(path))
-    tables_id = cf._put_manifest(path, "tables", "tables", tables,
+    tables_id = cf.copies._put_manifest(path, "tables", "tables", tables,
                                  tables.model_copy(update={"corpus": "research"}))
-    cf._put_head(path, "tables", tables_id)
+    cf.copies._put_head(path, "tables", tables_id)
     m = uo.load_units_manifest(path, serving(path).units)
     units = [u.model_copy(update={"tables_id": None}) for u in uo.load_units(path, m)]
-    units_id = cf._put_manifest(path, "units", "units", m, m.model_copy(update={
-        "tables_id": None, "units": cf._put_units(path, m, units)}))
-    cf._put_head(path, "units", units_id)
+    units_id = cf.copies._put_manifest(path, "units", "units", m, m.model_copy(update={
+        "tables_id": None, "units": cf.copies._put_units(path, m, units)}))
+    cf.copies._put_head(path, "units", units_id)
     graph_id = serving(path).graph
     graph = load_graph_manifest(path, graph_id)
-    cf._put_head(path, "graph", cf._put_graph(path, graph_id, graph.model_copy(update={
-        "tables_id": tables_id, "units_id": units_id})))
+    graph_id = cf.copies._put_graph(path, graph_id, graph.model_copy(update={
+        "tables_id": tables_id, "units_id": units_id}))
+    cf.copies._put_head(path, "graph", graph_id)
     assert stale_parts(path) == []
 
 
@@ -875,10 +876,10 @@ def without_overlay(path) -> None:
     """The units and graph of the copy again, as built before there was an overlay."""
     ids = serving(path)
     m = uo.load_units_manifest(path, ids.units)
-    units = cf._put_manifest(path, "units", "units", m, m.model_copy(update={
+    units = cf.copies._put_manifest(path, "units", "units", m, m.model_copy(update={
         "applicability": None}))
-    cf._put_head(path, "units", units)
-    cf._put_head(path, "graph", cf._put_graph(path, ids.graph, load_graph_manifest(
+    cf.copies._put_head(path, "units", units)
+    cf.copies._put_head(path, "graph", cf.copies._put_graph(path, ids.graph, load_graph_manifest(
         path, ids.graph).model_copy(update={"units_id": units})))
 
 
@@ -1319,7 +1320,8 @@ def test_golden_items_of_every_kind_are_planted(store_copy):
         newer = [ctx.envelopes[e.doc_id].superseded_by for e in i.evidence
                  if e.doc_id in ctx.envelopes]
         if i.id in near and i.evidence and all(newer):
-            stands = [words(e.quote) in words(ctx.store.text(cf._newest(ctx.envelopes, e.doc_id)))
+            stands = [words(e.quote) in words(ctx.store.text(
+                          cf.golden._newest(ctx.envelopes, e.doc_id)))
                       for e in i.evidence]
             kinds.add((i.as_of is not None, any(stands)))
     # asked of the old version, whose text is gone; asked of today, of text that still stands

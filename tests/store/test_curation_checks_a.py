@@ -117,7 +117,7 @@ def test_a_planted_store_is_consistent_and_holds_what_a_build_could_write(corpus
             links += [x["target_unit"] for x in u.body["cross_refs"]]
             cited = [x["target_ref"] for x in u.body["cross_refs"]
                      if x["resolution"] == "resolved"]
-            assert all(any(cf._under(e["ref"], t) for t in cited)
+            assert all(any(cf.references._under(e["ref"], t) for t in cited)
                        for e in u.body["closure"] if e["relation"] == "cites")
         assert {i for i in links if i is not None} <= known
     # a document resolves a target for all its cards or for none, and with it all that is under it
@@ -129,7 +129,7 @@ def test_a_planted_store_is_consistent_and_holds_what_a_build_could_write(corpus
         assert all(len(r) == 1 for r in by_target.values())
         dead = [t for t, r in by_target.items() if r == {"dangling"}]
         assert not [t for t, r in by_target.items() if r == {"resolved"}
-                    and any(cf._under(t, d) for d in dead)]
+                    and any(cf.references._under(t, d) for d in dead)]
     # every chain is linked as the deriver links one
     fields = {d: e.model_dump() for d, e in overlay.records.items()}
     linked = {d: f | {"superseded_by": None, "supersedes": None} for d, f in fields.items()}
@@ -146,7 +146,7 @@ def test_a_planted_store_is_consistent_and_holds_what_a_build_could_write(corpus
 def test_an_unlinked_version_leaves_a_linked_chain(gone, gov_store):
     """Whichever version goes, the others are linked and dated as the deriver does it."""
     old = ap.load_overlay(gov_store.path, gov_store.snapshot_id).records
-    new = cf._unlinked(old, gone, None)
+    new = cf.validity._unlinked(old, gone, None)
     fields = {d: e.model_dump() for d, e in new.items()}
     linked = {d: f | {"superseded_by": None, "supersedes": None} for d, f in fields.items()}
     ap._link_chains(linked, {d: [] for d in fields})
@@ -244,7 +244,7 @@ def test_a_copy_of_a_copy_that_was_cut_short_has_no_marker(gov_store_copy, tmp_p
         raise KeyboardInterrupt
 
     with monkeypatch.context() as m:
-        m.setattr(cf, "write_atomic", stop)         # stopped after the last file was copied
+        m.setattr(cf.copies, "write_atomic", stop)  # stopped after the last file was copied
         with pytest.raises(KeyboardInterrupt):
             cf.scratch_copy(gov_store_copy, tmp_path / "cut")
     assert (tmp_path / "cut" / "HEAD").is_file()
@@ -279,8 +279,8 @@ def test_all_faults_planted_in_one_copy_are_found(gov_store_copy):
 
 
 def test_units_relinked_under_the_same_envelopes_keep_their_bytes(gov_store_copy):
-    c = cf._read(gov_store_copy)
-    assert [canonical_json(u) for u in cf._relinked(c.units, c, c.envelopes)] == [
+    c = cf.copies._read(gov_store_copy)
+    assert [canonical_json(u) for u in cf.copies._relinked(c.units, c, c.envelopes)] == [
         canonical_json(u) for u in c.units]
 
 
@@ -353,7 +353,9 @@ def test_faults_are_not_planted_beside_decisions_in_force(gov_store_copy):
 
 def test_fault_generator_does_not_import_the_checks():
     imported = set()
-    for node in ast.walk(ast.parse(Path(cf.__file__).read_text(encoding="utf-8"))):
+    modules = sorted(Path(cf.__file__).parent.glob("*.py"))
+    assert len(modules) == 8
+    for node in (n for m in modules for n in ast.walk(ast.parse(m.read_text(encoding="utf-8")))):
         if isinstance(node, ast.Import):
             imported |= {a.name for a in node.names}
         elif isinstance(node, ast.ImportFrom):
