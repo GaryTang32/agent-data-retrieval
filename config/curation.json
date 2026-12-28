@@ -1,0 +1,32 @@
+{
+  "report_gap": false,
+  "kb_propose": false,
+  "max_text": 4000,
+  "max_open_per_caller": 100,
+  "value_columns": {
+    "drawbridge_bridges": [
+      "state",
+      "waterway",
+      "waterway_key",
+      "bridge",
+      "mile",
+      "notice_hours",
+      "opens_on_signal",
+      "closed_periods"
+    ],
+    "drawbridge_sections": [
+      "heading",
+      "state",
+      "waterway_key",
+      "waterway",
+      "seasonal",
+      "owner_or_agency",
+      "vhf_channel"
+    ]
+  },
+  "golden": {
+    "gov": "golden/gov/v0.2/items.jsonl",
+    "research": "golden/research/v0.1/items.jsonl",
+    "bench": "golden/bench/v0.1/items.jsonl"
+  }
+}
