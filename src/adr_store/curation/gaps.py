@@ -478,11 +478,8 @@ def _bounded(what: str, *texts: str) -> None:
         raise CurationError(f"the {what} is longer than {most} characters")
 
 
-def add_reported(store_path: Path, caller_name: str, question: str, tried: list[str],
-                 now: datetime) -> str:
-    """Record that `caller_name` could not find the answer to `question`, with what they `tried`;
-    the id of the gap. The same report at the same time is written once. CurationError, with
-    nothing written, when it does not hold, in fixed words when the file is damaged."""
+def check_report(caller_name: str, question: str, tried: list[str]) -> None:
+    """CurationError unless this can be a reported gap."""
     if not is_line(caller_name) or len(caller_name) > CALLER_MAX:
         raise CurationError(f"the caller is not one line of 1 to {CALLER_MAX} characters")
     if not is_text(question) or not question.strip():
@@ -490,6 +487,15 @@ def add_reported(store_path: Path, caller_name: str, question: str, tried: list[
     if not isinstance(tried, list) or not all(is_text(t) and t.strip() for t in tried):
         raise CurationError("tried is not a list of texts that are not blank")
     _bounded("question with what was tried", question, *tried)
+
+
+def add_reported(store_path: Path, caller_name: str, question: str, tried: list[str],
+                 now: datetime) -> str:
+    """Record that `caller_name` could not find the answer to `question`, with what they `tried`;
+    the id of the gap. The same report at the same time is written once. CurationError, with
+    nothing written, when it does not hold, in fixed words when the file is damaged. Whether the
+    caller is known, and how many gaps they have open, is for `agent.report` to check."""
+    check_report(caller_name, question, tried)
     r = _Reported(kind="reported", caller=caller_name, question=question, tried=tried,
                   at=timestamp(now))
     path = Path(store_path)
@@ -499,6 +505,13 @@ def add_reported(store_path: Path, caller_name: str, question: str, tried: list[
             if r not in _records(path):
                 _write(path, r)
     return _reported_id(r)
+
+
+def open_reported(store_path: Path, caller: Caller) -> int:
+    """How many of the gaps that the caller reported are open, as their own report says."""
+    own = {_reported_id(r) for r in _records(store_path)
+           if r.kind == "reported" and r.caller == caller.name}
+    return len(own - (_answered(store_path, caller, own) or set()))
 
 
 def add_request(store_path: Path, caller: Caller, gap_id: str, note: str, now: datetime) -> str:

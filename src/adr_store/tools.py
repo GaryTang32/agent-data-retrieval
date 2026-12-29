@@ -283,6 +283,14 @@ given the store, so a path under `/communities/` computes the caller's communiti
 time (`graph.communities`, cached write-once in the store, Task 9). `tree_view` is an
 operator call, not served over MCP, that gives the same tree (view, facet checks, hidden titles,
 store) to `adr graph export-tree | lint | facets`; it is logged as `tree_view`.
+
+`report_gap(question, tried)` and `kb_propose(kind, target, change, evidence, reason)` (Phase 6 spec
+§6.2, §7, §9) are the only tool calls that write more than the log: a line of `curation/gaps.jsonl`,
+or a proposal, in the caller's name, for a steward to decide on. No build, HEAD or result changes.
+They need the ACL layer and units in use, and take no handle. Their log lines carry `units`, the
+number of characters of the text given (`args`) and the id of the proposal, never the text; a
+refusal that can quote the text is logged without it (`Unquoted`). What they check is in
+`adr_store.curation.agent`.
 """
 
 from __future__ import annotations
@@ -358,6 +366,7 @@ from adr_store.units.concepts import _KIND_RANK, _UNIT_ID, scope_contains
 from adr_store.units.contracts import UNIT_TYPES
 from adr_store.units.ecfr import normalise_rule_id
 from adr_store.units.envelope import RETIRED, Unit, is_retired
+from adr_store.units.overlay import load_units_manifest
 from adr_store.units.procedures import ProcedureBody
 from adr_store.units.render import render_mermaid, render_skill
 
@@ -406,6 +415,7 @@ UNIT_LIMIT_MAX = 100  # most hits, cards or catalog entries one unit call return
 NEAREST = 5  # labels `define` suggests for an unknown term
 HIT_TEXT_MAX = 1_000  # characters of reader text in a `unit_search` hit (`truncated` beyond)
 PROCEDURE_VIEWS = ("catalog", "skill", "mermaid", "ir")
+NO_WRITER = "this call is made in a caller's name, and runs only with the ACL layer"
 
 
 class ToolError(Exception):
@@ -419,6 +429,14 @@ class AccessDenied(ToolError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+class Unquoted(ToolError):
+    """A refusal whose message can quote the call; the log gets `logged` in its place."""
+
+    def __init__(self, message: str, logged: str):
+        super().__init__(message)
+        self.logged = logged
 
 
 @dataclass(frozen=True)
@@ -768,6 +786,18 @@ class CheckRulesResult(_Result):
     handle: dict | None = None
 
 
+@dataclass(frozen=True)
+class Acknowledged(_Result):
+    received: bool
+
+
+@dataclass(frozen=True)
+class Proposed(_Result):
+    """The id of the open proposal that says what was proposed."""
+
+    proposal_id: str
+
+
 # -- helpers ------------------------------------------------------------------------------
 
 
@@ -1108,11 +1138,11 @@ class Tools:
     Only the tool methods (`search`, `read`, `grep`, `search_tools`, `load_tool`,
     `describe_tables`, `query_table`, `sql`, `define`, `rule_lookup`, `procedure_lookup`,
     `unit_search`, `check_rules`, `graph_find`, `graph_neighbors`, `graph_paths`, `related`,
-    `browse`) serve a caller; the MCP layer must call nothing else (`tree_view` gives the
-    operator a caller's tree to export or lint). `index`, `tools_index`, `active_index`,
-    `active_system` and `active_tool_index` are operator calls, refused with the ACL layer
-    (`index` and `tools_index` after resolving access, so they are logged with the caller's
-    decision)."""
+    `browse`, and `report_gap` and `kb_propose`, which write) serve a caller; the MCP layer must
+    call nothing else (`tree_view` gives the operator a caller's tree to export or lint).
+    `index`, `tools_index`, `active_index`, `active_system` and `active_tool_index` are operator
+    calls, refused with the ACL layer (`index` and `tools_index` after resolving access, so they
+    are logged with the caller's decision)."""
 
     def __init__(self, store_path: Path, *, emb_cache: Path = DEFAULT_EMB_CACHE,
                  acl: bool = False, caller: str | None = None,
@@ -1205,7 +1235,9 @@ class Tools:
                 result, ids, extra = fn()
                 read = self.snapshot  # the content snapshot the call read
             except BaseException as e:  # refused, unexpected or interrupted: logged, re-raised
-                if isinstance(e, (ToolError, StoreError)):
+                if isinstance(e, Unquoted):
+                    error = e.logged
+                elif isinstance(e, (ToolError, StoreError)):
                     error = str(e)
                 elif isinstance(e, KeyboardInterrupt):
                     error = "interrupted"
@@ -2917,6 +2949,65 @@ class Tools:
         args = {"intent": _filters_arg(intent), "facts_sha256": _facts_sha256(facts),
                 "as_of": _filters_arg(as_of)}
         return self._call("check_rules", args, run, fields, handle=handle)
+
+    # -- what an agent may write (Phase 6) ---------------------------------------------
+
+    def report_gap(self, question: str, tried: list[str] | None = None) -> Acknowledged:
+        """Record for the store's stewards that the caller could not find enough about `question`,
+        with what they `tried` (Phase 6 spec §6.2). Nothing that is served changes. The limits are
+        those of `curation.agent`."""
+        def write(agent, caller, now):
+            agent.report(self.store_path, caller, question, tried, now)
+            return Acknowledged(True), []
+
+        return self._write_call("report_gap", (question, tried), write)
+
+    def kb_propose(self, kind: Literal["add_alias", "add_unit"], target: dict, change: dict,
+                   evidence: list[dict], reason: str | None = None) -> Proposed:
+        """Propose an alias of a concept (`target` {unit_id}, `change` {label}) or a unit that
+        quotes one document ({doc_id}, {type, title, body}) as the caller, for a steward to decide
+        on (Phase 6 spec §7). `evidence` is quotes {doc_id, start, end, quote}. Nothing that is
+        served changes. A target or a quoted document that the caller cannot see is refused in the
+        words for one that does not exist. The limits are those of `curation.agent`."""
+        def write(agent, caller, now):
+            pid = agent.offer(self.store_path, caller, kind, target, change, evidence, reason, now)
+            return Proposed(pid), [pid]
+
+        return self._write_call("kb_propose", (kind, target, change, evidence, reason), write)
+
+    def _write_call(self, tool: str, given: tuple, write: Callable):
+        """Run `write` for the caller as the call resolved them, on a store that serves units. The
+        log line has the length of the text `given`, and not the text (`Unquoted`)."""
+        from adr_store.curation import agent  # it imports this module
+        from adr_store.curation.audit import Caller
+
+        fields, length = {"units": None}, agent.characters(*given)
+
+        def run():
+            try:
+                access = self._access_now
+                if access is None:
+                    raise ToolError(NO_WRITER)
+                agent.check_length(length)
+                fields["units"] = self._whole_units()
+                caller = Caller(self.caller, access.docs, False, self.snapshot)
+                return *write(agent, caller, datetime.now(UTC)), {}
+            except AclDenied as e:
+                raise AccessDenied(e.code, str(e)) from e
+            except agent.CurationError as e:
+                raise Unquoted(str(e), agent.logged(e)) from e
+
+        return self._call(tool, {"characters": length}, run, fields)
+
+    def _whole_units(self) -> str:
+        """The units in use, for a call that searches nothing: refused as by `_units` when there
+        are none or a file is damaged, but with no index, and so without a model or a tuning."""
+        units_id = self._served().units
+        m = None if units_id is None else handles_mod.units_manifest(self.store_path, units_id)
+        if m is None or m.snapshot != self.snapshot:
+            raise ToolError(NO_UNITS.format(self.snapshot[:12]))
+        load_units_manifest(self.store_path, units_id)      # reads each file against its hash
+        return units_id
 
     # -- the statement graph (Phase 5) -------------------------------------------------
 

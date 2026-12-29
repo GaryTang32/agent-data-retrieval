@@ -15,11 +15,17 @@ unit index, preflight C8, so the server never loads an embedding model for them)
 `browse`, a page of the caller's navigation tree (spec §9.1; `TREE_TOOLS`).
 The graph tools are served only while `config/graph/layers.json` (`--layers` names another file)
 has `graph_tools` on, `related` only while `ppr` is on too, and `browse` while `tree` is on
-(`served_tools`); `--all-layers` serves them whatever the file says (for probes). Each takes
-the arguments of the `Tools` method of the same name, with `filters` (`applicability` for the
-table tools; `as_of` and `include_superseded` for the unit tools, and `known_at` too for the
-graph tools) and `handle` (no argument
-names a principal), and calls that method on one `Tools(store, acl=True,
+(`served_tools`); `--all-layers` serves them whatever the file says (for probes).
+
+`report_gap` and `kb_propose` (Phase 6 spec §6.2, §7; `CURATION_TOOLS`) are off by default. Each is
+served only while `config/curation.json` has it on, and `--all-layers` does not change that. They
+write a line or a proposal for the store's stewards and change nothing that is served; there is no
+tool that decides on one. They take no filters and no handle, and their results carry none.
+
+Each tool takes the arguments of the `Tools` method of the same name, all but those two with
+`filters` (`applicability` for the table tools; `as_of` and `include_superseded` for the unit
+tools, and `known_at` too for the graph tools) and `handle` (no argument names a principal), and
+calls that method on one `Tools(store, acl=True,
 caller=USER)`, which resolves the caller's access on every call (F1–F5 against the current
 ACL, so a user deleted while the server runs is denied from the next call on) and logs the
 call (`<store>/log/retrieval.jsonl`). The server holds no retrieval or ACL logic and keeps no
@@ -51,6 +57,8 @@ Inputs and outputs:
   more"), so a client that cuts the text keeps them; graph_neighbors and graph_paths then give
   one line per edge or hop with the other end's id, labels, shown attrs, place and the edge's
   first evidence and times (`_row`).
+- The text of a call of the two curation tools is limited as a whole, not by the schema
+  (`curation.agent`).
 - A `ToolError` (an `AccessDenied` included) is a result with `isError: true` whose text is
   exactly the error's message ("access denied (F<n>): …", "no document … in snapshot …", the
   sql guard's fixed refusals, `tools.UNKNOWN_RULE`, `tools.UNKNOWN_PROCEDURE`,
@@ -58,7 +66,8 @@ Inputs and outputs:
   caller cannot see gets byte for byte the message of one that does not exist. Any other
   exception is the SDK's generic "Error executing tool <name>" (the call is in the retrieval
   log with the error).
-- Annotations: `readOnlyHint`, `idempotentHint`, `openWorldHint: false`.
+- Annotations: `readOnlyHint`, `idempotentHint`, `openWorldHint: false`; for the two curation tools
+  the first two are false, and `destructiveHint` is false.
 - A handle's parameters (the system label, the fusion weights) are what the client asks for,
   not an attestation of what was active: any weight in [0, 1] runs on a hybrid index, and a
   system label is accepted only when it could have built the index (`adr_store.handles`).
@@ -78,10 +87,12 @@ import sys
 from pathlib import Path
 from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema
 
 from adr_store import tools
 from adr_store import tools_graph as tg
+from adr_store.curation import config
+from adr_store.curation.config import CurationConfig
 from adr_store.graph.model import NODE_KINDS, load_predicates
 from adr_store.graph.tree import INDEX_LIMIT
 from adr_store.handles import Handle
@@ -94,7 +105,8 @@ CORE_TOOLS = ("search", "read", "grep", "search_tools", "load_tool", "describe_t
               "check_rules")
 GRAPH_TOOLS = ("graph_find", "graph_neighbors", "graph_paths", "related")
 TREE_TOOLS = ("browse",)
-TOOL_NAMES = CORE_TOOLS + GRAPH_TOOLS + TREE_TOOLS     # every tool the server can serve
+TOOL_NAMES = CORE_TOOLS + GRAPH_TOOLS + TREE_TOOLS     # every tool that only reads
+CURATION_TOOLS = ("report_gap", "kb_propose")   # each served while config/curation.json has it on
 PREDICATES = tuple(sorted(load_predicates()))
 TOP_MAX = 50
 GREP_MAX = tools.GREP_MAX
@@ -134,6 +146,13 @@ TREE_INSTRUCTIONS = (
     "verbatim with its source. When it lists communities/, communities/corpus/ lists groups of "
     "closely linked nodes, each with a short summary: its main nodes, the relations linking "
     "them and quoted excerpts with their sources. ")
+CURATION_INSTRUCTIONS = {
+    "report_gap": (
+        "When the store does not answer a question, report_gap tells its stewards what you looked "
+        "for. "),
+    "kb_propose": (
+        "kb_propose proposes another name for a defined term, or a new unit, quoting a stored "
+        "document; a person decides on it later, and nothing changes now. ")}
 
 
 class McpUnavailable(tools.ToolError):
@@ -597,6 +616,14 @@ class BrowseOut(_Strict):
     text: str | None
 
 
+class AcknowledgedOut(_Strict):
+    received: bool
+
+
+class ProposedOut(_Strict):
+    proposal_id: str
+
+
 OUTPUTS = {"search": SearchOut, "read": ReadOut, "grep": GrepOut,
            "search_tools": SearchToolsOut, "load_tool": LoadToolOut,
            "describe_tables": DescribeOut, "query_table": QueryOut, "sql": SqlOut,
@@ -604,7 +631,7 @@ OUTPUTS = {"search": SearchOut, "read": ReadOut, "grep": GrepOut,
            "procedure_lookup": ProcedureLookupOut, "unit_search": UnitSearchOut,
            "check_rules": CheckRulesOut, "graph_find": GraphFindOut,
            "graph_neighbors": NeighborsOut, "graph_paths": PathsOut, "related": RelatedOut,
-           "browse": BrowseOut}
+           "browse": BrowseOut, "report_gap": AcknowledgedOut, "kb_propose": ProposedOut}
 RESULTS = {"search": tools.SearchResult, "read": tools.ReadResult, "grep": tools.GrepResult,
            "search_tools": tools.SearchToolsResult, "load_tool": tools.LoadToolResult,
            "describe_tables": tools.DescribeResult, "query_table": tools.QueryResult,
@@ -613,7 +640,8 @@ RESULTS = {"search": tools.SearchResult, "read": tools.ReadResult, "grep": tools
            "unit_search": tools.UnitSearchResult, "check_rules": tools.CheckRulesResult,
            "graph_find": tools.GraphFindResult, "graph_neighbors": tools.NeighborsResult,
            "graph_paths": tools.PathsResult, "related": tools.RelatedResult,
-           "browse": tools.BrowseResult}
+           "browse": tools.BrowseResult, "report_gap": tools.Acknowledged,
+           "kb_propose": tools.Proposed}
 
 
 # -- input schemas -----------------------------------------------------------------------------
@@ -692,6 +720,16 @@ FactArg = Annotated[Fact | str | int | bool | None, Field(
     description="{value, source} or a bare value (read as {value, source: caller})")]
 
 
+class Quote(_Strict):
+    """A quote of a stored document. The schema only: `curation.agent` checks what is given, since
+    the SDK's refusal of a long list would name each fault of each of its items."""
+
+    doc_id: str = Field(description="the document's whole id")
+    start: int = Field(description="its first character in the document's text")
+    end: int = Field(description="its end character, exclusive")
+    quote: str = Field(description="the text from start to end, exactly as `read` gives it")
+
+
 def _facts(facts: dict | None) -> dict | None:
     if facts is None:
         return None
@@ -741,6 +779,10 @@ def _tail(res, cursor: bool = True) -> list[str]:
 
 def render(name: str, res) -> str:
     """A short text rendering of a result (the structured content has every field)."""
+    if name == "report_gap":
+        return "received; nothing has changed, and a person decides what to do about it"
+    if name == "kb_propose":
+        return f"proposal {res.proposal_id}: a person decides on it, and nothing has changed"
     if name == "search":
         lines = [f"{len(res.hits)} hit(s), snapshot {res.snapshot[:12]}"]
         lines += [f"{h.rank}. score {h.score:.4f} doc {h.doc_id} chunk {h.chunk_id} "
@@ -965,30 +1007,44 @@ def _strict(tool, Tool):
                                    "parameters": strict.model_json_schema(by_alias=True)})
 
 
-def served_tools(layers: dict, all_layers: bool = False) -> tuple[str, ...]:
+def served_tools(layers: dict, all_layers: bool = False,
+                 curation: CurationConfig | None = None) -> tuple[str, ...]:
     """The tools served under these layer switches (`check_layers`): the core tools always;
     the graph tools while `graph_tools` is on, `related` only while `ppr` is on too; `browse`
-    while `tree` is on; every tool with `all_layers`."""
+    while `tree` is on; all of these with `all_layers`. Then those of `CURATION_TOOLS` that
+    `curation` has on, whatever the layers (None: neither)."""
+    optional = tuple(n for n in CURATION_TOOLS if curation is not None and getattr(curation, n))
     if all_layers:
-        return TOOL_NAMES
+        return TOOL_NAMES + optional
     graph = layers["graph_tools"] == "on"
     return CORE_TOOLS + tuple(n for n in GRAPH_TOOLS
                               if graph and (n != "related" or layers["ppr"] == "on")) + (
-        TREE_TOOLS if layers["tree"] == "on" else ())
+        TREE_TOOLS if layers["tree"] == "on" else ()) + optional
+
+
+def _curation() -> CurationConfig:
+    try:
+        return config.curation_config()
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{config.CONFIG_PATH}: not readable: {type(e).__name__}") from e
 
 
 def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None,
                  layers: dict | None = None, all_layers: bool = False):
     """The `MCPServer` serving the tools of the store at `store_path` as `caller` (module
-    docstring), the graph tools as `layers` allow (default: `config/graph/layers.json`).
-    Raises `McpUnavailable` without the extra, `tools.ToolError` when there is no store at
-    `store_path`, ValueError for layer switches that do not check."""
+    docstring), the graph tools as `layers` allow (default: `config/graph/layers.json`) and the
+    curation tools as `config/curation.json` does. Raises `McpUnavailable` without the extra,
+    `tools.ToolError` when there is no store at `store_path`, ValueError for layer switches that
+    do not check or a curation file that cannot be read."""
     layers = load_layers() if layers is None else check_layers(layers)
+    curation = _curation()
     MCPServer, Tool, CallToolResult, TextContent, ToolAnnotations = _sdk()
     t = tools.Tools(Path(store_path), acl=True, caller=caller,
                     emb_cache=tools.DEFAULT_EMB_CACHE if emb_cache is None else emb_cache)
     annotations = ToolAnnotations(readOnlyHint=True, idempotentHint=True,
                                   openWorldHint=False)
+    writes = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
+                             openWorldHint=False)
 
     def run(name: str, call):
         try:
@@ -1348,18 +1404,63 @@ def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None
 
     browse.__doc__ = browse.__doc__.format(limit=f"{INDEX_LIMIT:,}")
 
+    def report_gap(
+        question: Annotated[str, Field(description="what you could not find enough about, in "
+                                                   "words")],
+        tried: Annotated[list[Any] | None, WithJsonSchema(
+            {"anyOf": [{"type": "array", "items": {"type": "string"}}, {"type": "null"}]}), Field(
+            description="what you tried, one text for each try")] = None,
+    ) -> AcknowledgedOut:
+        """Tell the store's stewards that it did not answer a question. A person decides what to do
+        about it; nothing changes now, and no answer comes back. The report carries your caller's
+        name. At most {text} characters of text in all, and at most {items} open items (reported
+        gaps and proposals) for one caller."""
+        return run("report_gap", lambda: t.report_gap(question, tried))
+
+    def kb_propose(
+        kind: Annotated[Literal["add_alias", "add_unit"], Field(
+            description="add_alias: another name for a defined term; add_unit: a new unit that "
+                        "quotes one document")],
+        target: Annotated[dict[str, Any], Field(
+            description="add_alias: {unit_id}, the concept's unit id as `define` gives it; "
+                        "add_unit: {doc_id}, the whole id of the document")],
+        change: Annotated[dict[str, Any], Field(
+            description="add_alias: {label}, the other name, in one line, which must stand in a "
+                        "quote. add_unit: {type, title, body}: type concept (title: the term, "
+                        "which must stand in a quote; body: its definition, one of the quotes word "
+                        "for word) or, in the bench corpus only, faq (title: the question, body: "
+                        "the answer; each one of the quotes word for word)")],
+        evidence: Annotated[list[Any], WithJsonSchema(
+            {"type": "array", "items": Quote.model_json_schema()}), Field(
+            description="one or more quotes: for add_alias from the concept's document or another "
+                        "version of it, for add_unit from the document of the target")],
+        reason: Annotated[str | None, Field(description="why, for the person who decides")] = None,
+    ) -> ProposedOut:
+        """Propose another name for a term, or a new unit, to the store's stewards. A person decides
+        on it later; nothing changes now, and no tool here approves a proposal. It carries your
+        caller's name. Gives the proposal's id, or the one reason why it was refused. At most {text}
+        characters of text in all, quotes included, and at most {items} open items (reported gaps
+        and proposals) for one caller."""
+        return run("kb_propose", lambda: t.kb_propose(kind, target, change, evidence, reason))
+
+    for fn in (report_gap, kb_propose):
+        fn.__doc__ = fn.__doc__.format(text=f"{curation.max_text:,}",
+                                       items=f"{curation.max_open_per_caller:,}")
+
     fns = {"search": search, "read": read, "grep": grep, "search_tools": search_tools,
            "load_tool": load_tool, "describe_tables": describe_tables,
            "query_table": query_table, "sql": sql, "define": define,
            "rule_lookup": rule_lookup, "procedure_lookup": procedure_lookup,
            "unit_search": unit_search, "check_rules": check_rules, "graph_find": graph_find,
            "graph_neighbors": graph_neighbors, "graph_paths": graph_paths, "related": related,
-           "browse": browse}
-    names = served_tools(layers, all_layers)
-    defined = [_strict(Tool.from_function(fns[n], name=n, annotations=annotations,
-                                          structured_output=True), Tool) for n in names]
+           "browse": browse, "report_gap": report_gap, "kb_propose": kb_propose}
+    names = served_tools(layers, all_layers, curation)
+    defined = [_strict(Tool.from_function(
+        fns[n], name=n, annotations=writes if n in CURATION_TOOLS else annotations,
+        structured_output=True), Tool) for n in names]
     graph = (GRAPH_INSTRUCTIONS if set(GRAPH_TOOLS) & set(names) else "") + (
-        TREE_INSTRUCTIONS if set(TREE_TOOLS) & set(names) else "")
+        TREE_INSTRUCTIONS if set(TREE_TOOLS) & set(names) else "") + "".join(
+        CURATION_INSTRUCTIONS[n] for n in names if n in CURATION_TOOLS)
     return MCPServer("adr", instructions=INSTRUCTIONS.format(graph=graph), tools=defined,
                      log_level="WARNING")
 
@@ -1367,8 +1468,8 @@ def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None
 def serve(store_path: Path, caller: str | None, emb_cache: Path | None = None, *,
           layers: Path | None = None, all_layers: bool = False) -> int:
     """Run the server on stdio until the client goes away; 2 (with a message on stderr) when
-    there is no caller (`--as`, else `ADR_CALLER`), no `mcp` extra, no store or a layer file
-    that does not check."""
+    there is no caller (`--as`, else `ADR_CALLER`), no `mcp` extra, no store, or a layer or
+    curation file that does not check."""
     caller = caller or os.environ.get(CALLER_ENV) or None
     if caller is None:
         print(f"error: {NO_CALLER}", file=sys.stderr)
