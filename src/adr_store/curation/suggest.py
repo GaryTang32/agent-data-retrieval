@@ -2,7 +2,9 @@
 §7). They are made by `system:suggest`, which is no steward and can never be one; a person decides.
 
 - A dead reference: when one typing error in it explains it, its target (`corrected_target`); else,
-  when its section is there and the paragraph is not, a waiver, since the source is at fault.
+  when its section is there and the paragraph is not, a waiver, since the source is at fault. That
+  holds for the section as this store reads it: a paragraph that is a heading in the source is not
+  read as one, so a person looks at the source first.
 - A temporary rule without an end: the end that its dates state (`end_date`); a waiver when it only
   lists rules that have expired (`lists_expired`).
 Every other finding is left to a person. What a person has decided is not proposed again.
@@ -40,7 +42,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -64,6 +66,7 @@ from adr_store.units.ecfr import Provision, provisions
 PROPOSER = "system:suggest"
 CHECKED: tuple[Check, ...] = ("dead_reference", "open_ended")    # those with suggestions
 OPERATOR = Caller(None, None, True, None)
+AROUND = 1500           # characters
 _WEIGHT: tuple[Status, ...] = ("rejected", "withdrawn", "approved", "open")
 
 # -- the end of a temporary rule -------------------------------------------------------------------
@@ -354,22 +357,32 @@ def _one_change(ref: str) -> Iterator[str]:
             yield head + tail
     for i in range(len(ref) + 1):               # a missing one
         yield from (ref[:i] + bracket + ref[i:] for bracket in "()")
+    yield from (swapped for _, swapped in _swaps(ref))
+
+
+def _swaps(ref: str) -> Iterator[tuple[str, str]]:
+    """`ref` with two markers that follow each other swapped, after `ref` up to the first of them as
+    it stands."""
     markers = list(_MARKER.finditer(ref))
     for a, b in zip(markers, markers[1:], strict=False):
         if a.end() == b.start():
-            yield ref[:a.start()] + b[0] + a[0] + ref[b.end():]
+            yield ref[:a.end()], ref[:a.start()] + b[0] + a[0] + ref[b.end():]
 
 
 def corrected_target(ref: str, provisions: Collection[str]) -> str | None:
     """The one place among `provisions` that a single typing error away from `ref` is: the case of
     a letter, a doubled or missing bracket, 1 for l or 0 for O (either way), or two markers that
-    follow each other swapped. None when there is none, there are several, or `ref` itself is
-    there."""
+    follow each other swapped. None when there is none, there are several, `ref` itself is there, or
+    the place that `ref` is under is there and only a swap would explain it: then the paragraph is
+    missing, and its markers are in the order meant."""
     places = _places(provisions)
     if ref in places:
         return None
     found = {c for c in _one_change(ref) if c in places}
-    return found.pop() if len(found) == 1 else None
+    if len(found) != 1 or found & {
+            swapped for above, swapped in _swaps(ref) if above in places}:
+        return None
+    return found.pop()
 
 
 # -- the suggestions -------------------------------------------------------------------------------
@@ -387,7 +400,9 @@ def _dead_reference(f: Finding, held: list[Provision], text: str) -> dict | None
                 "reason": f"{to} is the only provision that is one typing error away from {ref}"}
     section = ref.split("(", 1)[0]
     if section in _places(ids):
-        return _waive(f, "source_fault", f"{section} is in the document, and {ref} is not")
+        return _waive(f, "source_fault", f"{section}, as this store reads it, has no "
+                      f"paragraph {ref[len(section):]}; look at the source first, since a heading "
+                      "may hold it")
     return None
 
 
@@ -445,9 +460,56 @@ class Suggested:
 
 
 @dataclass(frozen=True)
+class Around:
+    """The text that a finding stands in, for a person to see what the quote leaves out: the whole
+    dates of a rule, or the paragraph with the citation. At most `AROUND` characters of it, with how
+    many are left out `before` and `after`."""
+
+    what: Literal["dates", "citing paragraph"]
+    span: Span
+    before: int
+    after: int
+
+
+@dataclass(frozen=True)
 class Suggestions:
     suggested: list[Suggested]
     without: list[Finding]      # findings of `CHECKED` that have no suggestion
+    around: dict[str, Around] = field(default_factory=dict)     # by the id of the finding
+    left_out: int = 0           # dead references of documents with a known end in the future
+
+
+def _around(store_path: Path, findings: Iterable[Finding]) -> dict[str, Around]:
+    """What each finding stands in, by its id; none for one without evidence."""
+    store = Store.open(store_path)
+    held: dict[str, list[Provision]] = {}
+    out = {}
+    for f in findings:
+        for s in f.evidence[:1]:
+            start, end = s.start, s.end         # the dates, whole
+            if f.check == "dead_reference":
+                if s.doc_id not in held:
+                    held[s.doc_id] = provisions(store, s.doc_id)
+                start, end = next(((p.start, p.end) for p in held[s.doc_id]
+                                   if p.start <= s.start and s.end <= p.end), (start, end))
+            a, b = start, end
+            if end - start > AROUND:            # with the citation in the middle of what is kept
+                if f.check == "dead_reference":
+                    a = min(max(start, (s.start + s.end - AROUND) // 2), end - AROUND)
+                b = a + AROUND
+            out[f.finding_id] = Around(
+                "citing paragraph" if f.check == "dead_reference" else "dates",
+                Span(doc_id=s.doc_id, start=a, end=b, quote=store.text(s.doc_id)[a:b]),
+                a - start, end - b)
+    return out
+
+
+def _known(store_path: Path) -> dict:
+    """What is proposed or was decided, by its content: (status, id). Of several of one content the
+    last counts: an open one, else one that is approved."""
+    with reading(OPERATOR):
+        return {content_of(e.proposal): (e.status, e.pid) for e in sorted(
+            all_entries(store_path), key=lambda e: _WEIGHT.index(e.status))}
 
 
 @contextmanager
@@ -466,23 +528,29 @@ def _told() -> Iterator[None]:
 def suggest(store_path: Path, now: datetime, *, dry_run: bool = False) -> Suggestions:
     """Propose what `suggestions` gives for the audit of the store, but for what is proposed or was
     decided already; with `dry_run` only say what would be proposed. CurationError when the store
-    cannot be read. The audit is of what stays in force, whatever today's date is."""
+    cannot be read. The audit is of what stays in force, so that today's date changes no suggestion;
+    what is in force today and has an end only gives a count of its dead references. What was
+    proposed or decided is read again before each write, since a person may decide meanwhile."""
     path = Path(store_path)
-    with reading(OPERATOR):
-        # of several of one content the last counts: an open one, else one that is approved
-        known = {content_of(e.proposal): (e.status, e.pid) for e in sorted(
-            all_entries(path), key=lambda e: _WEIGHT.index(e.status))}
-    r = audit(path, docs=None, steward=True, snapshot=None, as_of=date.max, checks=CHECKED)
-    if why := [r.not_run[c] for c in CHECKED if c in r.not_run]:
-        raise CurationError(why[0])
-    found = [f for f in r.findings if f.check in CHECKED]
+    known = _known(path)
+
+    def audited(as_of: date, checks: tuple[Check, ...]) -> list[Finding]:
+        r = audit(path, docs=None, steward=True, snapshot=None, as_of=as_of, checks=checks)
+        if why := [r.not_run[c] for c in checks if c in r.not_run]:
+            raise CurationError(why[0])
+        return [f for f in r.findings if f.check in checks]
+
+    found = audited(date.max, CHECKED)
+    left_out = len({f.finding_id for f in audited(now.date(), ("dead_reference",))}
+                   - {f.finding_id for f in found})
     if not found:
-        return Suggestions([], [])
+        return Suggestions([], [], left_out=left_out)
     me = Caller(PROPOSER, None, False, None)
     with reading(OPERATOR):
         view = View(path, me)
         view.base       # noqa: B018  (read it here, where the operator is told what is damaged)
         made = suggestions(path, found, now)
+        around = _around(path, found)
     out = []
     for p in made:
         if (there := known.get(content_of(p))) is not None:
@@ -496,6 +564,9 @@ def suggest(store_path: Path, now: datetime, *, dry_run: bool = False) -> Sugges
                     raise
                 out.append(Suggested(p, "invalid", None, str(e)))
                 continue
+            if not dry_run and (there := _known(path).get(content_of(p))) is not None:
+                out.append(Suggested(p, *there))
+                continue
             out.append(Suggested(p, "new", None if dry_run else propose(path, me, p, view)))
     answered = {p.answers for p in made}
-    return Suggestions(out, [f for f in found if f.finding_id not in answered])
+    return Suggestions(out, [f for f in found if f.finding_id not in answered], around, left_out)

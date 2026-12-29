@@ -332,6 +332,12 @@ REF_CASES = [
     # two markers that follow each other
     (f"{S}(1)(a)", [f"{S}(a)(1)"], f"{S}(a)(1)"),
     (f"{S}(a)(i)(2)", [f"{S}(a)(2)(i)"], f"{S}(a)(2)(i)"),
+    (f"{S}(2)(b)", [f"{S}(1)", f"{S}(b)(2)"], f"{S}(b)(2)"),
+    # not swapped when the place it is under is there: its paragraph is what is missing
+    (f"{S}(1)(a)", [f"{S}(1)", f"{S}(a)(1)"], None),
+    (f"{S}(1)(a)", [f"{S}(1)(b)", f"{S}(a)(1)"], None),
+    (f"{S}(a)(i)(2)", [f"{S}(a)(i)", f"{S}(a)(2)(i)"], None),
+    (f"{S}(1)(A)", [f"{S}(1)(a)", f"{S}(1)"], f"{S}(1)(a)"),      # another typing error may be
     # a place is there when a paragraph under it is, and has no name when it has no marker
     (f"{S}(B)", [f"{S}(b)(1)", f"{S}(b)(2)(i)"], f"{S}(b)"),
     (f"{S}(B)", [f"{S}(b)(p1)"], f"{S}(b)"),
@@ -496,7 +502,7 @@ def test_what_a_person_decided_is_not_suggested_again(actions, status, gov_store
     assert code == 0 and f"1 already {status}" in out and listing(path) == before
     counts = json.loads(adr(capsys, path, "--json")[1])["counts"]
     assert counts == {"new": 0, "open": 4, "approved": 0, "rejected": 0, "withdrawn": 0,
-                      "invalid": 1, "without": 2} | {status: 1}
+                      "invalid": 1, "without": 2, "left_out": 0} | {status: 1}
 
 
 def test_a_proposal_that_was_rejected_and_made_again_by_a_person_is_open(gov_store_copy):
@@ -630,3 +636,107 @@ def test_a_proposal_that_cannot_be_written_is_an_error_not_a_verdict(gov_store_c
     monkeypatch.setattr("adr_store.curation.proposals._write_once", full)
     with pytest.raises(CurationError, match="No space left"):
         cs.suggest(gov_store_copy, NOW)
+
+
+# -- what a person reads beside a suggestion -------------------------------------------------------
+
+def _around(path: Path, f: cm.Finding, text: str) -> str:
+    """The dates or the citing paragraph of a finding, found without the code under test."""
+    q, = f.evidence
+    if f.check == "open_ended":
+        return q.quote
+    return next(p.text for p in provisions(Store.open(path), q.doc_id)
+                if p.start <= q.start and q.end <= p.end)
+
+
+def test_the_whole_dates_or_the_citing_paragraph_are_beside_each_finding(gov_store_copy, capsys):
+    path, found = gov_store_copy, findings(gov_store_copy)
+    store = Store.open(path)
+    r = cs.suggest(path, NOW, dry_run=True)
+    ids = [s.proposal.answers for s in r.suggested] + [f.finding_id for f in r.without]
+    assert set(r.around) == set(ids) and len(ids) == 8
+    for i in ids:
+        a, f = r.around[i], found[i]
+        text = store.text(a.span.doc_id)
+        assert a.span.quote == text[a.span.start:a.span.end] == _around(path, f, text)
+        assert (a.before, a.after) == (0, 0)
+    # the first sentence of these dates is no part of the quote
+    s, = (s for s in r.suggested if s.proposal.target.get("doc_id") == DOC_ENDS)
+    assert "The \\\"pier\\\"" in r.around[s.proposal.answers].span.quote
+    out = adr(capsys, path, "--dry-run")[1]
+    assert out.count("  dates in ") == 4 and out.count("  citing paragraph in ") == 4
+    assert "\\u202ered\\u202c. This rule is effective until June 3, 2026." in out
+    assert "\u202e" not in out and "characters are left out" not in out
+    got = json.loads(adr(capsys, path, "--dry-run", "--json")[1])
+    assert [s["around"] for s in got["suggestions"]] == [
+        {"what": r.around[i].what, "span": r.around[i].span.model_dump(), "before": 0, "after": 0}
+        for i in ids[:6]]
+    assert set(got["around_without"]) == set(ids[6:])
+
+
+def test_a_long_text_is_cut_with_a_mark_and_keeps_the_citation(tmp_path, capsys):
+    filler = "The pier is old. " * 200
+    ends = cx.temporary_rule("2026-04011", f"This rule is effective until June 3, 2026. {filler}")
+    doc, raw = cx.AUDIT_DOCS[2]
+    long = _doc(raw.replace(
+        b"117.999", f"117.40. {filler}See \u00a7 117.999. {filler}".encode()), "xml",
+                doc.source_version, doc.uri)
+    path = cx.make_audited(tmp_path / "gov", docs=[
+        *cx.AUDIT_DOCS[:2], long, *cx.AUDIT_DOCS[3:], ends]).path
+    r = cs.suggest(path, NOW, dry_run=True)
+    s, = (s for s in r.suggested if s.proposal.target.get("doc_id") == ends[0].doc_id)
+    a = r.around[s.proposal.answers]
+    assert a.span.quote.startswith("This rule is effective until") and a.before == 0
+    assert len(a.span.quote) == 1500 and a.after > 1500
+    f, = (f for f in r.without if f.check == "dead_reference")
+    b = r.around[f.finding_id]
+    assert len(b.span.quote) == 1500 and "117.999" in b.span.quote and min(b.before, b.after) > 1500
+    out = adr(capsys, path, "--dry-run")[1]
+    assert f"{a.after} characters are left out after this" in out
+    assert f"{b.before} characters are left out before this and {b.after} after it" in out
+
+
+def test_a_source_fault_says_what_the_store_reads(gov_store_copy):
+    p, = (s.proposal for s in cs.suggest(gov_store_copy, NOW, dry_run=True).suggested
+          if s.proposal.change == {"reason": "source_fault"})
+    assert p.reason == ("33 CFR 117.40, as this store reads it, has no paragraph (z); look at the "
+                        "source first, since a heading may hold it")
+
+
+@pytest.mark.parametrize("end,left_out", [("2031-01-01", 4), ("2026-06-01", 0)])
+def test_dead_references_of_documents_that_will_end_are_counted(end, left_out, gov_store_copy,
+                                                                capsys):
+    path = gov_store_copy
+    assert cs.suggest(path, NOW, dry_run=True).left_out == 0
+    put_in_force(path, cx.end_set(DOC_CITES, end).proposals)
+    r = cs.suggest(path, NOW, dry_run=True)
+    assert r.left_out == left_out
+    assert not [f for f in r.without if f.subject["doc_id"] == DOC_CITES]
+    out = adr(capsys, path, "--dry-run")[1]
+    assert f"{left_out} dead reference(s) left out" in out
+    assert json.loads(adr(capsys, path, "--dry-run", "--json")[1])["counts"]["left_out"] == left_out
+
+
+def test_the_help_says_which_documents_are_left_out(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["curate", "suggest", "--help"])
+    assert "known end in the future are left out" in " ".join(capsys.readouterr().out.split())
+
+
+def test_what_is_decided_while_it_runs_is_not_proposed_again(gov_store_copy, monkeypatch):
+    path = gov_store_copy
+    set_stewards(path, STEWARD)
+    done = []
+
+    def late(store_path, caller, p, view=None):
+        validate(store_path, caller, p, view)
+        if p.kind == "set_end" and not done:
+            done.append(propose(path, Caller("user:ann", None, False, None), p.model_copy(
+                update={"proposer": "user:ann", "via": "cli"})))
+            decide(path, BOSS, done[0], "reject", "no", NOW)
+
+    monkeypatch.setattr(cs, "validate", late)
+    r = cs.suggest(path, NOW)
+    assert [(s.status, s.pid) for s in r.suggested if s.proposal.target.get("doc_id") == DOC_ENDS
+            ] == [("rejected", done[0])]
+    assert [e.pid for e in all_entries(path) if e.proposal.kind == "set_end"] == done

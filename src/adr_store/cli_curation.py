@@ -28,7 +28,7 @@ from adr_store.curation.model import Check, Finding, Kind, Proposal, Span, propo
 from adr_store.curation.proposals import CurationError, Entry, Status, escaped
 from adr_store.curation.shape import one_line
 from adr_store.curation.state import Ids
-from adr_store.curation.suggest import suggest
+from adr_store.curation.suggest import Around, suggest
 from adr_store.curation.transform import Orphan
 from adr_store.curation.view import reading
 
@@ -135,7 +135,9 @@ def _register_curate(subparsers) -> None:
     p = sub.add_parser("suggest", help=help_, description=f"{help_[0].upper()}{help_[1:]}. Each "
                        "is a proposal of system:suggest, for a steward to decide on. What was "
                        "proposed or decided before is not proposed again. The findings without a "
-                       "suggestion are listed too.")
+                       "suggestion are listed too, and beside each finding the whole dates or the "
+                       "paragraph with the citation. Documents with a known end in the future are "
+                       "left out; their dead references are counted.")
     p.add_argument("--store", type=Path, required=True, help="store directory")
     p.add_argument("--dry-run", action="store_true",
                    help="print what would be proposed, and write nothing")
@@ -220,13 +222,18 @@ def _propose(a: argparse.Namespace) -> int:
 def _suggest(a: argparse.Namespace) -> int:
     r = suggest(a.store, datetime.now(UTC), dry_run=a.dry_run)
     counts = {s: sum(x.status == s for x in r.suggested)
-              for s in ("new", *get_args(Status), "invalid")} | {"without": len(r.without)}
+              for s in ("new", *get_args(Status), "invalid")} | {
+                  "without": len(r.without), "left_out": r.left_out}
+    around = {i: {"what": x.what, "span": x.span.model_dump(mode="json"), "before": x.before,
+                  "after": x.after} for i, x in r.around.items()}
     if a.json:
         # without the time: the same store gives the same output
         print(json.dumps({"dry_run": a.dry_run, "counts": counts, "suggestions": [
             {"status": s.status, "id": s.pid, "problem": s.problem,
-             "proposal": s.proposal.model_dump(mode="json", exclude={"proposed_at"})}
-            for s in r.suggested], "without": [f.model_dump(mode="json") for f in r.without]},
+             "proposal": s.proposal.model_dump(mode="json", exclude={"proposed_at"}),
+             "around": around.get(s.proposal.answers)}
+            for s in r.suggested], "without": [f.model_dump(mode="json") for f in r.without],
+            "around_without": {f.finding_id: around.get(f.finding_id) for f in r.without}},
             indent=2))      # ASCII, as in `_list`
         return 0
     print(f"{len(r.suggested)} suggestion(s) for {len(r.suggested) + len(r.without)} finding(s): "
@@ -241,10 +248,25 @@ def _suggest(a: argparse.Namespace) -> int:
         for q in p.evidence:
             print(f"  quote of {escaped(q.doc_id)} {q.start}-{q.end}:")
             _print_block(q.quote)
+        _print_around(r.around.get(p.answers))
     print(f"{len(r.without)} finding(s) without a suggestion")
     for f in r.without:
         print(f"  {f.finding_id[:12]}  {f.check}  {escaped(f.detail)}")
+        _print_around(r.around.get(f.finding_id))
+    print(f"{r.left_out} dead reference(s) left out, of documents with a known end in the future")
     return 0
+
+
+def _print_around(x: Around | None) -> None:
+    if x is None:
+        return
+    print(f"  {x.what} in {escaped(x.span.doc_id)} {x.span.start}-{x.span.end}:")
+    _print_block(x.span.quote)
+    if x.before and x.after:
+        print(f"  [cut: {x.before} characters are left out before this and {x.after} after it]")
+    elif x.before or x.after:
+        print(f"  [cut: {x.before or x.after} characters are left out "
+              f"{'before' if x.before else 'after'} this]")
 
 
 _DONE = {"approve": "approved", "reject": "rejected", "withdraw": "withdrew the approval of"}
