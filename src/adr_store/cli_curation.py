@@ -227,7 +227,8 @@ def _suggest(a: argparse.Namespace) -> int:
     around = {i: {"what": x.what, "span": x.span.model_dump(mode="json"), "before": x.before,
                   "after": x.after} for i, x in r.around.items()}
     if a.json:
-        # without the time: the same store gives the same output
+        # without the time: the same store gives the same suggestions, whatever the day; only
+        # `counts.left_out` depends on today's date
         print(json.dumps({"dry_run": a.dry_run, "counts": counts, "suggestions": [
             {"status": s.status, "id": s.pid, "problem": s.problem,
              "proposal": s.proposal.model_dump(mode="json", exclude={"proposed_at"}),
