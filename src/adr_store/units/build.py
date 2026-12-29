@@ -210,7 +210,8 @@ def build_units(store_path: Path, corpus: Literal["gov", "research", "bench"], *
     if curation is _IN_FORCE:
         curation = in_force(store_path, snapshot)
     decided = None if curation is None else load_set(store_path, curation)
-    overlay = ap.load_overlay(store_path, snapshot)
+    # the base, which the set is applied to after it
+    overlay = ap.load_overlay(store_path, snapshot, curation=None)
     contracts = load_unit_contracts(contracts_dir)
     types = CORPUS_TYPES[corpus]
     built: dict[str, tuple[list[Unit], dict]] = {"concept": _concepts(store, corpus, overlay)}

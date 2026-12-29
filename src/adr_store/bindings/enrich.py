@@ -808,7 +808,9 @@ def enrich_section(section: str, store: Store, cards: list[Unit], client) -> Sec
 def section_cards(store: Store) -> tuple[str, list[Unit]]:
     """(the newest 33 CFR 117 document, its rule cards built by code)."""
     doc = newest_doc(store)
-    return doc, rule_cards(store, doc, ap.load_overlay(store.path, store.snapshot_id))[0]
+    # the cards as they are built, before a decision set: the model's input does not depend on one
+    overlay = ap.load_overlay(store.path, store.snapshot_id, curation=None)
+    return doc, rule_cards(store, doc, overlay)[0]
 
 
 # -- the whole pass ------------------------------------------------------------------------------

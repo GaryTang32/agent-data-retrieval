@@ -122,7 +122,7 @@ def items(gov):
 @pytest.fixture(scope="module")
 def overlay(store):
     s = Store.open(store)
-    return applicability.load_overlay(store, s.snapshot_id)
+    return applicability.load_overlay(store, s.snapshot_id, curation=None)
 
 
 def test_build_gives_the_five_sets(gov, items, overlay):

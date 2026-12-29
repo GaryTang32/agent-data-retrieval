@@ -75,7 +75,8 @@ def _default_view(store_path: Path, tables_id: str, contracts_dir: Path = CONTRA
     m = load_manifest(store_path, tables_id)
     admitted = None
     if m.applicability is not None:
-        overlay = ap.load_overlay(store_path, m.snapshot, m.applicability)
+        # the dates the tables were built with: they are derived data, which no decision changes
+        overlay = ap.load_overlay(store_path, m.snapshot, m.applicability, curation=None)
         docs = {r.doc_id for t in m.tables for r in load_rows(store_path, m, t.table)}
         admitted, _ = overlay.allowed_docs(docs, ap.Filters())
     return ViewDB.build(store_path, m, tables_id, admitted, contracts_dir=contracts_dir)

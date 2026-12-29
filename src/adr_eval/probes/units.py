@@ -22,7 +22,9 @@ a pass outside `REPLAYED_PASSES` (the rules pass, whose record names the store's
 build) is refused before anything is written. The units build config of the reference (format,
 corpus, model passes and their recorded config, unit contracts, whether tables and an
 applicability overlay were read, the tables' extraction) must equal the store's, or the
-reference is refused (ValueError).
+reference is refused (ValueError). When the store's units are of a decision set, the same set is
+applied to the reference and put in force there: what it decides about documents that the view
+does not hold changes nothing in the reference.
 `units-view.json`, written last, records what the reference holds; a reference whose record
 matches is reused (its ACL kept fresh), anything else at its path is refused. References live
 under a root at `<view[:12]>`; `info` records each one's units id and how many of its units
@@ -174,6 +176,8 @@ from adr_eval.probes.acl import (
 from adr_store import acl, handles
 from adr_store import applicability as ap
 from adr_store.bindings.decide import section_of
+from adr_store.curation.state import Base, Ids, load_set, move
+from adr_store.curation.transform import curate_overlay, write_curated_units
 from adr_store.store import Store
 from adr_store.tables import extract as ex
 from adr_store.tables.build import build_tables
@@ -191,8 +195,8 @@ from adr_store.units import closure as closure_mod
 from adr_store.units import tools_units as tu
 from adr_store.units.build import build_units, unit_reports
 from adr_store.units.ecfr import ecfr_docs, normalise_rule_id, rule_cards
-from adr_store.units.envelope import Unit
-from adr_store.units.gate import units_gate
+from adr_store.units.envelope import Unit, is_retired
+from adr_store.units.gate import pin_promoted, units_gate
 from adr_store.units.overlay import UnitsManifest, load_units, load_units_manifest
 from adr_store.units.procedures import WHEN_TO_USE_MAX, ProcedureBody, validate_ir
 from adr_store.units.render import (
@@ -260,7 +264,7 @@ class UnitContext:
     units_id: str
     manifest: UnitsManifest
     units: dict[str, Unit]              # by unit id
-    by_type: dict[str, list[Unit]]      # each sorted by unit id
+    by_type: dict[str, list[Unit]]      # each sorted by unit id; no retired unit
     overlay: ap.Applicability | None
     _visible: dict = field(default_factory=dict)
     _hidden: dict = field(default_factory=dict)
@@ -332,7 +336,9 @@ def _term_keys(u: Unit) -> set[str]:
 
 def unit_context(store_path: Path) -> UnitContext:
     """The probes' view of the store at `store_path`: its HEAD snapshot, ACL snapshot, the
-    units `units/HEAD` names for that snapshot (ValueError without) and its overlay."""
+    units `units/HEAD` names for that snapshot (ValueError without) and the overlay they were
+    built with, that of their decision set when they are of one. A unit that a decision retired
+    is in `units`, as the tools find it by its id, and not in `by_type`."""
     store = Store.open(store_path)
     snap = acl.read_head(store_path)[1]
     units_id = handles.units_head(store_path, store.snapshot_id)
@@ -343,9 +349,10 @@ def unit_context(store_path: Path) -> UnitContext:
     units = sorted(load_units(store_path, m), key=lambda u: u.unit_id)
     by_type: dict[str, list[Unit]] = {}
     for u in units:
-        by_type.setdefault(u.type, []).append(u)
-    overlay = ap.load_overlay(store_path, store.snapshot_id, m.applicability) \
-        if m.applicability is not None else None
+        if not is_retired(u):
+            by_type.setdefault(u.type, []).append(u)
+    overlay = ap.load_overlay(store_path, store.snapshot_id, m.applicability,
+                              curation=handles.set_of(m)) if m.applicability is not None else None
     return UnitContext(Path(store_path), store, snap, units_id, m, {u.unit_id: u for u in units},
                        by_type, overlay)
 
@@ -372,13 +379,15 @@ def secret_of(u: Unit) -> str:
 
 def units_config(store_path: Path, m: UnitsManifest) -> dict:
     """What a units build was built with, apart from its inputs' ids: format, corpus, model
-    passes, unit contracts, whether it read tables (and their extraction) and an overlay."""
+    passes, unit contracts, whether it read tables (and their extraction) and an overlay; and
+    the decision set applied to it, when there is one."""
     tables = None
     if m.tables_id is not None:
         tables = {"extraction": load_tables_manifest(store_path, m.tables_id).extraction}
     return {"format_version": m.format_version, "corpus": m.corpus, "passes": m.passes,
             "contracts": {f.type: [f.contract_version, f.contract_sha256] for f in m.units},
-            "tables": tables, "applicability": m.applicability is not None}
+            "tables": tables, "applicability": m.applicability is not None,
+            **({} if m.curation is None else {"curation": m.curation.id})}
 
 
 def _view_record(ctx: UnitContext, docs: list[str], directory: Path, policy: Path) -> dict:
@@ -430,9 +439,13 @@ def unit_reference(ctx: UnitContext, doc_ids: Iterable[str], dst: Path, *, direc
     tp.bare_reference(ctx.store, docs, dst, directory=directory, policy=policy, clock=clock)
     store = Store.open(dst)
     corpus = ctx.corpus
+    decided = None if ctx.manifest.curation is None else \
+        load_set(ctx.store_path, ctx.manifest.curation.id)
     if ctx.manifest.applicability is not None:
         overlay, _ = ap.derive(store, eq.gov_config() if gov_config is None else gov_config)
         ap.write_overlay(dst, overlay)
+        if decided is not None:
+            overlay, _ = curate_overlay(overlay, decided, store)
         differ = [d for d in docs if overlay.records[d] != ctx.overlay.records[d]]
         if differ:
             raise ValueError(f"{dst}: the applicability of {len(differ)} documents derives "
@@ -452,6 +465,11 @@ def unit_reference(ctx: UnitContext, doc_ids: Iterable[str], dst: Path, *, direc
     units_id = build_units(dst, corpus, passes=passes, client=client).units_id
     if not units_gate(dst, units_id, [], 0, hit=_no_case).promoted:
         raise ValueError(f"{dst}: the reference units were not promoted")
+    if decided is not None:
+        base = Base(store.snapshot_id, units_id, None)
+        units_id, _ = write_curated_units(dst, units_id, decided)
+        pin_promoted(dst, units_id)
+        move(dst, Ids(ctx.manifest.curation.id, units_id, None), base)
     got = units_config(dst, load_units_manifest(dst, units_id))
     if got != want["units_config"]:
         diff = sorted(k for k in got if got[k] != want["units_config"].get(k))

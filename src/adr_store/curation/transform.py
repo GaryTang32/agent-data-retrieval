@@ -479,7 +479,7 @@ def _derived(store_path: Path, m: UnitsManifest) -> ApplicabilityOverlay | None:
     """The overlay the base was built with, which is a derived one."""
     if m.applicability is None:
         return None
-    if ap.load_overlay(store_path, m.snapshot, m.applicability) is None:
+    if ap.load_overlay(store_path, m.snapshot, m.applicability, curation=None) is None:
         raise StoreError(f"{ap.overlay_path(store_path, m.snapshot)} is missing: the applicability "
                          f"overlay that the units were built with; run `adr applicability derive`")
     return ApplicabilityOverlay.model_validate_json(
@@ -500,11 +500,13 @@ def _write_overlay(store_path: Path, curation: str, overlay: ApplicabilityOverla
 
 def _report_of(base: dict, units: list[Unit], store: Store) -> dict:
     """The report of a curated unit file: the base's, with what it counts of the references
-    counted again. It names no decision set, since two sets can give one file."""
+    counted again, without the retired cards: nobody reads what those cite. It names no decision
+    set, since two sets can give one file."""
     if base["type"] != "rule_card":
         return base
     docs = sorted({u.doc_id for u in units})
-    return base | closure_census(units, [p for d in docs for p in provisions(store, d)])
+    live = [u for u in units if not is_retired(u)]
+    return base | closure_census(live, [p for d in docs for p in provisions(store, d)])
 
 
 def _write_type(store_path: Path, m: UnitsManifest, f: UnitFile, contract, units: list[Unit],

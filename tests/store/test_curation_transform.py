@@ -148,7 +148,7 @@ def one_of_each(store: Store, units: list[Unit]) -> dict[str, Proposal]:
 
 
 def overlay_of(store: Store) -> ap.Applicability:
-    return ap.load_overlay(store.path, store.snapshot_id)
+    return ap.load_overlay(store.path, store.snapshot_id, curation=None)
 
 
 def derived_of(store: Store) -> ap.ApplicabilityOverlay:

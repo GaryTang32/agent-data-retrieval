@@ -702,7 +702,7 @@ class _TuneSet:
 
 def _tune_set(store_path: Path, corpus: str, items: list[P4Item]) -> _TuneSet:
     from adr_store import handles
-    from adr_store.applicability import Filters, load_overlay
+    from adr_store.applicability import Filters
     from adr_store.store import Store
     from adr_store.units import index as ui
     from adr_store.units.overlay import load_units, load_units_manifest
@@ -723,7 +723,7 @@ def _tune_set(store_path: Path, corpus: str, items: list[P4Item]) -> _TuneSet:
     if (Path(store_path) / "acl").is_dir():
         access = _unit_tools(Path(store_path), AUDITOR)._access()
         view = frozenset(access.docs) if access is not None else None
-    overlay = load_overlay(store_path, store.snapshot_id)
+    overlay = handles.served_overlay(store_path, store.snapshot_id)
     docs_in_view = sorted(view) if view is not None else store.doc_ids()
     admitted = {}
     for i in items:

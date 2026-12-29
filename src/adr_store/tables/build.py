@@ -90,7 +90,8 @@ def build_tables(store_path: Path, corpus: Literal["gov", "research"], *,
     loaders = ("metadata", "entities", "extraction") if with_extraction \
         else ("metadata", "entities")
     contracts = [c for c in available.values() if c.source.loader in loaders]
-    overlay = ap.load_overlay(store_path, snapshot) if corpus == "gov" else None
+    # tables are derived data, which no decision changes
+    overlay = ap.load_overlay(store_path, snapshot, curation=None) if corpus == "gov" else None
     loaded = fr_tables(store, overlay) if corpus == "gov" else papers_tables(store)
     extraction = None
     if any(c.source.loader == "extraction" for c in contracts):

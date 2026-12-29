@@ -703,18 +703,19 @@ def _p2_store(corpus: str, loaded: LoadedCorpus, config: dict, p1: StoreSystem):
 
 def _ensure_overlays(store, idx) -> tuple[str, str]:
     """(applicability overlay id, dedup overlay id) of the p2 store, derived and written
-    when missing (write-once, as `adr applicability derive` and `adr dedup build`)."""
-    from adr_store import applicability, dedup
+    when missing (write-once, as `adr applicability derive` and `adr dedup build`). While a
+    decision set is in force the first is the overlay it reads, which searches filter by."""
+    from adr_store import applicability, dedup, handles
     from adr_store.cli import GOV_CONFIG
     from adr_store.retrieval.index import chunk_content_sha256
 
-    app = applicability.load_overlay(store.path, store.snapshot_id)
+    app = handles.served_overlay(store.path, store.snapshot_id)
     if app is None:
         overlay, report = applicability.derive(
             store, json.loads(GOV_CONFIG.read_text(encoding="utf-8")))
         applicability.write_overlay(store.path, overlay)
         applicability.write_report(store.path, report)
-        app = applicability.load_overlay(store.path, store.snapshot_id)
+        app = handles.served_overlay(store.path, store.snapshot_id)
     content = chunk_content_sha256(idx.chunks.values())
     dd = dedup.load_overlay(store.path, store.snapshot_id, idx.chunker, content)
     if dd is None:

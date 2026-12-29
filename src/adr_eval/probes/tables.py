@@ -1375,7 +1375,10 @@ def applicability_probes(store_path: Path, tables: tuple[str, ...] = ("fr_docume
     if unknown:
         raise ValueError(f"{store_path}: the current tables have no table "
                          f"{', '.join(unknown)} (they have {', '.join(sorted(ctx.contracts))})")
-    overlay = ap.load_overlay(store_path, ctx.store.snapshot_id, ctx.manifest.applicability)
+    # the dates the tools filter by; without a decision set, those the tables were built with
+    curation = handles.served(store_path, ctx.store.snapshot_id).curation
+    overlay = ap.load_overlay(store_path, ctx.store.snapshot_id, curation=curation,
+                              overlay_id=None if curation else ctx.manifest.applicability)
     seen = ctx.visible(caller)
     chain = {d: chain_of(ctx.store.source(d)) for d in ctx.doc_ids}
     t = Tools(store_path, acl=True, caller=caller, clock=clock)

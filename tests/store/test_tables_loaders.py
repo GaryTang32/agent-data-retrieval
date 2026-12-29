@@ -45,7 +45,8 @@ def tables_store(tmp_path) -> Store:
 
 @pytest.fixture
 def fr(tables_store):
-    return fr_tables(tables_store, ap.load_overlay(tables_store.path, tables_store.snapshot_id))
+    return fr_tables(tables_store, ap.load_overlay(
+        tables_store.path, tables_store.snapshot_id, curation=None))
 
 
 @pytest.fixture
@@ -68,7 +69,8 @@ def doc_id_of(number: str) -> str:
 # -- the v0.1 records are reproduced -------------------------------------------------------------
 
 def test_fr_documents_reproduce_the_gov_records(tables_store):
-    rows = fr_tables(tables_store, ap.load_overlay(tables_store.path, tables_store.snapshot_id))
+    rows = fr_tables(tables_store, ap.load_overlay(
+        tables_store.path, tables_store.snapshot_id, curation=None))
     want = [{k: v for k, v in r.items() if k != "_doc_id"}
             for r in GovAdapter().records(loaded_of(tables_store))]
     assert len(want) == len(FR_DOCS)
@@ -288,7 +290,7 @@ def test_docket_spans_survive_json_escapes_and_non_ascii(tmp_path):
 
 
 def test_status_comes_from_the_applicability_overlay(tables_store, fr):
-    overlay = ap.load_overlay(tables_store.path, tables_store.snapshot_id)
+    overlay = ap.load_overlay(tables_store.path, tables_store.snapshot_id, curation=None)
     for r in fr["fr_documents"]:
         assert r.row["status"] == overlay.records[r.doc_id].status
         assert r.prov["status"].status == "verified" and r.prov["status"].start is None
@@ -394,7 +396,8 @@ def test_build_writes_every_metadata_table_of_the_corpus(tmp_path):
     assert all(t.rejected == 0 for t in result.tables)
     m = ov.load_manifest(store.path, result.tables_id)
     assert (m.snapshot, m.corpus, m.extraction) == (store.snapshot_id, "gov", None)
-    assert m.applicability == ap.load_overlay(store.path, store.snapshot_id).overlay_id
+    assert m.applicability == ap.load_overlay(
+        store.path, store.snapshot_id, curation=None).overlay_id
     assert m.tables == result.tables and result.manifest_path.is_file()
     assert set(result.reports) == {t.table for t in result.tables}
     assert result.reports["fr_documents"]["null_reasons"]["title"] == {"absent": 1}

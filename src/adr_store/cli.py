@@ -154,6 +154,7 @@ from adr_store import (
     applicability,
     cli_curation,
     dedup,
+    handles,
     mcp_server,
     tool_catalog,
     tool_records,
@@ -749,7 +750,7 @@ def _dedup_build(a: argparse.Namespace) -> int:
     existed = path.is_file()
     overlay_id, path = dedup.write_overlay(t.store_path, overlay)
     figures = {"all": dedup.figures(idx.chunks, overlay.clusters), "default": None}
-    app = applicability.load_overlay(t.store_path, t.snapshot)
+    app = handles.served_overlay(t.store_path, t.snapshot)
     if app is not None:
         allowed, _ = app.allowed_docs(t.store.doc_ids(), applicability.Filters())
         figures["default"] = dedup.figures(idx.chunks, overlay.clusters,

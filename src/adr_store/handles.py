@@ -531,6 +531,12 @@ def served(store_path: Path, snapshot: str) -> Ids:
     return replace(ids, curation=own)
 
 
+def served_overlay(store_path: Path, snapshot: str) -> ap.Applicability | None:
+    """The validity dates a call without a handle runs on: those of the decision set in force,
+    else the derived ones; None when there are none (`served`, `applicability.load_overlay`)."""
+    return ap.load_overlay(store_path, snapshot, curation=served(store_path, snapshot).curation)
+
+
 def units_head(store_path: Path, snapshot: str) -> str | None:
     """The id of the store's units build at content snapshot `snapshot`, or None (`served`)."""
     return served(store_path, snapshot).units

@@ -318,7 +318,7 @@ class _Reading:
     def derived_overlay(self) -> None:
         """The overlay the next units build reads, when no units say which it should be."""
         try:
-            ap.load_overlay(self.path, self.snapshot)
+            ap.load_overlay(self.path, self.snapshot, curation=None)
         except (StoreError, OSError) as e:
             path = ap.overlay_path(self.path, self.snapshot)
             self.damaged("applicability", _sha256(path), e, _Repair((path,), _DERIVE))

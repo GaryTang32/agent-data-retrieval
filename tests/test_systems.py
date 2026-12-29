@@ -552,7 +552,7 @@ def test_a_phase2_system_copies_the_store_derives_overlays_and_reuses_the_phase1
     assert (path / "HEAD").read_text() == (p1.store_path / "HEAD").read_text()
     assert p2.fingerprint == p1.fingerprint and p2.w == p1.w and p2.accepts_as_of
     idx = p2.tools.active_index()
-    app = applicability.load_overlay(path, idx.snapshot)
+    app = applicability.load_overlay(path, idx.snapshot, curation=None)
     dd = dedup.load_overlay(path, idx.snapshot, idx.chunker,
                             chunk_content_sha256(idx.chunks.values()))
     assert app is not None and dd is not None

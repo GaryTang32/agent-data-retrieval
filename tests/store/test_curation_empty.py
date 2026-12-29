@@ -433,7 +433,7 @@ def test_after_a_new_ingest_the_set_does_not_apply(curated):
     new = Store.open(curated.path)
     assert new.snapshot_id != curated.snapshot
     ap.write_overlay(new.path, ap.derive(new, uf.UNITS_GOV_CONFIG)[0])
-    derived = ap.load_overlay(new.path, new.snapshot_id).overlay_id
+    derived = ap.load_overlay(new.path, new.snapshot_id, curation=None).overlay_id
     t = tools.Tools(new.path)
 
     def check(units: str | None) -> None:
@@ -561,7 +561,7 @@ def test_overlay_file_is_the_curated_one_only_when_there_is_one(curated):
     assert ap.overlay_file(p, s, c) == curated_overlay_path(p, s, c)
     none = st.write_set(p, DecisionSet(format_version="0.1", proposals=[]))     # ends no document
     assert ap.overlay_file(p, s, none) == ap.overlay_path(p, s)
-    derived, own = ap.load_overlay(p, s), ap.load_overlay(p, s, curation=c)
+    derived, own = ap.load_overlay(p, s, curation=None), ap.load_overlay(p, s, curation=c)
     assert derived.records[gf.DOC_FR1].valid_to is None
     assert own.records[gf.DOC_FR1].valid_to.isoformat() == "2026-02-01"
     assert ap.load_overlay(p, s, own.overlay_id, curation=c).records == own.records

@@ -79,7 +79,7 @@ def test_real_tables_reproduce_the_records(corpus):
         got = records_view(ov.load_rows(store.path, m, "fr_documents"), GOV_FIELDS)
         assert got == want and len(got) == 167
         assert Counter(r["type"] for r in got) == {"Rule": 120, "Proposed Rule": 47}
-        overlay = ap.load_overlay(store.path, store.snapshot_id)
+        overlay = ap.load_overlay(store.path, store.snapshot_id, curation=None)
         assert m.applicability == overlay.overlay_id
         assert {r.row["status"] for r in ov.load_rows(store.path, m, "fr_documents")} <= set(
             ap.STATUSES)
@@ -98,7 +98,7 @@ def test_real_tables_reproduce_the_records(corpus):
 def test_every_real_span_reslices(corpus):
     store = store_of(corpus)
     if corpus == "gov":
-        tables = fr_tables(store, ap.load_overlay(store.path, store.snapshot_id))
+        tables = fr_tables(store, ap.load_overlay(store.path, store.snapshot_id, curation=None))
     else:
         tables = papers_tables(store)
     assert all_spans_reslice(store, tables) > 1000
@@ -106,7 +106,7 @@ def test_every_real_span_reslices(corpus):
 
 def test_real_federal_register_reference_and_docket_counts():
     store = store_of("gov")
-    tables = fr_tables(store, ap.load_overlay(store.path, store.snapshot_id))
+    tables = fr_tables(store, ap.load_overlay(store.path, store.snapshot_id, curation=None))
     refs = {(r.row["title"], r.row["part"]) for r in tables["fr_cfr_refs"]}
     assert len(refs) == 39 and len({r.row["cfr_part"] for r in tables["fr_cfr_refs"]}) == 39
     assert all(r.row["part"] is not None for r in tables["fr_cfr_refs"])

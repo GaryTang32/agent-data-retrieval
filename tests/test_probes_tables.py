@@ -407,7 +407,8 @@ def test_applicability_probes_on_the_drawbridge_tables(three_b):
         [r for r in rows if not r["pass"]]
     assert rows[:51] == tp.applicability_probes(store.path, clock=lambda: NOW)   # FR unchanged
     ctx = tp.table_context(store.path)
-    overlay = ap.load_overlay(store.path, ctx.store.snapshot_id, ctx.manifest.applicability)
+    overlay = ap.load_overlay(store.path, ctx.store.snapshot_id, ctx.manifest.applicability,
+                              curation=None)
     ecfr = sorted((d for d in store.doc_ids() if store.source(d).format == "xml"),
                   key=lambda d: overlay.records[d].valid_from)
     starts = [overlay.records[d].valid_from for d in ecfr]

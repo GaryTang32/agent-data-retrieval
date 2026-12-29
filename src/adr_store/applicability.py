@@ -508,9 +508,11 @@ def write_report(store_path: Path, report: dict) -> Path:
 
 
 def load_overlay(store_path: Path, snapshot: str, overlay_id: str | None = None, *,
-                 curation: str | None = None) -> Applicability | None:
-    """The overlay of a snapshot, or None if there is none; with `curation`, the one that
-    decision set reads (`overlay_file`). Refuses (StoreError) a file whose
+                 curation: str | None) -> Applicability | None:
+    """The overlay of a snapshot that decision set `curation` reads (`overlay_file`), or None if
+    there is none. Every caller names the set: what serves or measures the store, the one in
+    force (`handles.served_overlay`); what derives the data that a set is applied to, None, for
+    the derived dates. Refuses (StoreError) a file whose
     hash is not `overlay_id` (when given), that is not a valid canonical overlay, or that
     describes another snapshot or other documents than the snapshot's."""
     path = overlay_file(store_path, snapshot, curation)

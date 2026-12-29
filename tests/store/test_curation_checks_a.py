@@ -89,7 +89,7 @@ def test_a_planted_store_is_consistent_and_holds_what_a_build_could_write(corpus
     assert (read_units_head(path), read_graph_head(path)) == (ids.units, ids.graph)
     m, gm = load_units_manifest(path, ids.units), load_graph_manifest(path, ids.graph)
     store = Store.open(path)
-    overlay = ap.load_overlay(path, store.snapshot_id)
+    overlay = ap.load_overlay(path, store.snapshot_id, curation=None)
     assert m.applicability == overlay.overlay_id
     assert (gm.units_id, gm.tables_id) == (ids.units, m.tables_id) == (ids.units,
                                                                        to.read_head(path))
@@ -145,7 +145,7 @@ def test_a_planted_store_is_consistent_and_holds_what_a_build_could_write(corpus
 @pytest.mark.parametrize("gone", [{cx.DOC_OLD}, {cx.DOC_OLDEST}, {cx.DOC_OLD, cx.DOC_OLDEST}])
 def test_an_unlinked_version_leaves_a_linked_chain(gone, gov_store):
     """Whichever version goes, the others are linked and dated as the deriver does it."""
-    old = ap.load_overlay(gov_store.path, gov_store.snapshot_id).records
+    old = ap.load_overlay(gov_store.path, gov_store.snapshot_id, curation=None).records
     new = cf.validity._unlinked(old, gone, None)
     fields = {d: e.model_dump() for d, e in new.items()}
     linked = {d: f | {"superseded_by": None, "supersedes": None} for d, f in fields.items()}

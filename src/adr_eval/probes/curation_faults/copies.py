@@ -17,6 +17,7 @@ from typing import Any
 
 from adr_store import applicability as ap
 from adr_store.applicability import Applicability, ApplicabilityOverlay, Envelope
+from adr_store.curation.model import set_of
 from adr_store.curation.state import serving
 from adr_store.graph.overlay import GraphManifest, _manifest_bytes, load_graph_manifest
 from adr_store.records import canonical_json
@@ -234,9 +235,9 @@ class _Copy:
 def _read(path: Path) -> _Copy:
     path = _scratch(path)
     m = units_overlay.load_units_manifest(path, serving(path).units)
-    overlay = ap.load_overlay(path, m.snapshot, m.applicability)
+    overlay = ap.load_overlay(path, m.snapshot, m.applicability, curation=set_of(m))
     if overlay is None and m.applicability is not None:
-        raise StoreError(f"{ap.overlay_path(path, m.snapshot)} is missing")
+        raise StoreError(f"{ap.overlay_file(path, m.snapshot, set_of(m))} is missing")
     return _Copy(path, m.corpus, m.snapshot, units_overlay.load_units(path, m),
                  {} if overlay is None else overlay.records)
 

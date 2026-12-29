@@ -197,7 +197,7 @@ def test_the_view_shows_only_its_documents_rows(built):
 
 def test_as_of_drops_rows_of_documents_not_in_force(built):
     store = Store.open(built.path)
-    overlay = ap.load_overlay(built.path, store.snapshot_id)
+    overlay = ap.load_overlay(built.path, store.snapshot_id, curation=None)
     for as_of in ("2024-03-02", "2024-06-01"):
         view = sorted(visible(built, "user:auditor"))   # all but 2024-00006 (no one's)
         admitted, excluded = overlay.allowed_docs(view, ap.Filters(as_of=as_of))

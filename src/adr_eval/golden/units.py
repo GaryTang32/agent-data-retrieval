@@ -79,6 +79,7 @@ from adr_eval.golden.verify import assign_split
 from adr_eval.llm import CachedFailure, ModelOutputError
 from adr_eval.models import Evidence, Provenance, jsonl_lines
 from adr_store import applicability as ap
+from adr_store.handles import served_overlay
 from adr_store.store import Store
 from adr_store.tables.ecfr import chain_docs
 from adr_store.units.ecfr import PARTS, Provision, cross_refs, provisions
@@ -264,7 +265,7 @@ def rule_universe(store: Store) -> dict[str, list[Provision]]:
 
 
 def _overlay(store: Store) -> ap.Applicability:
-    overlay = ap.load_overlay(store.path, store.snapshot_id)
+    overlay = served_overlay(store.path, store.snapshot_id)
     if overlay is None:
         raise GoldenError(f"{store.path}: no applicability overlay for snapshot "
                           f"{store.snapshot_id[:12]}: an older version's valid_from is unknown"

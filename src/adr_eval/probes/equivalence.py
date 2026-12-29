@@ -46,7 +46,7 @@ from pathlib import Path
 from adr_eval.corpora.base import Document
 from adr_eval.models import GoldenItem
 from adr_eval.probes import SEED
-from adr_store import acl, applicability, dedup
+from adr_store import acl, applicability, dedup, handles
 from adr_store.store import Store, StoreError
 from adr_store.tools import DEFAULT_EMB_CACHE, ToolError, Tools
 
@@ -161,7 +161,7 @@ def describe(path: Path) -> dict:
     store = Store.open(path)
     rec = json.loads((path / VIEW_FILE).read_text(encoding="utf-8"))
     sid, snap = acl.read_head(path)
-    app = applicability.load_overlay(path, store.snapshot_id)
+    app = handles.served_overlay(path, store.snapshot_id)
     return {"path": path.name, "view": rec["view"], "documents": rec["documents"],
             "snapshot": store.snapshot_id, "index": rec["index"],
             "applicability": None if app is None else app.overlay_id,

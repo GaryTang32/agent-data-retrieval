@@ -390,20 +390,20 @@ def test_a_differing_overlay_file_is_refused(store):
 def test_load_overlay_reads_what_was_written(store):
     overlay, _ = ap.derive(store, GOV_CONFIG)
     oid, _ = ap.write_overlay(store.path, overlay)
-    loaded = ap.load_overlay(store.path, store.snapshot_id)
+    loaded = ap.load_overlay(store.path, store.snapshot_id, curation=None)
     assert loaded.overlay_id == oid and loaded.snapshot == store.snapshot_id
     assert loaded.records == overlay.records
-    assert ap.load_overlay(store.path, store.snapshot_id, oid).overlay_id == oid
+    assert ap.load_overlay(store.path, store.snapshot_id, oid, curation=None).overlay_id == oid
 
 
 def test_load_overlay_without_a_file_is_none(store):
-    assert ap.load_overlay(store.path, store.snapshot_id) is None
+    assert ap.load_overlay(store.path, store.snapshot_id, curation=None) is None
 
 
 def test_load_overlay_refuses_a_wrong_hash(store):
     ap.write_overlay(store.path, ap.derive(store, GOV_CONFIG)[0])
     with pytest.raises(StoreError, match="hash"):
-        ap.load_overlay(store.path, store.snapshot_id, "f" * 64)
+        ap.load_overlay(store.path, store.snapshot_id, "f" * 64, curation=None)
 
 
 def test_load_overlay_refuses_a_file_of_another_snapshot(store):
@@ -415,7 +415,7 @@ def test_load_overlay_refuses_a_file_of_another_snapshot(store):
     target.parent.mkdir(parents=True)
     target.write_bytes(path.read_bytes())
     with pytest.raises(StoreError, match="snapshot"):
-        ap.load_overlay(store.path, new)
+        ap.load_overlay(store.path, new, curation=None)
 
 
 def test_load_overlay_refuses_a_bad_schema_or_non_canonical_bytes(store):
@@ -424,19 +424,19 @@ def test_load_overlay_refuses_a_bad_schema_or_non_canonical_bytes(store):
     body = json.loads(path.read_bytes())
     path.write_text(json.dumps(body, indent=2), encoding="utf-8")
     with pytest.raises(StoreError, match="canonical"):
-        ap.load_overlay(store.path, store.snapshot_id)
+        ap.load_overlay(store.path, store.snapshot_id, curation=None)
     first = next(iter(body["records"]))
     body["records"][first]["status"] = "repealed"
     path.write_bytes(json.dumps(body, sort_keys=True, separators=(",", ":")).encode() + b"\n")
     with pytest.raises(StoreError, match="schema"):
-        ap.load_overlay(store.path, store.snapshot_id)
+        ap.load_overlay(store.path, store.snapshot_id, curation=None)
 
 
 def test_load_overlay_refuses_another_deriver(store):
     overlay, _ = ap.derive(store, GOV_CONFIG)
     ap.write_overlay(store.path, overlay.model_copy(update={"deriver": "envelope-2"}))
     with pytest.raises(StoreError, match="deriver 'envelope-2'"):
-        ap.load_overlay(store.path, store.snapshot_id)
+        ap.load_overlay(store.path, store.snapshot_id, curation=None)
 
 
 def test_load_overlay_refuses_records_that_do_not_match_the_snapshot(store):
@@ -446,7 +446,7 @@ def test_load_overlay_refuses_records_that_do_not_match_the_snapshot(store):
                                                    if k != first}})
     ap.write_overlay(store.path, fewer)
     with pytest.raises(StoreError, match="documents"):
-        ap.load_overlay(store.path, store.snapshot_id)
+        ap.load_overlay(store.path, store.snapshot_id, curation=None)
 
 
 def test_a_record_keyed_by_another_doc_id_is_invalid():
@@ -555,7 +555,7 @@ def test_filters_refuse_a_datetime_as_of():
 def test_allowed_docs_counts_what_the_filters_exclude(store):
     overlay, _ = ap.derive(store, GOV_CONFIG)
     ap.write_overlay(store.path, overlay)
-    a = ap.load_overlay(store.path, store.snapshot_id)
+    a = ap.load_overlay(store.path, store.snapshot_id, curation=None)
     every = store.doc_ids()
     allowed, excluded = a.allowed_docs(every, Filters())
     assert allowed == frozenset(every) - {doc_id(V2024), doc_id(V2025)} and excluded == 2

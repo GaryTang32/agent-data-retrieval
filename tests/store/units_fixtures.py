@@ -120,7 +120,7 @@ def make_units_store(path: Path, docs=None, *, rules=None) -> Store:
 
 def overlay_of(store: Store) -> ap.Applicability | None:
     """The store's applicability overlay (as written by `make_units_store`)."""
-    return ap.load_overlay(store.path, store.snapshot_id)
+    return ap.load_overlay(store.path, store.snapshot_id, curation=None)
 
 
 @pytest.fixture

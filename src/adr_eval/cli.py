@@ -1241,7 +1241,7 @@ def _probes_temporal(a: argparse.Namespace) -> int:
 
     from adr_eval import probes
     from adr_eval.probes import temporal
-    from adr_store.applicability import load_overlay
+    from adr_store.handles import served_overlay
     from adr_store.tools import ToolError, Tools
 
     t0 = time.perf_counter()
@@ -1269,7 +1269,7 @@ def _probes_temporal(a: argparse.Namespace) -> int:
             f"\nfix: activate it (`adr index {systems.P2_REFERENCE} --store {a.store}` with "
             f"the recorded weights; an `adr-eval retrieval` run of a p2 system does so) or "
             f"pass --allow-other-index to probe this index (recorded in the output)")
-    overlay = load_overlay(tools.store_path, tools.snapshot)
+    overlay = served_overlay(tools.store_path, tools.snapshot)
     if overlay is None:
         raise runner.RunError(f"{a.store}: no applicability overlay; run `adr applicability "
                               f"derive --store {a.store}`")
