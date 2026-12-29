@@ -31,7 +31,8 @@ cases are never run.
 - **A store with `curation/`** (Phase 6 spec §8): as in the units gate, the candidate must be a
   build of the decision set in force, or of none (CurationStateError), and HEAD moves by a joint
   move under its lock (`curation.state.move`); it refuses too when `curation/` appears during the
-  evaluation.
+  evaluation. Also as there, a base that the candidate brings is compared with the one in force,
+  without a tolerated flip (`GraphGateOnNewBase`).
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ from typing import TYPE_CHECKING
 
 from adr_store import handles
 from adr_store.curation.model import set_of
-from adr_store.curation.state import Ids, gate_move, gate_start, still_without
+from adr_store.curation.state import Ids, NewBase, Start, gate_move, gate_start, still_without
 from adr_store.graph.model import GraphError
 from adr_store.graph.overlay import (
     CODE_VERSION,
@@ -52,7 +53,7 @@ from adr_store.graph.overlay import (
     load_graph_manifest,
     read_graph_head,
 )
-from adr_store.store import Store
+from adr_store.store import Store, StoreError
 from adr_store.tools import ToolError, Tools
 from adr_store.units.overlay import read_units_head
 
@@ -77,6 +78,13 @@ class GraphGateResult:
     head_before: str | None
     head_after: str | None
     note: str | None = None     # NO_CASES when promoted on the build checks only
+
+
+@dataclass(frozen=True, kw_only=True)
+class GraphGateOnNewBase(GraphGateResult):
+    """That of a candidate which brings another base than the one in force."""
+
+    new_base: NewBase
 
 
 class _PinnedTools(Tools):
@@ -206,6 +214,37 @@ def _evaluate(store_path: Path, candidate: str, cand: GraphManifest, against: st
                            against, against)
 
 
+def _new_base(store_path: Path, cand: GraphManifest, start: Start | None, cases: list[GraphCase]
+              ) -> NewBase | None:
+    """The comparison of the candidate's base with the one in force; None when it brings no other
+    one."""
+    if cand.curation is None or cand.curation.base == start.base.graph:
+        return None
+    new, old = cand.curation.base, start.base.graph
+    m, why = load_graph_manifest(store_path, new), None
+    n = sum(c.item.split == "dev" for c in cases)
+    if old is None:
+        why = "there is none"
+    else:
+        try:
+            was = load_graph_manifest(store_path, old)
+            if was.snapshot != m.snapshot:
+                why = f"that one is of snapshot {was.snapshot[:12]}"
+            else:
+                _pin(store_path, old, was)
+        except StoreError as e:
+            why = f"that one cannot be loaded: {e}"
+    if why is None and not n:
+        if _has_golden_set(cand.corpus):
+            raise GraphError(f"the base in force is {old[:12]}, and the candidate brings "
+                             f"{new[:12]}: no dev case to show that the new base keeps its exact "
+                             f"cases; give gold cases (graph/HEAD is unchanged)")
+        why = f"{cand.corpus} has no golden set for the graph"
+    if why is not None:
+        return NewBase(new, old, (), 0, why)
+    return NewBase(new, old, _evaluate(store_path, new, m, old, cases, 0).flips, n, None)
+
+
 def evaluate_graph(store_path: Path, candidate: str, against: str | None, cases: list[GraphCase],
                    max_flips: int = 0, *, units_id: str,
                    exact: dict[str, set[str]] | None = None) -> GraphGateResult:
@@ -223,8 +262,8 @@ def evaluate_graph(store_path: Path, candidate: str, against: str | None, cases:
 def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_flips: int = 0
                ) -> GraphGateResult:
     """Evaluate `candidate` against `graph/HEAD` on the dev cases of `cases` and move HEAD to it
-    when it has at most `max_flips` flips (module docstring). GraphError: refused before any
-    plan ran, HEAD unchanged."""
+    when it has at most `max_flips` flips, and a new base that it brings none (module docstring).
+    GraphError: refused, HEAD unchanged."""
     store_path = Path(store_path)
     cand = _checked(store_path, candidate, cases, max_flips)
     start = gate_start(store_path, candidate, cand.curation, cand.snapshot)
@@ -234,7 +273,11 @@ def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_fli
     if head is None and named is not None:
         raise GraphError(f"graph/HEAD names {named[:12]}, a build that does not load; "
                          f"graph/HEAD is unchanged")
+    new = None if head == candidate else _new_base(store_path, cand, start, cases)
     r = _evaluate(store_path, candidate, cand, head, cases, max_flips)
+    if new is not None:
+        r = GraphGateOnNewBase(**vars(r) | {"promoted": r.promoted and not new.flips},
+                               new_base=new)
     if r.promoted and head != candidate:
         if start is None:
             still_without(store_path)

@@ -1631,7 +1631,21 @@ def _graph_promote(a: argparse.Namespace) -> int:
               f"{len(r.gains)} gain(s)")
         if r.flips:
             print(f"  flips: {', '.join(r.flips)}")
+    _print_new_base(r)
     return 0 if r.promoted else EXIT_CONFORMANCE
+
+
+def _print_new_base(r) -> None:
+    """The line of a gate on the base that a build with decisions brings, if it brings one."""
+    b = getattr(r, "new_base", None)
+    if b is None:
+        return
+    line = f"  base: {b.id[:12]} for {b.current[:12] if b.current else 'none'}, the base in force; "
+    if b.note is not None:
+        print(f"{line}it was not compared: {' '.join(b.note.split())}")
+    else:
+        print(f"{line}{len(b.flips)} flip(s) of {b.n} case(s) (none is allowed)"
+              + (f": {', '.join(b.flips)}" if b.flips else ""))
 
 
 def _graph_stats(a: argparse.Namespace) -> int:
@@ -1844,6 +1858,7 @@ def _units_gate(a: argparse.Namespace) -> int:
               f"{len(r.gains)} gain(s)")
         if r.flips:
             print(f"  flips: {', '.join(r.flips)}")
+        _print_new_base(r)
     return 0 if r.promoted else EXIT_CONFORMANCE
 
 

@@ -24,7 +24,8 @@ away too, and the decisions are applied again to new units (`_Reading.beside_dam
 
 The decisions themselves (the part `decisions`) have no command: a log that lost some, or that
 cannot be read, is repaired by people, from a backup or by deciding again. Apply refuses until
-then."""
+then. That comes before every repair that moves curation/HEAD or units/HEAD away, since these tell
+which decisions were in force."""
 
 from __future__ import annotations
 
@@ -81,11 +82,10 @@ _TABLES_OF = ("gov", "research")        # the corpora that `adr tables build` ca
 
 def stale_parts(store_path: Path) -> list[Finding]:
     """One finding per part (snapshot, tables, units, graph, index, curation, applicability,
-    decisions) that
-    was built from something else than what the store has, or is damaged (then nothing was expected
-    and what the damaged file names is given). During a move the ids are the old ones, as for every
-    reader. A store whose own snapshot cannot be read gets that finding alone. StoreError only for
-    a path that holds no store."""
+    decisions) that was built from something else than what the store has, or is damaged (then
+    nothing was expected and what the damaged file names is given). During a move the ids are the
+    old ones, as for every reader. A store whose own snapshot cannot be read gets that finding
+    alone. StoreError only for a path that holds no store."""
     store_path = Path(store_path)
     try:
         snapshot = Store.open(store_path).snapshot_id
@@ -143,16 +143,20 @@ class _Reading:
     snapshot: str
     faults: list[_Fault] = field(default_factory=list)
     known_set: bool = True      # the curation state is sound
+    in_force: str | None = None     # the decision set in force for the snapshot
 
     def findings(self) -> list[Finding]:
         if not self.known_set:
             self.beside_damage()
-        out = []
+        out, tell = [], {self.path / d / "HEAD" for d in (CURATION_DIR, UNITS_DIR)}
+        undecided = any(f.part == "decisions" for f in self.faults)
         for f in self.faults:
             first = [p for p in _READS.get(f.repair.builds, ()) if any(
                 g.part == p and self.goes_before(g, f) for g in self.faults)]
             if f.repair.after:
                 first = [f.repair.after]
+            if undecided and "decisions" not in first and tell & set(f.repair.away):
+                first = ["decisions", *first]
             after = f"after the repair of {_and(first)}, " if first else ""
             out.append(finding(
                 "stale_part", {"part": f.part, "expected": f.expected, "found": f.found},
@@ -172,9 +176,12 @@ class _Reading:
 
     def goes_before(self, g: _Fault, f: _Fault) -> bool:
         """Whether the repair of `g`, whose part that of `f` reads, comes first. `adr curate apply`
-        waits for no part that it builds itself, nor for one that waits for it."""
+        waits for no part that it builds itself, nor for one that waits for it or that it leaves
+        nothing to do for."""
         if f.repair.builds != "curation":
             return True
+        if g.part != "decisions" and not (g.repair.away or g.repair.commands or g.repair.write):
+            return False
         applied = {h.part for h in self.faults if h.repair.builds == "curation"}
         return g.repair.builds != "curation" and g.repair.after != "curation" and not (
             g.part == "graph" and "units" in applied)
@@ -256,7 +263,6 @@ class _Reading:
         tables_id, units_id, graph_id, curation_id = (
             head_text(self.path / d / "HEAD") for d in (TABLES_DIR, UNITS_DIR, GRAPH_DIR,
                                                     CURATION_DIR))
-        in_force = None         # the decision set in force for the snapshot
         try:
             ids, base = read_state(self.path)
             # it gives None for a HEAD that is absent and for one that names nothing
@@ -270,7 +276,7 @@ class _Reading:
                 if base is None:
                     raise CurationStateError("curation/base.json is missing")
                 if base.snapshot == self.snapshot:
-                    in_force = curation_id
+                    self.in_force = curation_id
                 else:
                     self.stale("curation", "snapshot", self.snapshot, base.snapshot,
                                f"the decisions were applied to snapshot {_short(base.snapshot)} "
@@ -290,17 +296,19 @@ class _Reading:
                                      and tables.corpus != units.corpus):
                 self.built_on("units", units, "tables", tables_id, units.tables_id)
             if self.known_set:
-                self.built_on("units", units, "decision set", in_force, set_of(units))
+                self.built_on("units", units, "decision set", self.in_force, set_of(units))
                 self.overlay(units)
         else:
             self.derived_overlay()
         if graph is not None:
-            if units_known:
+            # a graph of another set is built again by `adr curate apply`, on whatever units: a
+            # graph without decisions in its place would leave nothing that asks for them
+            if units_known and not (self.known_set and self.in_force != set_of(graph)):
                 self.built_on("graph", graph, "units", units_id, graph.units_id)
             if tables_known:
                 self.built_on("graph", graph, "tables", tables_id, graph.tables_id)
             if self.known_set:
-                self.built_on("graph", graph, "decision set", in_force, set_of(graph))
+                self.built_on("graph", graph, "decision set", self.in_force, set_of(graph))
         self.index()
 
     def decisions(self) -> None:
@@ -366,8 +374,9 @@ class _Reading:
             note = _NOT_COMPARED
         elif part == "units":
             note = "the gate needs a current ACL snapshot (adr acl sync)"
+        commands, note = self.commands(part, m, not runs, note)
         return _Repair(() if runs else (self.path / part / "HEAD",),
-                       self.derive_first(m) + _commands(part, m, first=not runs), note, builds=part)
+                       self.derive_first(m) + commands, note, builds=part)
 
     def build_first(self, part: str, id_: str) -> _Repair:
         """Build the part anew in the place of the build `id_`, which is damaged or which no HEAD
@@ -383,8 +392,23 @@ class _Reading:
             "tables": "; with --with-extraction if the build in use had the extraction tables",
             "units": "; with --with-passes and the model passes of the build in use, if it had any",
             "graph": ""}[part])
+        commands, note = self.commands(part, m, True, note)
         return _Repair(tuple(p for p in away if p.exists()),
-                       self.derive_first(m) + _commands(part, m, first=True), note, builds=part)
+                       self.derive_first(m) + commands, note, builds=part)
+
+    def commands(self, part: str, m: Any, first: bool, note: str) -> tuple[tuple[str, str], str]:
+        """`_commands` and the note on them; with gold also when there is no HEAD to compare with
+        while a decision set is in force: the gate compares a new base with the one in force."""
+        build, promote = _commands(part, m, first=first)
+        gold = {"units": UNIT_GOLD, "graph": GRAPH_GOLD}.get(part, {})
+        corpus = corpus_of(self.path) if m is None else m.corpus
+        if self.in_force is not None and corpus in gold and " --gold " not in promote:
+            promote += f" --gold {'DIR' if part == 'units' else GRAPH_GOLD[corpus]}"
+            note += ("; the gold is for the base of the decisions, which the gate compares with "
+                     "the one in force when it changes")
+            if part == "units":
+                note += ", and needs a current ACL snapshot (adr acl sync)"
+        return (build, promote), note
 
     def derive_first(self, m: Any) -> tuple[str, ...]:
         """The command for an overlay when `m` was built with one and the snapshot has none yet
@@ -587,12 +611,34 @@ def corpus_of(store_path: Path) -> str | None:
 
 
 def sets_in_use(store_path: Path) -> list[str]:
-    """The decision set that curation/HEAD names, then that of the units in use: when the HEAD is
-    damaged or names what cannot be read, they tell which it was."""
+    """The decision set that curation/HEAD names, then those of the units and the graph in use: when
+    the HEAD is damaged or names what cannot be read, they tell which it was."""
     ids = start(store_path).ids
     m = _manifest(store_path, "units", ids.units) if ids.units and re.fullmatch(
         _HEX64, ids.units) else None
-    return list(dict.fromkeys(i for i in (ids.curation, m and set_of(m)) if i))
+    g = handles.graph_manifest(store_path, ids.graph)
+    return list(dict.fromkeys(i for i in (ids.curation, m and set_of(m), g and set_of(g)) if i))
+
+
+def units_to_decide_on(store_path: Path, snapshot: str) -> tuple[str, str] | None:
+    """(The units in use, those the decisions are applied to), of `snapshot` and whole, as far as
+    the HEADs, the base and the graph in use tell when some of them are damaged; the second for both
+    when only they are left. None: a proposal cannot be checked."""
+    def whole(units_id: str | None) -> UnitsManifest | None:
+        m = handles.units_manifest(store_path, units_id)
+        return m if m is not None and m.snapshot == snapshot else None
+
+    s = start(store_path)
+    g = handles.graph_manifest(store_path, s.ids.graph)
+    if (m := whole(s.ids.units)) is not None:
+        base = s.ids.units if m.curation is None else m.curation.base
+        if whole(base) is not None:
+            return s.ids.units, base
+    before = g and g.curation and handles.graph_manifest(store_path, g.curation.base)
+    for id_ in (s.base and s.base.units, before and before.units_id):
+        if (m := whole(id_)) is not None and m.curation is None:
+            return id_, id_
+    return None
 
 
 def _loads(store_path: Path, units_id: str) -> bool:

@@ -112,6 +112,18 @@ class Start:
         return not self.damaged and (self.ids.curation is None) == (self.base is None)
 
 
+@dataclass(frozen=True)
+class NewBase:
+    """What a gate found on the base of a curated candidate that is not the one in force: decisions
+    can mask in the candidate what the base lost, and a withdrawal serves the base."""
+
+    id: str
+    current: str | None         # the base in force
+    flips: tuple[str, ...]      # hit on the base in force, missed by the new one (sorted)
+    n: int                      # the cases compared
+    note: str | None            # why the two were not compared
+
+
 class CurationStateError(StoreError):
     """The curation state is damaged, unsettled, or would have to be overwritten."""
 

@@ -23,7 +23,7 @@ from typing import Literal
 from adr_store.acl import USER
 from adr_store.curation.audit import Caller
 from adr_store.curation.checks.common import is_text
-from adr_store.curation.checks.parts import sets_in_use
+from adr_store.curation.checks.parts import sets_in_use, units_to_decide_on
 from adr_store.curation.model import (
     Decision,
     DecisionSet,
@@ -46,9 +46,9 @@ from adr_store.curation.proposals import (
 )
 from adr_store.curation.rules import check, conflict
 from adr_store.curation.shape import CurationError
-from adr_store.curation.state import load_set, read_bytes, sync_path, writing
+from adr_store.curation.state import load_set, read_bytes, start, sync_path, writing
 from adr_store.curation.view import View, open_store, reading
-from adr_store.store import StoreError
+from adr_store.store import Store, StoreError
 
 
 def decide(store_path: Path, caller: Caller, pid: str,
@@ -146,7 +146,7 @@ def approved_set(store_path: Path) -> DecisionSet:
 class Lost:
     """Decisions that made the set in use what it is, and that the log does not have any more."""
 
-    curation: str       # the set
+    curation: str | None    # the set; None: which it was, or whether there was one, is not known
     what: str           # what is lost
     remedy: str         # what a steward can do
 
@@ -155,19 +155,27 @@ def lost_decisions(store_path: Path) -> Lost | None:
     """What the decision log lost of the set in use, the first of `parts.sets_in_use` that can be
     read: each of its proposals was approved, so one without any decision had a line that is gone.
     That is no withdrawal, which is a line too. A set whose own file cannot be read is known when
-    the approvals and withdrawals in the log gave it at some time. StoreError when the log cannot
-    be read."""
+    the approvals and withdrawals in the log gave it at some time. When no decision is approved and
+    a damaged state leaves no set to be found, that is given as a loss too: it can be the
+    withdrawal of everything or a log that is gone, and only a steward can say which
+    (`--withdraw-all`). StoreError when the log cannot be read."""
     path = Path(store_path)
     log = read_log(path)            # first: another decision can come in between
     found, ids = all_entries(path), sets_in_use(path)
     for id_ in ids:
         try:
-            return _lost_of(id_, load_set(path, id_), found)
+            return _lost_of(path, id_, load_set(path, id_), found)
         except StoreError:
             if _once_approved(log, found, id_):
                 return None
     if not ids:
-        return None
+        if start(path).sound or any(e.status == "approved" for e in found):
+            return None
+        return Lost(None, "no decision is approved in curation/decisions.jsonl, and the curation "
+                    "state is damaged so that nothing tells which decisions were in force",
+                    "restore curation/decisions.jsonl from a backup, or, when no decision is to be "
+                    "in force, confirm that: give --withdraw-all to the adr curate apply that "
+                    "repairs the curation state")
     return Lost(id_, f"the decision log has lost the decisions of decision set {id_[:12]}, "
                 f"which is in use, and what that set holds cannot be read either",
                 "restore curation/ from a backup. When its proposals are still there, approving "
@@ -177,19 +185,27 @@ def lost_decisions(store_path: Path) -> Lost | None:
                 "graph build, adr graph promote)")
 
 
-def _lost_of(id_: str, s: DecisionSet, found: list[Entry]) -> Lost | None:
+def _lost_of(path: Path, id_: str, s: DecisionSet, found: list[Entry]) -> Lost | None:
     decided = {e.pid: bool(e.decisions) for e in found}
     lost = [p for p in map(proposal_id, s.proposals) if not decided.get(p)]
     if not lost:
         return None
     gone = sum(p not in decided for p in lost)
-    n = len(lost)
+    n, show = len(lost), "(adr curate list --store S --status open shows them)"
+    if gone:
+        remedy = (f"the files of {gone} of these proposals are gone too: restore curation/ from a "
+                  f"backup")
+    elif units_to_decide_on(path, Store.open(path).snapshot_id) is not None:
+        remedy = (f"restore curation/decisions.jsonl from a backup, or approve or reject those "
+                  f"proposals again {show}")
+    else:
+        remedy = (f"restore curation/decisions.jsonl from a backup. Without one they cannot be "
+                  f"approved again yet, since the units that a proposal is checked on cannot be "
+                  f"read or are of another snapshot: do the repair of units first then, and after "
+                  f"it approve or reject them {show}")
     return Lost(id_, f"the decision log has lost {n} decision{'s' * (n > 1)}: as many proposals of "
                 f"decision set {id_[:12]}, which is in use, have none in curation/decisions.jsonl",
-                f"the files of {gone} of these proposals are gone too: restore curation/ from a "
-                f"backup" if gone else
-                "restore curation/decisions.jsonl from a backup, or approve or reject those "
-                "proposals again (adr curate list --store S --status open shows them)")
+                remedy)
 
 
 def _once_approved(log: list[Decision], found: list[Entry], id_: str) -> bool:

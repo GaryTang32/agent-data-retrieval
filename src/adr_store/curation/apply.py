@@ -21,6 +21,8 @@ set say what the files must hold. A damaged file is moved aside as `<name>.damag
 deleted. When the base is lost it is what the builds in use name as theirs. When these are gone too,
 apply refuses, and says what to build. The decisions it cannot repair: when the log has none for a
 proposal of the set in use it refuses, since a lost line is no withdrawal (`decide.lost_decisions`).
+When nothing is approved and a damaged state does not tell which set was in use, a steward has to
+say that everything is withdrawn (`withdraw_all`).
 
 The unit-index tuning of the base is pinned for the curated units as it is, and never tuned again.
 Both are asked with it, so it is pinned before the evaluation; without a move the pin is removed.
@@ -124,9 +126,11 @@ class _From:
 
 def apply_set(store_path: Path, *, unit_cases: list[UnitCase],
               unit_hit: Callable[[Path, str, UnitCase], bool], graph_cases: list[GraphCase],
-              retrieval: Evaluate | None, emb=None, dry_run: bool = False) -> ApplyResult:
+              retrieval: Evaluate | None, emb=None, dry_run: bool = False,
+              withdraw_all: bool = False) -> ApplyResult:
     """Put the approved set in force (module docstring). `emb` (an `EmbeddingCache`) is needed when
     the unit index of the store has dense vectors. `dry_run`: build and evaluate, and move nothing.
+    `withdraw_all`: a steward's word that no decision is to be in force.
     CurationError or another StoreError, with nothing moved, when it cannot be evaluated: gold that
     is not that of the corpus or that the base does not answer (module docstring), builds of another
     snapshot, or a state that changed meanwhile."""
@@ -139,9 +143,13 @@ def apply_set(store_path: Path, *, unit_cases: list[UnitCase],
         if note := settle(path):
             notes.append(note)
         start = state.start(path)
-    if (lost := lost_decisions(path)) is not None:
+    if (lost := lost_decisions(path)) is not None and not (withdraw_all and lost.curation is None):
         raise CurationError(f"{lost.what}. Nothing was moved: {lost.remedy}")
     s, snapshot = approved_set(path), Store.open(path).snapshot_id
+    if withdraw_all and s.proposals:
+        raise CurationError(f"{len(s.proposals)} proposal(s) are approved, so not everything is "
+                            f"withdrawn: withdraw each (adr curate withdraw), or leave out "
+                            f"--withdraw-all")
     base = _base(path, snapshot, start, bool(s.proposals))
     if not s.proposals:
         return _withdraw(path, start, base, notes, dry_run)

@@ -2,9 +2,11 @@
 force and taken back (Phase 6 spec §8; criteria A4, A5, N1, R2 and R3). The stores are the audited
 fixtures, copied per test; no model is called."""
 
+import hashlib
 import json
 import re
 import shutil
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -26,11 +28,18 @@ from adr_store.curation.checks.parts import stale_parts
 from adr_store.curation.model import DecisionSet, Proposal, curation_id, proposal_id, set_of
 from adr_store.curation.proposals import propose
 from adr_store.curation.shape import CurationError
-from adr_store.curation.state import Base, CurationStateError, Ids, read_base, serving
+from adr_store.curation.state import (
+    Base,
+    CurationStateError,
+    Ids,
+    NewBase,
+    read_base,
+    serving,
+)
 from adr_store.graph import gate as graph_gate_mod
 from adr_store.graph.gate import GraphGateResult, evaluate_graph, graph_gate
 from adr_store.graph.model import GraphError
-from adr_store.graph.overlay import load_graph_manifest, read_graph_head
+from adr_store.graph.overlay import _manifest_bytes, load_graph_manifest, read_graph_head
 from adr_store.records import canonical_json
 from adr_store.store import Store, StoreError
 from adr_store.units import gate as units_gate_mod
@@ -43,6 +52,8 @@ from adr_store.units.overlay import (
     load_units,
     load_units_manifest,
     read_units_head,
+    write_units,
+    write_units_manifest,
 )
 from tests.store import curation_fixtures as cx
 from tests.store import test_curation_checks_b as tb
@@ -55,7 +66,7 @@ from tests.store.test_curation_checks_a import tree
 from tests.store.test_curation_state import Stop, stop_before
 from tests.store.test_graph_gate import ONE_EACH_GOV, cases, full, without_cites
 from tests.store.test_retrieval import fake_cache
-from tests.store.test_units_build import CASES, derived, fixture_hit
+from tests.store.test_units_build import CASES, CONTRACTS, derived, fixture_hit
 
 audited_stores, gov_store, valid = cx.audited_stores, cx.gov_store, tp.valid
 store_copy, gov_store_copy, procedures = cx.store_copy, cx.gov_store_copy, tb.procedures
@@ -874,6 +885,181 @@ def test_ordinary_builds_use_the_set_in_force(gov_graph_store, applied, valid, g
     assert stale_parts(path) == []
 
 
+# -- a base is never recorded without a comparison (ruling 31) -------------------------------------
+
+MASKED = "33 CFR 117.31(a)"         # no case of `GOV_CASES` asks for it
+C4 = UnitCase("c4", "rule", {"ref": MASKED, "corpus": "gov-rules"})
+
+
+@pytest.fixture
+def masked(gov_graph_store, applied):
+    """(path, the ids before any decision, a units build of the set in force whose base lost the
+    card that the set retires): neither the units in use nor the build have that card."""
+    path, old = gov_graph_store, serving(gov_graph_store)
+    approve(path, *map(_retires, gold_card(path, MASKED)))
+    assert applied(path).moved
+    base = derived(path, old.units, MASKED)
+    units, _ = tr.write_curated_units(path, base, cd.approved_set(path))
+    m = load_units_manifest(path, units)
+    assert (m.curation.id, m.curation.base) == (serving(path).curation, base)
+    return path, old, units
+
+
+def _on_base(path: Path, graph: str, base: str) -> str:
+    """The graph `graph` of a decision set again, as one made from `base`."""
+    m = load_graph_manifest(path, graph)
+    data = _manifest_bytes(m.model_copy(update={
+        "curation": m.curation.model_copy(update={"base": base})}))
+    id_ = hashlib.sha256(data).hexdigest()
+    builds = path / "graph" / "builds"
+    shutil.copytree(builds / graph, builds / id_)
+    (builds / id_ / "manifest.json").write_bytes(data)
+    return id_
+
+
+@pytest.mark.parametrize("max_flips", [0, 9])
+def test_a_units_gate_refuses_a_loss_of_the_base_that_a_decision_masks(max_flips, masked, applied):
+    path, old, units = masked
+    before, base = heads(path), load_units_manifest(path, units).curation.base
+    r = units_gate(path, units, [*GOV_CASES, C4], max_flips, live_hit)
+    assert r.flips == [] and not r.promoted and heads(path) == before
+    assert r.new_base == NewBase(base, old.units, ("c4",), 4, None)
+    withdraw(path, *(p for p, s in tp.statuses(path).items() if s == "approved"))
+    assert applied(path).after == old == serving(path) and live_hit(path, old.units, C4)
+
+
+@pytest.mark.parametrize("max_flips", [0, 9])
+def test_a_graph_gate_refuses_a_loss_of_the_base_that_a_decision_masks(
+        max_flips, gov_graph_store, applied, valid, graph_cases):
+    path, old = gov_graph_store, serving(gov_graph_store)
+    weak = without_cites(path)
+    lost = evaluate_graph(path, weak, old.graph, graph_cases, units_id=old.units).flips
+    pids = approve(path, valid["add_alias"])
+    graph = _on_base(path, applied(path).after.graph, weak)
+    before = heads(path)
+    r = graph_gate(path, graph, graph_cases, max_flips)
+    assert r.flips == () and not r.promoted and heads(path) == before
+    assert r.head_after == r.head_before == serving(path).graph
+    n = sum(c.item.split == "dev" for c in graph_cases)
+    assert lost and r.new_base == NewBase(weak, old.graph, lost, n, None)
+    withdraw(path, *pids)
+    assert applied(path).after == old == serving(path)
+
+
+def test_a_new_base_that_keeps_every_hit_is_recorded(masked):
+    path, old, units = masked
+    base = load_units_manifest(path, units).curation.base
+    r = units_gate(path, units, GOV_CASES, 0, live_hit)
+    assert r.promoted and r.new_base == NewBase(base, old.units, (), 3, None)
+    assert read_base(path) == Base(Store.open(path).snapshot_id, base, old.graph)
+    # the same base again is no new one
+    assert type(units_gate(path, units, GOV_CASES, 0, live_hit)) is UnitsGateResult
+
+
+@pytest.mark.parametrize("part", ["units", "graph"])
+def test_a_new_base_needs_gold_cases_also_without_a_head(part, masked, valid, graph_cases):
+    """`adr audit` has a HEAD that names a damaged build moved away."""
+    path, old, units = masked
+    if part == "graph":
+        (path / "graph" / "HEAD").rename(path / "graph" / "HEAD-of-before")
+        weak = _uncurated(path, old.graph)
+        candidate = _on_base(path, (path / "graph" / "HEAD-of-before").read_text().strip(), weak)
+    else:
+        (path / "units" / "HEAD").unlink()
+    before = heads(path)
+    with pytest.raises(StoreError, match="base.*give gold cases.*HEAD is unchanged"):
+        if part == "units":
+            units_gate(path, units, [], 0, live_hit)
+        else:
+            graph_gate(path, candidate, [])
+    assert heads(path) == before
+    r = units_gate(path, units, GOV_CASES, 0, live_hit) if part == "units" else graph_gate(
+        path, candidate, graph_cases)
+    assert r.promoted and r.new_base.note is None and r.new_base.n > 0
+
+
+def _uncurated(path: Path, graph: str) -> str:
+    """Another graph with the content of `graph`, which has no decisions."""
+    m = load_graph_manifest(path, graph)
+    data = _manifest_bytes(m.model_copy(update={"seq": m.seq + 7}))
+    id_ = hashlib.sha256(data).hexdigest()
+    builds = path / "graph" / "builds"
+    shutil.copytree(builds / graph, builds / id_)
+    (builds / id_ / "manifest.json").write_bytes(data)
+    return id_
+
+
+@pytest.mark.parametrize("part", ["units", "graph"])
+@pytest.mark.parametrize("fault", ["damaged", "of another snapshot"])
+def test_a_new_base_that_cannot_be_compared_is_recorded_and_said(part, fault, masked, graph_cases,
+                                                                 capsys, gold_args):
+    path, old, units = masked
+    base, other = read_base(path), "ab" * 32
+    if part == "graph":
+        candidate = _on_base(path, serving(path).graph, _uncurated(path, old.graph))
+    if fault == "damaged" and part == "units":
+        file = path / "units" / base.snapshot / f"units-{old.units[:16]}.json"
+        file.write_text("{")
+    elif fault == "damaged":
+        (path / "graph" / "builds" / old.graph / "manifest.json").write_text("{")
+    elif part == "units":
+        m = load_units_manifest(path, old.units).model_copy(update={"snapshot": other})
+        shutil.copytree(path / "units" / base.snapshot, path / "units" / other)
+        base = replace(base, units=write_units_manifest(path, m)[0])
+    else:
+        m = load_graph_manifest(path, old.graph).model_copy(update={"snapshot": other})
+        id_ = hashlib.sha256(_manifest_bytes(m)).hexdigest()
+        shutil.copytree(path / "graph" / "builds" / old.graph, path / "graph" / "builds" / id_)
+        (path / "graph" / "builds" / id_ / "manifest.json").write_bytes(_manifest_bytes(m))
+        base = replace(base, graph=id_)
+    st.move(path, serving(path), base)
+    was = getattr(base, part)
+    args = ("units", "gate", "--store", path, "--candidate", units, "--max-flips", "0", "--gold",
+            gold_args[1]) if part == "units" else (
+        "graph", "promote", "--store", path, "--candidate", candidate, "--gold", gold_args[3])
+    code, out, err = adr(capsys, *args)
+    assert code == 0, err
+    new = getattr(read_base(path), part)
+    line, = [x for x in out.splitlines() if "base" in x]
+    assert new != was and "was not compared" in line and new[:12] in line and was[:12] in line
+    assert ("cannot be loaded" if fault == "damaged" else f"snapshot {other[:12]}") in line
+
+
+def test_the_gate_commands_name_the_flips_of_the_base(masked, gold_args, capsys, graph_cases):
+    path, old, units = masked
+    args = ("units", "gate", "--store", path, "--candidate", units, "--max-flips", "5", "--gold",
+            gold_args[1])
+    before = heads(path)
+    code, out, _ = adr(capsys, *args)
+    assert code == cli.EXIT_CONFORMANCE and heads(path).items() >= before.items()
+    line, = [x for x in out.splitlines() if "base" in x]
+    assert "refused" in out.splitlines()[0] and "1 flip(s) of 2 case(s)" in line
+    assert "gov-rules-001" in line and old.units[:12] in line
+    code, out, _ = adr(capsys, *args, "--json")
+    assert json.loads(out)["new_base"]["flips"] == ["gov-rules-001"]
+
+
+def test_what_has_no_gold_records_a_new_base_and_says_so(store_copy, applied, tmp_path):
+    path = store_copy("research")
+    sync(path)
+    set_stewards(path, STEWARD)
+    old = serving(path)
+    approve(path, _alias_of(path))
+    tb.gold_of(path, "research", "graph")
+    items = graph_golden.load_items(graph_golden.graph_dir("research") / "items.jsonl")
+    assert applied(path, unit_cases=[], retrieval=None, graph_cases=[
+        graph_gate_mod.GraphCase(i.item_id, i) for i in items]).moved
+    m = load_units_manifest(path, old.units)
+    kept = load_units(path, m, "concept")[:-1]
+    fewer = write_units(path, m.snapshot, CONTRACTS["concept"], kept, {})
+    base = write_units_manifest(path, m.model_copy(update={
+        "units": [fewer if f.type == "concept" else f for f in m.units]}))[0]
+    units, _ = tr.write_curated_units(path, base, cd.approved_set(path))
+    (path / "units" / "HEAD").unlink()
+    r = units_gate(path, units, [], 0, live_hit)
+    assert r.promoted and "no golden set" in r.new_base.note and read_base(path).units == base
+
+
 def _newer_units(path: Path, applied, valid) -> tuple[Ids, str]:
     """After `adr units gate` and before `adr graph promote`: (the ids before any decision, the
     units in use)."""
@@ -976,16 +1162,17 @@ def mend(path: Path, corpus: str, capsys, away: Path) -> list[str]:
     while found := stale_parts(path):
         waits = {f.finding_id: re.search(r"after the repair of ([a-z, ]+), (?:move|run)", f.detail)
                  for f in found}
-        f = next(f for f in found if waits[f.finding_id] is None)
+        f = next(f for f in found if waits[f.finding_id] is None and _steps(f))
         done.append(f.subject["part"])
         assert len(done) < 12, f.detail
         repair_named(path, f, corpus, capsys, away)
     return done
 
 
-def follow(path: Path, corpus: str, capsys, away: Path) -> None:
-    """Do everything one report says, as someone who does not run the audit in between."""
-    left = stale_parts(path)
+def follow(path: Path, corpus: str, capsys, away: Path, left: list | None = None) -> None:
+    """Do everything one report says (default: that of now), as someone who does not run the audit
+    in between."""
+    left = stale_parts(path) if left is None else left
     while left:
         waits = {f.finding_id: re.search(r"after the repair of ([a-z, ]+), (?:move|run)", f.detail)
                  for f in left}
@@ -1167,6 +1354,26 @@ def test_a_derived_overlay_other_than_that_of_the_base_is_reported_and_repaired(
     assert not applied(path).moved
     withdraw(path, *pids)
     assert applied(path).moved and stale_parts(path) == []
+
+
+@pytest.mark.parametrize("harmed", [("units HEAD",), ("units HEAD", "graph"),
+                                    ("units", "graph HEAD")])
+def test_the_named_repair_gives_gold_for_a_base_that_changes(harmed, in_force, procedures, capsys,
+                                                             tmp_path):
+    """No HEAD is left to compare with, but the base is, and it changes with the derived dates."""
+    path, _, new = in_force
+    was, files = read_base(path), tb.files_read(path)
+    file = files["overlay"]
+    dates = ap.ApplicabilityOverlay.model_validate_json(file.read_bytes())
+    env = dates.records[cx.DOC_NEW].model_copy(update={"issuer": "Another Agency"})
+    file.write_bytes(canonical_json(dates.model_copy(
+        update={"records": dates.records | {cx.DOC_NEW: env}})))
+    for name in harmed:
+        files[name].write_text("{")
+    assert mend(path, "gov", capsys, tmp_path / "away")
+    base = read_base(path)
+    assert stale_parts(path) == [] and serving(path).curation == new.curation
+    assert base.units != was.units and base.graph != was.graph
 
 
 def test_the_dates_of_a_set_are_not_known_without_its_units(in_force):
@@ -1425,6 +1632,17 @@ def test_a_lost_log_is_refused_and_each_proposal_can_be_decided_again(
     assert stale_parts(path) == [] and log.read_bytes() != whole
 
 
+def test_each_proposal_can_be_decided_again_beside_damaged_units(gov_graph_store, applied, valid):
+    """Also one that answers a finding, which is looked for in the units in use."""
+    path = gov_graph_store
+    pids = approve(path, *valid.values())
+    assert applied(path).moved
+    harm(path, "units")
+    for pid in pids:
+        cd.decide(path, caller_of(path, STEWARD), pid, "approve", "again", NOW)
+    assert of_decisions(path) == [] and stale_parts(path) != []
+
+
 def test_a_shortened_log_is_refused(in_force, applied, valid):
     path, old, new = in_force
     log = path / "curation" / "decisions.jsonl"
@@ -1531,6 +1749,156 @@ def test_a_torn_last_decision_is_passed_over_and_other_damage_is_refused(in_forc
     assert tree(path) == before
 
 
+def harm(path: Path, *names: str) -> None:
+    """Delete the decision log and damage the files `names` of `files_read`."""
+    files = tb.files_read(path)
+    for n in names:
+        files[n].write_text("{")
+    files["decisions"].unlink()
+
+
+def waits_for_decisions(found: list) -> list:
+    """The findings but that of the decisions; those that move a HEAD away, and the repair of the
+    state, come after it."""
+    for f in found:
+        if {"units/HEAD", "curation/HEAD"} & set(_steps(f)) or any(APPLY in s for s in _steps(f)):
+            assert re.search(r"after the repair of [a-z, ]*decisions", f.detail) or re.search(
+                "after the repair of curation", f.detail), f.detail
+    return [f for f in found if f.subject["part"] != "decisions"]
+
+
+# two parts of the state that tell which set was in force are damaged, and the log is gone
+TRIPLE = [("curation HEAD", "units HEAD"), ("curation HEAD", "units"), ("base", "unit file"),
+          ("base", "units HEAD"), ("base", "units"), ("curation HEAD", "base", "units HEAD"),
+          ("curation HEAD", "base", "units")]
+
+
+@pytest.mark.parametrize("names", TRIPLE)
+@pytest.mark.parametrize("audits", ["one", "each time"])
+def test_a_lost_log_beside_two_damaged_files_is_repaired_first(names, audits, in_force, applied,
+                                                               procedures, capsys, tmp_path):
+    path, _, new = in_force
+    whole = (path / "curation" / "decisions.jsonl").read_bytes()
+    harm(path, *names)
+    refuses(path, applied, "lost 2 decisions", "othing was moved", "backup")
+    refuses(path, lambda p, **kw: applied(p, withdraw_all=True, **kw), "lost 2 decisions")
+    found = stale_parts(path)
+    f, = of_decisions(path)
+    assert "has lost 2 decisions" in f.detail and f.subject["expected"] == new.curation
+    left = waits_for_decisions(found)
+    (path / "curation" / "decisions.jsonl").write_bytes(whole)
+    if audits == "one":
+        follow(path, "gov", capsys, tmp_path / "away", left)
+    else:
+        assert mend(path, "gov", capsys, tmp_path / "away")
+    ids = serving(path)
+    assert stale_parts(path) == [] and (ids.curation, ids.units) == (new.curation, new.units)
+    assert as_auditor(path).define("strong signal").senses
+
+
+@pytest.mark.parametrize("names", [*TRIPLE, ("units",), ("units HEAD",),
+                                   ("base", "graph HEAD"), ("base", "units", "graph")])
+def test_the_text_on_lost_decisions_says_what_can_be_done_beside_other_damage(
+        names, in_force, procedures, capsys, tmp_path, valid):
+    """It offers to approve again only where that works."""
+    path, _, new = in_force
+    harm(path, *names)
+    left, (f,) = waits_for_decisions(stale_parts(path)), of_decisions(path)
+    pids = [proposal_id(valid[k]) for k in ("add_alias", "set_end")]
+    who = caller_of(path, STEWARD)
+    again = "approve or reject those proposals again" in f.detail
+    assert again == (names != ("base", "units", "graph"))
+    if not again:
+        with pytest.raises(StoreError):
+            cd.decide(path, who, pids[0], "approve", "again", NOW)
+        assert "cannot be approved again yet" in f.detail
+        units, = [x for x in left if x.subject["part"] == "units"]
+        repair_named(path, units, "gov", capsys, tmp_path / "away")
+        left.remove(units)
+    for pid in pids:
+        cd.decide(path, who, pid, "approve", "again", NOW)
+    follow(path, "gov", capsys, tmp_path / "away", left)
+    ids = serving(path)
+    assert stale_parts(path) == [] and (ids.curation, ids.units) == (new.curation, new.units)
+
+
+def test_decisions_lost_before_an_ingest_are_made_again_on_new_units(in_force, procedures, capsys,
+                                                                     tmp_path, valid):
+    path, _, new = in_force
+    store, away = Store.open(path), tmp_path / "away"
+    store.add(*fr_doc("2026-09999"))
+    store.commit()
+    acl.sync(path)
+    (path / "curation" / "decisions.jsonl").unlink()
+    f, = of_decisions(path)
+    assert "cannot be approved again yet" in f.detail and "repair of units first" in f.detail
+    pids = [proposal_id(valid[k]) for k in ("add_alias", "set_end")]
+    with pytest.raises(StoreError, match="another snapshot"):
+        cd.decide(path, caller_of(path, STEWARD), pids[0], "approve", "again", NOW)
+    for part in ("applicability", "tables", "units"):
+        for f in [f for f in stale_parts(path) if f.subject["part"] == part]:
+            repair_named(path, f, "gov", capsys, away)
+    f, = of_decisions(path)
+    assert "approve or reject those proposals again" in f.detail
+    for pid in pids:
+        cd.decide(path, caller_of(path, STEWARD), pid, "approve", "again", NOW)
+    assert mend(path, "gov", capsys, away)
+    assert serving(path).curation == new.curation and stale_parts(path) == []
+
+
+def test_when_nothing_tells_the_set_in_use_a_withdrawal_is_confirmed(in_force, applied, capsys,
+                                                                     tmp_path):
+    path, old, new = in_force
+    harm(path, "curation HEAD", "units HEAD", "graph HEAD")
+    refuses(path, applied, "no decision is approved", "which decisions were in force",
+            "othing was moved", "restore curation/decisions.jsonl", "--withdraw-all")
+    f, = of_decisions(path)
+    assert "--withdraw-all" in f.detail and f.subject["expected"] is None and _steps(f) == []
+    waits_for_decisions(stale_parts(path))
+    before = heads(path)
+    r = applied(path, dry_run=True, withdraw_all=True)
+    assert not r.moved and r.after == old and heads(path) == before
+    r = applied(path, withdraw_all=True)
+    assert r.moved and r.after == serving(path) == old and stale_parts(path) == []
+
+
+@pytest.mark.parametrize("names", [("curation HEAD", "units HEAD", "graph HEAD"),
+                                   ("curation HEAD", "base", "units", "graph"),
+                                   ("base", "curation HEAD", "units HEAD", "graph HEAD")])
+@pytest.mark.parametrize("choice", ["restore", "withdraw"])
+def test_the_audit_leads_through_when_nothing_tells_the_set_in_use(
+        choice, names, in_force, procedures, capsys, tmp_path):
+    path, old, new = in_force
+    log = path / "curation" / "decisions.jsonl"
+    whole = log.read_bytes()
+    harm(path, *names)
+    left, (f,) = waits_for_decisions(stale_parts(path)), of_decisions(path)
+    assert "--withdraw-all" in f.detail
+    if choice == "restore":
+        log.write_bytes(whole)
+    else:
+        left = [x.model_copy(update={"detail": x.detail.replace(APPLY, f"{APPLY} --withdraw-all")})
+                for x in left]
+    follow(path, "gov", capsys, tmp_path / "away", left)
+    ids, want = serving(path), new if choice == "restore" else old
+    assert stale_parts(path) == [] and (ids.curation, ids.units) == (want.curation, want.units)
+
+
+def test_a_withdrawal_of_everything_is_not_confirmed_while_something_is_approved(in_force,
+                                                                                 applied):
+    path, _, _ = in_force
+    refuses(path, lambda p, **kw: applied(p, withdraw_all=True, **kw),
+            "2 proposal.s. are approved", "adr curate withdraw")
+
+
+def test_a_known_state_needs_no_word_to_withdraw(in_force, applied, valid):
+    """The log says that everything was withdrawn, and the set in use is known."""
+    path, old, _ = in_force
+    withdraw(path, *(proposal_id(valid[k]) for k in ("add_alias", "set_end")))
+    (path / "curation" / "HEAD").write_text("{")
+    assert applied(path).moved and serving(path) == old
+
+
 # -- the command -----------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -1582,6 +1950,17 @@ def test_the_help_says_what_a_withdrawal_after_an_ingest_needs(capsys):
         cli.main(["curate", "apply", "--help"])
     text = " ".join(capsys.readouterr().out.split())
     assert "after an ingest, build and promote units of the new snapshot first" in text
+
+
+def test_the_command_takes_the_word_of_a_steward_for_a_withdrawal(in_force, gold_args, capsys):
+    path, old, _ = in_force
+    harm(path, "curation HEAD", "units HEAD", "graph HEAD")
+    code, _, err = curate_apply(capsys, path, *gold_args)
+    assert code == 2 and "--withdraw-all" in err
+    code, _, err = curate_apply(capsys, path, *gold_args, "--withdraw-all", who=ANN)
+    assert code == 2 and "steward" in err
+    code, out, err = curate_apply(capsys, path, *gold_args, "--withdraw-all")
+    assert code == 0 and out.startswith("withdrawn") and serving(path) == old, err
 
 
 def test_the_command_exits_for_a_refusal(gov_graph_store, graph_cases, golden, valid, gold_args,

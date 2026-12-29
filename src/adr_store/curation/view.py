@@ -23,10 +23,10 @@ from adr_store.acl import AclDenied
 from adr_store.curation.audit import Caller
 from adr_store.curation.checks import STEWARD_ONLY, AuditCtx, load_audit_ctx
 from adr_store.curation.checks.common import DAMAGED, UNREADABLE
-from adr_store.curation.checks.parts import sets_in_use
+from adr_store.curation.checks.parts import sets_in_use, units_to_decide_on
 from adr_store.curation.model import Check, Finding, Proposal
 from adr_store.curation.shape import CurationError, day
-from adr_store.curation.state import CurationStateError, Ids, load_set, serving_base, start
+from adr_store.curation.state import CurationStateError, Ids, load_set, serving_base
 from adr_store.curation.waivers import PARTLY_QUOTED, documents, find_finding
 from adr_store.handles import units_manifest
 from adr_store.store import Store, StoreError
@@ -83,19 +83,27 @@ class View:
     @cached_property
     def _units_ids(self) -> tuple[str | None, str | None]:
         """(The units in use, those a decision set is applied to.) For a steward also beside a
-        damaged curation state when decisions are lost, as far as the units in use tell it: `adr
-        curate apply` repairs that state, but not before they decided again."""
-        from adr_store.curation.decide import lost_decisions  # it imports this module
-
+        damaged curation state or damaged units when decisions of a known set are lost, as far as
+        the rest of the store tells them (`units_to_decide_on`): what is damaged is repaired only
+        after they decided again."""
         try:
             ids, base = serving_base(self.path, self.store.snapshot_id)
         except CurationStateError:
-            units = start(self.path).ids.units
-            m = None if units is None else units_manifest(self.path, units)
-            if m is None or not self.caller.steward or lost_decisions(self.path) is None:
+            if (found := self._beside_damage()) is None:
                 raise
-            return units, units if m.curation is None else m.curation.base
-        return ids.units, ids.units if base is None else base.units
+            return found
+        units = (ids.units, ids.units if base is None else base.units)
+        if self.caller.steward and any(units_manifest(self.path, i) is None for i in units):
+            return self._beside_damage() or units
+        return units
+
+    def _beside_damage(self) -> tuple[str, str] | None:
+        from adr_store.curation.decide import lost_decisions  # it imports this module
+
+        if not self.caller.steward or (lost := lost_decisions(self.path)) is None or (
+                lost.curation is None):
+            return None
+        return units_to_decide_on(self.path, self.store.snapshot_id)
 
     def _load(self, units_id: str | None) -> AuditCtx:
         try:

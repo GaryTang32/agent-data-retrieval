@@ -149,6 +149,9 @@ def _register_curate(subparsers) -> None:
                    help="the golden file whose dev items must keep their evidence (gov needs it)")
     p.add_argument("--as-of", type=_date, default=None, metavar="YYYY-MM-DD",
                    help="search the dev items as of this date too (default today)")
+    p.add_argument("--withdraw-all", action="store_true",
+                   help="confirm that no decision is to be in force, when a damaged state does not "
+                        "tell which ones were")
     p.add_argument("--dry-run", action="store_true",
                    help="build and compare, and move nothing")
     p.add_argument("--json", action="store_true", help="print the result as JSON")
@@ -223,7 +226,8 @@ def _apply(a: argparse.Namespace) -> int:
     gold = cli.apply_gold(a.store, corpus_of(a.store), a.units_gold, a.graph_gold, a.golden,
                           a.as_of or date.today())
     try:
-        r = apply_set(a.store, **gold, emb=tools.make_embedding_cache(), dry_run=a.dry_run)
+        r = apply_set(a.store, **gold, emb=tools.make_embedding_cache(), dry_run=a.dry_run,
+                      withdraw_all=a.withdraw_all)
     except ValueError as e:
         raise CurationError(str(e)) from e
     shown = [o for o in r.orphans if o.pid in seen]
