@@ -371,13 +371,16 @@ handle that replays it exactly.
 a proposal, and only a steward of the store can approve it. If the store is yours alone, make
 yourself its steward:
 
-1. Add your name to `users` in `config/acl/directory.json`, with the groups whose documents you
-   are to see: `"user:maria": ["group:acme/0"]`. The role shows you no further document, and you
-   decide only on what you see.
+1. Add your name to `users` in `config/acl/directory.json`, as in `"user:maria": [...]`, with
+   **every group listed under `groups`** if the whole store is yours (`user:auditor` there is an
+   example). The role shows you no further document: with only some groups you see only some of the
+   faults, and nothing tells you that there are more. To check, compare the counts of
+   `adr audit --store <store>` with those of the same command and `--as user:maria`.
 2. Run `adr acl sync --store <store>`. Run it again when a command says that the ACL snapshot is
    too old (after an hour, `max_sync_age_s` in `config/acl/policy.json`). A user who is not in the
    directory gets `access denied (F4)`.
-3. Write `<store>/curation/stewards.json` by hand; no command writes it:
+3. Create the directory `<store>/curation` if it is not there, and write `stewards.json` in it by
+   hand; no command writes it:
 
 ```json
 {"stewards": ["user:maria"], "allow_self_approval": true}
@@ -402,10 +405,20 @@ adr curate apply --store <store> --as user:maria <gold> --dry-run     # compares
 adr curate apply --store <store> --as user:maria <gold>               # puts them in force
 ```
 
-A repair of your own is written with `adr curate propose`. `<gold>` is the golden sets of the
-corpus, on which `apply` refuses a loss. For `gov`: `--units-gold golden/gov-rules/v0.1
-golden/gov-procedures/v0.1 --graph-gold gov-graph --golden golden/gov/v0.2/items.jsonl`; for
-`research`: `--graph-gold research-graph`; for `bench`: `--units-gold golden/bench-procedures/v0.1`.
+A repair of your own is written with `adr curate propose`, for a fault that `suggest` leaves out or
+repairs in another way than you want. This one gives a rule its end; `valid_to` is the first day
+**no longer** in force, and the evidence is a span of the stored text, which `adr curate suggest`
+and `adr audit` print beside the fault:
+
+```bash
+adr curate propose --store <store> --as user:maria set_end --target '{"doc_id": "<doc id>"}' \
+  --change '{"valid_to": "2020-11-02"}' --evidence <doc id>:1548:1649 --reason "<why>"
+```
+
+`<gold>` is the golden sets of the corpus, on which `apply` refuses a loss. For `gov`:
+`--units-gold golden/gov-rules/v0.1 golden/gov-procedures/v0.1 --graph-gold gov-graph --golden
+golden/gov/v0.2/items.jsonl`; for `research`: `--graph-gold research-graph`; for `bench`:
+`--units-gold golden/bench-procedures/v0.1`.
 
 To undo a repair, withdraw its approval and apply again; with nothing left approved, `apply` needs
 no `<gold>` and moves back to the builds from before the decisions:
