@@ -133,7 +133,8 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     `adr-eval golden graph --verify --plans` (`golden.graph_plans.OUT_ROOT`) goes to the session
     directory's `runs`.
     The default output roots of `adr-eval p4-retrieval` and `adr-eval p5-retrieval`
-    (`phase4.OUT_ROOT`, `phase5.OUT_ROOT`) go there too, the PPR tuning file
+    (`phase4.OUT_ROOT`, `phase5.OUT_ROOT`) go there too, as do those of `adr-eval curation`
+    (`phase6.OUT_ROOT`, and `phase6.SCRATCH_ROOT` for its scratch copies), the PPR tuning file
     (`phase5.TUNING_PATH`, which `adr-eval p5-tune` writes) is a fresh path per test (absent
     until a test writes it: the defaults apply), and
     the unit-index tuning file (`units.index.TUNING_PATH`, which `adr-eval p4-tune` writes and
@@ -229,6 +230,10 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     flags = tmp_path_factory.mktemp("runtime-config") / "runtime.json"
     flags.write_bytes(sim_runtime.RUNTIME_CONFIG.read_bytes())
     monkeypatch.setattr(sim_runtime, "RUNTIME_CONFIG", flags)
+    from adr_eval import phase6
+
+    monkeypatch.setattr(phase6, "OUT_ROOT", writable_state / "runs")
+    monkeypatch.setattr(phase6, "SCRATCH_ROOT", writable_state / "curation-probes")
     from adr_store.curation import config as curation_config
 
     monkeypatch.setattr(curation_config, "GOLDEN_ROOT", tmp_path_factory.mktemp("golden-audit"))

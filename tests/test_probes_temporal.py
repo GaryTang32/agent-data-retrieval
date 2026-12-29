@@ -4,6 +4,7 @@ chapter. No model calls; lexical-only index."""
 
 import json
 import re
+import shutil
 from collections import defaultdict
 from datetime import date, timedelta
 
@@ -17,8 +18,16 @@ from adr_eval.corpora.registry import write_manifest
 from adr_eval.models import Evidence, GoldenItem
 from adr_eval.probes import temporal
 from adr_store import applicability, dedup, tools
+from adr_store.curation.model import Span
+from adr_store.curation.state import Base, Ids, move
+from adr_store.curation.transform import write_curated_units
+from adr_store.handles import served_overlay
 from adr_store.store import Store
+from adr_store.units.gate import pin_promoted
+from adr_store.units.overlay import load_units_manifest
 from tests.conftest import _base
+from tests.store import curation_fixtures as cx
+from tests.store import units_fixtures as uf
 from tests.test_adapters import HTTP, RecordedFetcher
 
 GOV_CONFIG = json.loads((HTTP / "gov" / "config.json").read_text())
@@ -355,3 +364,51 @@ def test_the_cli_refuses_an_index_that_is_not_the_recorded_phase1_one(gov, items
     assert (data["config"]["index_phase1"], data["config"]["allow_other_index"]) == \
         (False, True)
     assert "other index" in next(out.iterdir()).joinpath("probes.md").read_text()
+
+
+def test_the_cli_probes_the_dates_of_a_decision_set_in_force(gov, items, store, tmp_path,
+                                                             monkeypatch):
+    """With a set in force that ends the newer eCFR version, the tools and the probes read the dates
+    of that set: asked as of a later day it is not returned any more, no returned chunk is out of
+    its dates, and the run says which dates it read."""
+    path = tmp_path / "curated"
+    shutil.copytree(store, path)
+    base = uf.promote_units(path)
+    s = Store.open(path)
+    derived = applicability.load_overlay(path, s.snapshot_id, curation=None)
+    ended = _doc(gov, NEW).doc_id
+    asked = [*items, _item(gov, id="gov-asof-2", qtype="policy_asof", as_of=date(2025, 12, 1),
+                           question="Housatonic River drawbridge opening schedule")]
+    evidence = [Span(doc_id=ended, start=0, end=20, quote=s.text(ended)[:20])]
+    decisions = cx.end_set(ended, "2025-10-01")
+    decisions = decisions.model_copy(update={"proposals": [
+        p.model_copy(update={"evidence": evidence}) for p in decisions.proposals]})
+    units, orphans = write_curated_units(path, base, decisions)
+    assert orphans == []
+    move(path, Ids(load_units_manifest(path, units).curation.id, units, None),
+         Base(s.snapshot_id, base, None))
+    pin_promoted(path, units)
+    served = served_overlay(path, s.snapshot_id)
+    assert served.records[ended].valid_to == date(2025, 10, 1)
+
+    _cli_corpus(monkeypatch, gov, asked)
+    _recorded(monkeypatch, tmp_path, tools.Tools(path).active_index().fingerprint)
+
+    def run(name: str, of) -> dict:
+        assert main(["probes", "temporal", "gov", "--store", str(of), "--out",
+                     str(tmp_path / name)]) == 0
+        return json.loads(next((tmp_path / name).iterdir()).joinpath("probes.json").read_text())
+
+    before, after = run("before", store), run("after", path)
+    assert before["config"]["applicability"] == derived.overlay_id
+    assert after["config"]["applicability"] == served.overlay_id != derived.overlay_id
+    assert {k: {m: b["n"] for m, b in v.items()} for k, v in after["summary"].items()} == {
+        k: {m: b["n"] for m, b in v.items()} for k, v in before["summary"].items()}
+    assert all(b.get("offending_chunks", 0) == 0 for v in after["summary"].values()
+               for b in v.values())
+
+    def returned(data: dict) -> list[int]:
+        return [p["n_returned"] for p in data["probes"] if p.get("as_of") == "2025-12-01"
+                and p["set"] == "T1"]
+
+    assert returned(before)[0] > 0 and returned(after) == [0]

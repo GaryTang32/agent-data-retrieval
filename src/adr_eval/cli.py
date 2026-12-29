@@ -1401,6 +1401,57 @@ def _write_probe_run(a, kind: str, started, files: dict, md: str) -> Path:
     return d
 
 
+def _curation(a: argparse.Namespace) -> int:
+    """`adr-eval curation --criterion NAME` (Phase 6 spec §11): one criterion, on one store or
+    several, one after another. No model call. Exit code 0 only if the criterion passed on every
+    store, and no store changed."""
+    from datetime import UTC, datetime
+
+    from adr_eval import phase6
+    from adr_eval.probes.curation_setup import Options, ProbeError
+
+    root = Path(runner.load_config().get("p2_store_dir", ".cache/store-p2"))
+    root = root if root.is_absolute() else runner.REPO_ROOT / root
+    corpora = ("gov",) if a.criterion == "A3" else ("gov", "research", "bench")
+    stores = a.store or [root / c for c in corpora]
+    opts = Options(
+        only=tuple(a.only), tuning=a.tuning, tables_store=a.tables_store,
+        rows=tuple((Path(b), Path(c)) for b, c in a.rows), described=a.described,
+        units_gold=tuple(a.units_gold) or None, graph_gold=tuple(a.graph_gold) or None,
+        golden=a.golden, directory=a.directory, policy=a.policy, generator=a.generator,
+        keep=a.keep)
+    scratch = Path(a.scratch or phase6.SCRATCH_ROOT)
+    guarded = {s: phase6.fingerprint(s) for s in [*stores, *filter(None, [a.tables_store])]}
+    if missing := [str(s) for s, files in guarded.items() if not files]:
+        raise runner.RunError(f"there is no store at {', '.join(missing)}")
+    if inside := [str(s) for s in guarded if scratch.resolve().is_relative_to(Path(s).resolve())]:
+        raise runner.RunError(f"--scratch {scratch} is inside the store {inside[0]}")
+    started, results = datetime.now(UTC), []
+    try:
+        for s in stores:
+            t0 = time.perf_counter()
+            for r in phase6.run_criterion(a.criterion, s, scratch, a.seed, options=opts):
+                r.counts["wall_clock_s"] = round(time.perf_counter() - t0, 1)
+                results.append(r)
+                said = {True: "passed", False: "FAILED", None: "not measured"}[r.passed]
+                print(f"{r.criterion} {r.corpus}: {said}. {r.note}")
+                print(json.dumps(r.counts, sort_keys=True))
+                if r.counts["failures"] or not r.passed:
+                    print(f"  listed in {scratch / f'{r.criterion}-{r.corpus}' / 'failures.json'}")
+    except ProbeError as e:
+        raise runner.RunError(str(e)) from e
+    finally:
+        changed = [str(s) for s, was in guarded.items() if phase6.fingerprint(s) != was]
+        if changed:
+            print(f"adr-eval: THE STORE CHANGED while it was measured: {', '.join(changed)}",
+                  file=sys.stderr)
+    if results:
+        out = runner._new_run_dir(Path(a.out or phase6.OUT_ROOT),
+                                  f"curation-{a.criterion}-{started:%Y%m%dT%H%M%S}")
+        print(phase6.write_results(results, out))
+    return 0 if results and all(r.passed is True for r in results) and not changed else 1
+
+
 def _probes_equivalence(a: argparse.Namespace) -> int:
     """`adr-eval probes equivalence <corpus>` (B2): every view of the store's ACL snapshot
     against its reference store (built under --views, kept with --keep-views)."""
@@ -3214,6 +3265,42 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, default=None,
                    help="output root (default runs); writes probes-<kind>-<corpus>-<ts>/")
     p.set_defaults(fn=_probes)
+
+    p = sub.add_parser("curation", help="measure one Phase 6 criterion on scratch copies of the "
+                                        "stores (no model calls)")
+    p.add_argument("--criterion", required=True, choices=(
+        "A1", "A2", "A3", "A4", "A5", "R1", "R2", "R3", "N1", "S1", "S2", "T1"))
+    p.add_argument("--store", type=Path, nargs="+", default=None,
+                   help="the stores (default <p2_store_dir>/gov, research and bench; A3: gov)")
+    p.add_argument("--scratch", type=Path, default=None,
+                   help="where copies are made and failures are listed (default "
+                        ".cache/curation-probes)")
+    p.add_argument("--out", type=Path, default=None, help="output root (default runs)")
+    p.add_argument("--seed", type=int, default=20261228)
+    p.add_argument("--tuning", default="committed",
+                   help="unit-index tuning: committed (default; may need the local encoder), "
+                        "lexical, or a file")
+    p.add_argument("--tables-store", type=Path, default=None,
+                   help="A1, A2: a store with drawbridge tables, for value_conflict")
+    p.add_argument("--rows", type=Path, nargs=2, action="append", default=[],
+                   metavar=("BEFORE", "AFTER"),
+                   help="R1: a p4-units or p2-default test run before and after Phase 6; repeat")
+    p.add_argument("--described", type=Path, default=None,
+                   help="A3: a JSON file {finding id: what was found out} of the other errors")
+    p.add_argument("--units-gold", type=Path, action="append", default=[],
+                   help="golden directory of the units gate (default: those of the corpus)")
+    p.add_argument("--graph-gold", action="append", default=[],
+                   help="golden set of the graph gate (default: that of the corpus)")
+    p.add_argument("--golden", type=Path, default=None,
+                   help="golden items of the retrieval check (default: gov v0.2)")
+    p.add_argument("--generator", default=None,
+                   help="the profile whose cached replies builds with model passes replay")
+    p.add_argument("--directory", type=Path, default=acl_config / "directory.json")
+    p.add_argument("--policy", type=Path, default=acl_config / "policy.json")
+    p.add_argument("--only", action="append", default=[], metavar="PART",
+                   help="measure only this part (a check, a command ...); never passes")
+    p.add_argument("--keep", action="store_true", help="leave the scratch copies")
+    p.set_defaults(fn=_curation)
 
     p = sub.add_parser("tools-retrieval",
                        help="tool retrieval on ToolRet (no model calls): tools.json/tools.md for "

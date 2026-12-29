@@ -1,0 +1,129 @@
+"""Stores and options for the tests of the Phase 6 criteria (`tests/test_probes_curation.py`,
+`tests/test_phase6.py`): the audited fixture stores of `tests.store.curation_fixtures` with access
+lists that hide some documents from each tenant, and gold cases that fit them. No model is
+called."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from adr_eval import phase6, runner
+from adr_eval.cache import Cache
+from adr_eval.golden import graph as graph_golden
+from adr_eval.llm import CachedStubClient
+from adr_eval.models import write_items
+from adr_eval.probes.curation_setup import AS_OF, Options
+from adr_store import acl
+from adr_store.curation import config as curation_config
+from adr_store.curation import state
+from adr_store.store import Store
+from adr_store.units import index as ui
+from tests.store import curation_fixtures as cx
+from tests.store import test_curation_apply as ta
+from tests.store import units_fixtures as uf
+from tests.store.test_graph_gate import ONE_EACH_GOV, cases
+
+TENANTS = ("tenant:acme", "tenant:globex", "tenant:initech")
+
+
+def _access(path: Path) -> tuple[Path, Path]:
+    """A directory and a policy under which every seventh source is public and each other one is of
+    one tenant, and the access lists synced from them. The versions of a source are together."""
+    store = Store.open(path)
+    chain = {d: ids[0] for ids in acl.chains(store).values() for d in ids}
+    sources = {d: chain.get(d, d) for d in store.doc_ids()}
+    number = {x: k for k, x in enumerate(sorted(set(sources.values())))}
+    policy = acl.default_policy().model_copy(update={
+        "buckets": [acl.Bucket(below=100, access="public")],
+        "rules": [acl.AttributeRule(match=acl.RuleMatch(uri_prefix=store.source(d).uri),
+                                    access=[TENANTS[number[x] % 3]])
+                  for d, x in sources.items() if number[x] % 7 != 1]})
+    directory, file = path.with_name("directory.json"), path.with_name("policy.json")
+    directory.write_bytes(acl.DIRECTORY_PATH.read_bytes())
+    file.write_text(acl.render_config(policy), encoding="utf-8")
+    acl.sync(path, directory, file)
+    return directory, file
+
+
+@pytest.fixture(scope="session")
+def probe_stores(tmp_path_factory):
+    """`stores(name)`: (path, options) of an audited fixture store, made once and only read."""
+    made: dict[str, tuple[Path, Options]] = {}
+
+    def stores(name: str) -> tuple[Path, Options]:
+        if name not in made:
+            path = tmp_path_factory.mktemp("probe-store") / name
+            with pytest.MonkeyPatch.context() as mp:
+                tuning = path.with_name("tuning.json")
+                for corpus in ui.CORPUS_TYPES:
+                    ui.write_tuning(corpus, ui.default_tuning(corpus), tuning)
+                mp.setenv(ui.TUNING_ENV, str(tuning))
+                (cx.make_drawbridge if name == "drawbridge" else lambda p: cx.make_audited(
+                    p, name))(path)
+                directory, policy = (acl.DIRECTORY_PATH, acl.POLICY_PATH
+                                     ) if name == "drawbridge" else _access(path)
+                mp.setattr(graph_golden, "GOV_TEMPLATES", ONE_EACH_GOV)
+                drawn = cases(path) if name == "gov" else []
+            made[name] = path, Options(
+                n=2, removed=4, leaks=100, callers=4, tuning="lexical", directory=directory,
+                policy=policy, gov_config=uf.UNITS_GOV_CONFIG, gold=_gold(name, path, drawn))
+        return made[name]
+
+    return stores
+
+
+def _gold(name: str, path: Path, drawn: list):
+    if name != "gov":
+        return lambda copy: {"unit_cases": [], "unit_hit": None, "graph_cases": [],
+                             "retrieval": None}
+    items = path.with_name("v02.jsonl")
+    write_items(items, [
+        ta._dev_item(path, "v02-1", cx.DOC_NEW, "open promptly and fully for",
+                     "drawbridges open promptly and fully for the passage of vessels")])
+    return lambda copy: {"unit_cases": ta.GOV_CASES, "unit_hit": ta.live_hit, "graph_cases": drawn,
+                         "retrieval": phase6.retrieval_lost(copy, items, AS_OF)}
+
+
+@pytest.fixture
+def probe_env(monkeypatch, probe_stores):
+    """`use(name)`: (path, options) of a store for one test. Nothing is synced to disk, builds with
+    a model pass replay the cached replies of the store, and an audit of the gov store reads its
+    golden file."""
+    monkeypatch.setattr(state.os, "fsync", lambda fd: None)
+
+    def use(name: str) -> tuple[Path, Options]:
+        path, opts = probe_stores(name)
+
+        def no_call(system, user, repeat):
+            raise AssertionError("a probe made a model call")
+
+        monkeypatch.setattr(runner, "make_client", lambda *a, **kw: CachedStubClient(
+            "stub", Cache(path.with_name(f"{path.name}-llm")), no_call))
+        if name == "gov":
+            golden = curation_config.GOLDEN_ROOT / "golden" / "gov" / "v0.2"
+            golden.mkdir(parents=True, exist_ok=True)
+            (golden / "items.jsonl").write_bytes(path.with_name("v02.jsonl").read_bytes())
+        return path, opts
+
+    return use
+
+
+def run_pair(root: Path, system: str, **changes) -> tuple[Path, Path]:
+    """The directories of two test runs of a system on gov-rules with the same rows but for the
+    handle; `changes` are of the second's rows."""
+    out = []
+    for name, own in (("before", {}), ("after", changes)):
+        d = root / f"{system}-{name}"
+        d.mkdir(parents=True)
+        (d / "p4.json").write_text(json.dumps({
+            "config": {"run_id": d.name, "corpus": "gov", "system": system, "split": "test",
+                       "golden_sha256": "a", "caller": "user:auditor"},
+            "rows": [{"item_id": f"i{k}", "ranked": ["x", "y"], "handle": name} | own
+                     for k in range(2)]}))
+        out.append(d)
+    return out[0], out[1]
+
+
+def listed(scratch: Path, criterion: str, corpus: str) -> list[dict]:
+    return json.loads((scratch / f"{criterion}-{corpus}" / "failures.json").read_bytes())

@@ -1167,18 +1167,26 @@ def test_a_finding_that_names_a_document_without_a_quote_cannot_be_waived(store_
 
 
 def test_only_a_value_conflict_names_documents_that_it_does_not_quote(audited_stores, full_copy):
-    """What `waivers.PARTLY_QUOTED` says of the checks."""
+    """What `waivers.PARTLY_QUOTED` says of the checks: who sees a waiver of one of the others is
+    worked out from its quotes alone."""
     seen, gov = set(), full_copy("gov")
-    cf.plant(gov, "version_overlap", 1, ta.SEED)
+    for check in ("version_overlap", "definition_conflict", "stale_golden"):
+        cf.plant(gov, check, 1, ta.SEED)
     for path in (gov, full_copy("research"), audited_stores("bench").path):
-        ctx = load_audit_ctx(path, docs=None, as_of=DAY)
+        ctx = load_audit_ctx(path, docs=None, as_of=DAY,
+                             golden=gov / cf.GOLDEN if path == gov else None)
         for wide in (False, True):
             for run in (f for c, f in CHECKS.items() if c not in ("value_conflict", "stale_part")):
                 for f in run(replace(ctx, include_superseded=wide)):
                     assert not f.evidence or documents(f.subject, []) <= documents({}, f.evidence)
                     seen.add(f.check)
-    assert seen >= {"dead_reference", "open_ended", "unverified_field", "duplicate_unit",
-                    "version_overlap"}, seen
+    # `value_conflict` is the one that quotes only in part, `stale_part` cannot be waived, and
+    # `review_overdue` neither
+    unseen = set(CHECKS) - {"value_conflict", "stale_part", "review_overdue"} - seen
+    assert not unseen, (
+        f"no finding of {sorted(unseen)} was looked at: plant one here. When a finding of it can "
+        f"name a document that it does not quote, put the check into `waivers.PARTLY_QUOTED` and "
+        f"leave it out here, or its waivers tell readers of documents that they do not see")
 
 
 def test_a_finding_without_evidence_gives_a_waiver_without(store_copy):
