@@ -154,18 +154,36 @@ class Stewards(Record):
         return stewards
 
 
+# where the stewards are named, and how: for refusals and help, so it names nobody
+STEWARDS_FILE = "<store>/curation/stewards.json"
+STEWARDS_FORM = '{"stewards": ["user:<id>"], "allow_self_approval": true}'
+
+
+class StewardsError(StoreError):
+    """The file of the stewards cannot be used. The message can hold what stands in it; `fault`
+    does not, so that every caller may read it."""
+
+    def __init__(self, message: str, fault: str):
+        super().__init__(message)
+        self.fault = fault
+
+
 def read_stewards(store_path: Path) -> Stewards:
     """The stewards of the store, none when it names none; a file that is damaged or names
-    anything but users is refused (StoreError)."""
+    anything but users is refused (StewardsError)."""
     path = Path(store_path) / "curation" / "stewards.json"
     try:
         return Stewards.model_validate_json(path.read_bytes())
     except FileNotFoundError:
         return Stewards(stewards=[])
     except ValidationError as e:
-        raise StoreError(f"{path} is not a list of stewards: {e.errors()[0]['msg']}") from e
+        first = e.errors()[0]
+        fault = {"json_invalid": "it is not JSON",
+                 "value_error": "a name in it is not of the form user:<id>"}.get(
+                     first["type"], "it has another form")
+        raise StewardsError(f"{path} is not a list of stewards: {first['msg']}", fault) from e
     except OSError as e:
-        raise StoreError(f"{path} is unreadable: {e}") from e
+        raise StewardsError(f"{path} is unreadable: {e}", "it cannot be read") from e
 
 
 def json_bytes(obj: Any) -> bytes:

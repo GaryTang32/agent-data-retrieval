@@ -984,23 +984,32 @@ def test_stewards_file_with_an_agent_principal_is_refused(name, gov_store_copy, 
         cm.read_stewards(path)
     for who in (ANN, STEWARD):
         code, out, err = adr(capsys, path, "--as", who)
-        assert (code, out) == (2, "") and "steward" in err
+        assert (code, out) == (2, "") and "a name in it is not of the form user:<id>" in err
+        assert '<store>/curation/stewards.json' in err and '{"stewards": ["user:<id>"]' in err
         assert str(path) not in err and (len(name) < 5 or name.strip() not in err)
     assert adr(capsys, path)[0] == 0        # the operator needs no steward's name
 
 
-@pytest.mark.parametrize("data", ["{", "[]", '{"stewards": "user:ann"}', '{}',
-                                  '{"stewards": [], "steward": []}', "\udcff"])
-def test_a_damaged_stewards_file_is_refused(data, gov_store_copy):
+@pytest.mark.parametrize("data,fault", [
+    ("{", "it is not JSON"), ("[]", "it has another form"),
+    ('{"stewards": "user:zoe"}', "it has another form"), ("{}", "it has another form"),
+    ('{"stewards": [], "user:zoe": []}', "it has another form"), ("\udcff", "it is not JSON")])
+def test_a_damaged_stewards_file_is_refused(data, fault, gov_store_copy, capsys):
+    sync(gov_store_copy)
     file = gov_store_copy / "curation" / "stewards.json"
     file.parent.mkdir(exist_ok=True)
     file.write_bytes(data.encode("utf-8", "surrogateescape"))
     with pytest.raises(StoreError, match="stewards.json"):
         cm.read_stewards(gov_store_copy)
+    # a caller is told the fault, not what the file holds
+    code, out, err = adr(capsys, gov_store_copy, "--as", ANN)
+    assert (code, out) == (2, "") and fault in err and "zoe" not in err
     file.unlink()
     file.mkdir()
     with pytest.raises(StoreError, match="stewards.json"):
         cm.read_stewards(gov_store_copy)
+    code, out, err = adr(capsys, gov_store_copy, "--as", ANN)
+    assert (code, out) == (2, "") and "it cannot be read" in err
 
 
 # -- saving and printing ---------------------------------------------------------------------------

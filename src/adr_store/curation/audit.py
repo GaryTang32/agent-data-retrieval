@@ -39,7 +39,16 @@ from adr_store.curation.checks import (
     parts,
 )
 from adr_store.curation.checks.common import DAMAGED, UNREADABLE
-from adr_store.curation.model import Check, Finding, Proposal, canonical, read_stewards
+from adr_store.curation.model import (
+    STEWARDS_FILE,
+    STEWARDS_FORM,
+    Check,
+    Finding,
+    Proposal,
+    StewardsError,
+    canonical,
+    read_stewards,
+)
 from adr_store.curation.state import (
     CURATION_DIR,
     CurationStateError,
@@ -131,9 +140,10 @@ def caller_of(store_path: Path, as_user: str | None) -> Caller:
                                   f"fix the policy and run `adr acl sync`", access.acl_snapshot)
     try:
         stewards = read_stewards(store.path).stewards
-    except StoreError as e:
-        raise AuditRefused("the list of stewards of this store is not valid; its operator must "
-                           "correct it") from e
+    except StewardsError as e:
+        raise AuditRefused(f"the list of stewards of this store is not valid: {e.fault}. The "
+                           f"operator must correct {STEWARDS_FILE}, which has this form: "
+                           f"{STEWARDS_FORM}") from e
     return Caller(as_user, access.docs, as_user in stewards, store.snapshot_id)
 
 

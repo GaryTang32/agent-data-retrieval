@@ -1276,7 +1276,7 @@ def _units_build(a: argparse.Namespace) -> int:
         print(f"decision set {m.curation.id[:12]} applied to the uncurated build "
               f"{m.curation.base[:12]}; {len(res.orphans)} proposal(s) could not be applied")
         for o in res.orphans:
-            print(f"  {o.pid[:12]}  {o.reason}")
+            cli_curation.print_text(f"  {o.pid[:12]}  {o.reason}")
     _print_units(m)
     if head != res.units_id:
         print(f"  not current until promoted: adr units gate --store {a.store} --candidate "

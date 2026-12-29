@@ -2,6 +2,7 @@
 force and taken back (Phase 6 spec §8; criteria A4, A5, N1, R2 and R3). The stores are the audited
 fixtures, copied per test; no model is called."""
 
+import errno
 import hashlib
 import json
 import re
@@ -494,6 +495,73 @@ def test_stop_at_each_step_of_apply(stop_after, direction, gov_graph_store, appl
     assert seen == [(r.after, int(direction == "apply"))] and stale_parts(path) == []
 
 
+def tune(path: Path) -> str:
+    """Another tuning than the default, without dense vectors, in force and pinned; its id."""
+    tuned = {**ui.default_tuning("gov")}
+    tuned["weights"] = {t: {**w, "title": 2} for t, w in tuned["weights"].items()}
+    ui.write_tuning("gov", tuned)
+    units_gate_mod.pin_promoted(path, read_units_head(path))
+    return ui.tuning_id(tuned)
+
+
+@pytest.mark.parametrize("fault", [OSError(errno.ENOSPC, "No space left on device"),
+                                   KeyboardInterrupt()], ids=["disk full", "Ctrl-C"])
+@pytest.mark.parametrize("step", STEPS)
+def test_a_move_that_fails_keeps_the_pin_of_the_units_it_goes_to(step, fault, gov_graph_store,
+                                                                 applied, valid, capsys):
+    """The next command finishes it once the journal is written, and the unit tools must be able to
+    serve these units then. Before that the units are not in use, and their pin is taken back."""
+    path, old = gov_graph_store, serving(gov_graph_store)
+    tid = tune(path)
+    approve(path, valid["add_alias"])
+    new = applied(path, dry_run=True).after
+    pin = ui.pin_path(path, new.units, tid)
+    assert not pin.exists()
+    with pytest.MonkeyPatch.context() as m:
+        done = stop_before(m, step, fault)
+        with pytest.raises((CurationStateError, KeyboardInterrupt)):
+            applied(path)
+    assert len(done) == step and serving(path) == old
+    assert as_auditor(path).define("strong signal").senses == []
+    adr(capsys, "curate", "propose", "review", "--store", path, "--as", STEWARD, "--target", "{}")
+    assert serving(path) == (new if step else old)
+    assert len(as_auditor(path).define("strong signal").senses) == (step > 0)
+    assert as_auditor(path).unit_search("strong signal").hits
+    assert pin.exists() == (step > 0)
+    assert applied(path).moved == (step == 0) and pin.exists() and serving(path) == new
+
+
+def test_the_audit_tells_a_steward_of_an_unfinished_move(gov_graph_store, applied, valid, capsys,
+                                                         tmp_path):
+    """And nobody else; without one the report is as before (R1, T1)."""
+    path = gov_graph_store
+    approve(path, valid["add_alias"])
+
+    def audit(*who) -> tuple[str, str]:
+        text = adr(capsys, "audit", "--store", path, "--as-of", "2026-12-28", *who)
+        data = adr(capsys, "audit", "--store", path, "--as-of", "2026-12-28", "--json", *who)
+        assert (text[0], data[0]) == (0, 0)
+        return text[1], data[1]
+
+    everyone = ((), ("--as", STEWARD), ("--as", ANN))
+    before = [audit(*who) for who in everyone]
+    with pytest.MonkeyPatch.context() as m:
+        stop_before(m, 3, OSError(errno.ENOSPC, "No space left on device"))
+        with pytest.raises(CurationStateError, match="pending"):
+            applied(path)
+    now = [audit(*who) for who in everyone]
+    assert now[2] == before[2]
+    for (text, data), (old_text, old_data) in zip(now[:2], before[:2], strict=True):
+        more = [x for x in text.splitlines() if x not in old_text.splitlines()]
+        assert len(more) == 2 and more[0] == "stale_part: 1"
+        assert "stopped half way" in more[1] and "adr curate apply" in more[1]
+        f, = [f for f in json.loads(data)["findings"] if f["check"] == "stale_part"]
+        assert json.loads(data) == json.loads(old_data) | {
+            "findings": json.loads(data)["findings"]} and f["subject"]["of"] == "move"
+    follow(path, "gov", capsys, tmp_path / "away")
+    assert stale_parts(path) == [] and serving(path).curation is not None
+
+
 def test_a_decision_withdrawn_during_the_apply_stops_it(gov_graph_store, applied, valid):
     path = gov_graph_store
     pid, _ = approve(path, valid["add_alias"], valid["set_end"])
@@ -527,10 +595,7 @@ def test_a_store_that_changed_during_the_apply_stops_it(name, gov_graph_store, a
 
 def test_dry_run_moves_nothing(gov_graph_store, applied, valid, monkeypatch):
     path = gov_graph_store
-    tuned = {**ui.default_tuning("gov")}
-    tuned["weights"] = {t: {**w, "title": 2} for t, w in tuned["weights"].items()}
-    ui.write_tuning("gov", tuned)
-    units_gate_mod.pin_promoted(path, read_units_head(path))
+    tid = tune(path)
     approve(path, valid["add_alias"])
     before, pins = tree(path), []
 
@@ -541,7 +606,7 @@ def test_dry_run_moves_nothing(gov_graph_store, applied, valid, monkeypatch):
     r = applied(path, dry_run=True, unit_hit=pinned)
     after = tree(path)
     assert not r.moved and r.after.curation is not None and r.before == serving(path)
-    assert set(pins) == {ui.tuning_id(tuned)}           # each build is asked with its values
+    assert set(pins) == {tid}           # each build is asked with its values
     assert {k: after.get(k) for k in before} == before
     assert {k.split("/")[0] for k in after.keys() - before.keys()} == {
         "units", "graph", "curation"}
@@ -552,8 +617,8 @@ def test_dry_run_moves_nothing(gov_graph_store, applied, valid, monkeypatch):
     assert applied(path, retrieval=loses("x")).retrieval_lost == ("x",)
     assert set(tree(path)) == set(after)
     assert applied(path).after == r.after == serving(path)
-    pin = ui.pin_path(path, r.after.units, ui.tuning_id(tuned))
-    assert pin.read_bytes() == ui.pin_path(path, r.before.units, ui.tuning_id(tuned)).read_bytes()
+    pin = ui.pin_path(path, r.after.units, tid)
+    assert pin.read_bytes() == ui.pin_path(path, r.before.units, tid).read_bytes()
 
 
 def test_a_dry_run_does_not_settle_a_stopped_move(gov_graph_store, applied, valid):
@@ -2075,6 +2140,15 @@ def _with_orphans(real, *proposals):
         units, _ = real(*args, **kw)
         return units, [tr.Orphan(proposal_id(p), f"why {p.kind} \x1b") for p in proposals]
     return run
+
+
+def test_a_units_build_prints_the_reason_of_an_orphan_escaped(in_force, valid, capsys, monkeypatch):
+    path, *_ = in_force
+    monkeypatch.setattr(tr, "write_curated_units", _with_orphans(
+        tr.write_curated_units, valid["add_alias"]))
+    code, out, err = adr(capsys, "units", "build", "--store", path)
+    assert code == 0 and "1 proposal(s) could not be applied" in out, err
+    assert "why add_alias \\x1b" in out and "\x1b" not in out
 
 
 @pytest.mark.parametrize("command", ["units build", "units gate", "graph build", "graph promote",

@@ -25,6 +25,8 @@ from adr_store.curation.audit import Caller
 from adr_store.curation.checks.common import is_text
 from adr_store.curation.checks.parts import sets_in_use, units_to_decide_on
 from adr_store.curation.model import (
+    STEWARDS_FILE,
+    STEWARDS_FORM,
     Decision,
     DecisionSet,
     Stewards,
@@ -75,7 +77,9 @@ def decide(store_path: Path, caller: Caller, pid: str,
             if action == "approve":
                 if own and not rules.allow_self_approval:
                     raise CurationError(f"{e.pid} is your own proposal, and this store does not "
-                                        f"allow self-approval (curation/stewards.json)")
+                                        f"allow self-approval: another steward must decide, or "
+                                        f'the operator writes "allow_self_approval": true into '
+                                        f"{STEWARDS_FILE}")
                 _no_conflict(e, visible)
                 check(View(path, caller), e.proposal, now.astimezone(UTC).date(), deciding=True)
             open_store(path, caller)        # still at the snapshot of the caller's documents
@@ -86,11 +90,14 @@ def decide(store_path: Path, caller: Caller, pid: str,
 
 
 def require_steward(store_path: Path, caller: Caller) -> Stewards:
-    """The store's rules on stewards; CurationError when `caller` is none of them."""
+    """The store's rules on stewards; CurationError when `caller` is none of them. It says how one
+    is named, and not who is."""
+    if caller.name is None:
+        raise CurationError("only a steward of this store may do this: give your name with --as")
     rules = read_stewards(store_path) if caller.steward else None
-    if rules is None or caller.name is None or USER.fullmatch(caller.name) is None or (
-            caller.name not in rules.stewards):
-        raise CurationError(f"{caller.name} is not a steward of this store")
+    if rules is None or USER.fullmatch(caller.name) is None or caller.name not in rules.stewards:
+        raise CurationError(f"{caller.name} is not a steward of this store. The operator names the "
+                            f"stewards by hand in {STEWARDS_FILE}, in this form: {STEWARDS_FORM}")
     return rules
 
 

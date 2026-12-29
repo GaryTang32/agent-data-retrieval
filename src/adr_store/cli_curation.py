@@ -27,7 +27,16 @@ from adr_store.curation.audit import AuditReport, Caller
 from adr_store.curation.checks.parts import corpus_of
 from adr_store.curation.decide import decide, require_steward
 from adr_store.curation.gaps import GapReport
-from adr_store.curation.model import Check, Finding, Kind, Proposal, Span, proposal_id
+from adr_store.curation.model import (
+    STEWARDS_FILE,
+    STEWARDS_FORM,
+    Check,
+    Finding,
+    Kind,
+    Proposal,
+    Span,
+    proposal_id,
+)
 from adr_store.curation.proposals import CurationError, Entry, Status, escaped
 from adr_store.curation.shape import one_line
 from adr_store.curation.state import Ids
@@ -48,6 +57,7 @@ NARROWEST, UNKNOWN = 20, 80     # columns: of a width that is believed, and when
 BLANKS = 8      # so many spaces are printed as they are; a longer run is counted
 # printable to Python, and nothing on the screen
 _BLANK = str.maketrans({c: f"\\u{ord(c):04x}" for c in "\u115f\u1160\u2800\u3164\uffa0"})
+STEWARD_HELP = "; `adr curate --help` says how one becomes a steward"
 ID_HELP = "the id of the proposal, or the first 8 or more characters of it"
 # with spaces in it (`units.envelope.unit_id`)
 _UNIT_ID = re.compile(rf"((?:{'|'.join(UNIT_TYPES)})/.{{1,300}}?/[0-9a-f]{{12}}/[0-9a-f]{{16}})")
@@ -119,7 +129,13 @@ def _register_curate(subparsers) -> None:
         "curate", help="propose repairs of the store, and decide on them (Phase 6)",
         description="Proposals of repairs, and the decisions of the store's stewards on them. A "
                     "decision changes no build: `apply` does. Exit 0, or 2 when refused; `apply` "
-                    "exits 1 when the decisions would lose what the golden sets ask for.")
+                    "exits 1 when the decisions would lose what the golden sets ask for. The "
+                    f"operator names the stewards by hand in {STEWARDS_FILE}, in this form: "
+                    f"{STEWARDS_FORM}. Each must be a user of the access directory too "
+                    "(config/acl/directory.json, then `adr acl sync`). With allow_self_approval a "
+                    "steward may approve their own proposals, which a sole owner needs: nobody "
+                    "else then checks them. A steward sees, in `adr gaps`, the lookups and the "
+                    "reported questions of every caller.")
     sub = curate.add_subparsers(dest="action", required=True)
 
     def command(name: str, fn, help_: str) -> argparse.ArgumentParser:
@@ -157,14 +173,15 @@ def _register_curate(subparsers) -> None:
     for name, what in (("approve", "approve an open proposal"),
                        ("reject", "reject an open proposal"),
                        ("withdraw", "withdraw the approval of a proposal")):
-        p = command(name, _decide, f"{what}, as a steward of the store")
+        p = command(name, _decide, f"{what}, as a steward of the store{STEWARD_HELP}")
         p.add_argument("id", metavar="ID", help=ID_HELP)
         p.add_argument("--note", required=True, metavar="TEXT", help="why")
     p = command("apply", _apply, "put the approved proposals in force, as a steward: build the "
                                  "units and the graph with them, compare both with those from "
                                  "before any decision, and move to them; what was withdrawn is "
                                  "taken back; after an ingest, build and promote units of the "
-                                 "new snapshot first, also to withdraw everything")
+                                 "new snapshot first, also to withdraw everything"
+                                 + STEWARD_HELP)
     p.add_argument("--units-gold", nargs="+", action="extend", default=[], type=Path,
                    metavar="DIR", help="golden sets of units, as `adr units gate --gold` (gov and "
                                        "bench need one)")

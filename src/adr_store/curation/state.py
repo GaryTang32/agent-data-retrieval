@@ -20,14 +20,18 @@ spec §8).
 reader gets the old ids it names (`serving`), and the next command that moves a HEAD calls
 `recover`, which finishes the move, or undoes it when a build the move names is not there. The
 journal is on disk before the first HEAD moves, and the HEADs are on disk before it is deleted, so
-this also holds after a power failure.
+after a power failure too a move is whole, or its journal is there. The files of the builds are not
+forced to disk before a move, so a power failure can take some of them: a manifest that is lost
+while the journal is there makes `recover` undo the move, and what else is lost shows as a damaged
+build, which `adr audit` reports with its repair.
 
 Every move has its own token, on disk in `MOVE` before its first HEAD, so a reader can tell that
 moves ran while it read even when they left the files as they were (`read_state`). An undo leaves
 the undone move's token there: putting the earlier one back would hide the move. `move` and
-`recover` run one at a time, each waiting for the other's lock; readers take no lock. The units and
-graph gates move their HEAD by `move` too (`gate_start`, `gate_move`), except in a store without
-`curation/`, where they write that one file, without journal, token or lock.
+`recover` run one at a time, each waiting for the other's lock; readers take no lock, but for an
+audit that asks whether it is free (`stopped`). The units and graph gates move their HEAD by `move`
+too (`gate_start`, `gate_move`), except in a store without `curation/`, where they write that one
+file, without journal, token or lock.
 
 What moves a HEAD first reads the state (`start`), then works for minutes on what it read. `move`
 gets that `Start` and compares it with the files under the lock: when anything changed meanwhile it
@@ -500,6 +504,20 @@ def start(store_path: Path) -> Start:
                  damaged, False, files)
 
 
+def stopped(store_path: Path) -> bool:
+    """Whether a move was stopped and waits for `recover`. One that is running holds the lock."""
+    if not _journal_path(store_path).exists():
+        return False
+    try:
+        with (_dir(store_path) / "lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    except OSError:
+        pass        # without that file nothing runs
+    return _journal_path(store_path).exists()
+
+
 def move(store_path: Path, new: Ids, base: Base | None, *, start: Start | None = None
          ) -> tuple[Path, ...]:
     """Move the three HEADs and the base together; an id (or base) of None deletes its file.
@@ -509,7 +527,30 @@ def move(store_path: Path, new: Ids, base: Base | None, *, start: Start | None =
 
     With `start`, the state that `new` was made from, it is refused too when any file of the state
     changed since, or the HEAD of the store or its tables. Such a move can start from a damaged
-    state; it returns the names that the damaged files got."""
+    state; it returns the names that the damaged files got.
+
+    When a file cannot be written (a full disk), the CurationStateError says what that left."""
+    try:
+        return _move(store_path, new, base, start)
+    except OSError as e:
+        raise CurationStateError(f"{store_path}: {_left(store_path, new, base)} "
+                                 f"({e.strerror or e})") from e
+
+
+def _left(store_path: Path, new: Ids, base: Base | None) -> str:
+    """What a move to `new` that could not write a file left."""
+    s = start(store_path)
+    if s.unfinished:
+        return ("the move was stopped half way and is pending. Mend the cause; the next `adr "
+                "curate apply`, or another command that builds or promotes units or a graph, then "
+                "finishes it")
+    if s.sound and (s.ids, s.base) == (new, base):
+        return "the move is made, but it is not sure that all of it is on disk"
+    return "nothing was moved. Mend the cause, then run the command again"
+
+
+def _move(store_path: Path, new: Ids, base: Base | None, start: Start | None
+          ) -> tuple[Path, ...]:
     if new.curation is not None and base is None:
         raise CurationStateError(f"{store_path}: a decision set needs the base it was applied to")
     if new.curation is None and base is not None:

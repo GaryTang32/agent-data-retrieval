@@ -39,8 +39,9 @@ def before_after(store_path: Path, p: Proposal) -> tuple[str, str]:
     if unit is None:
         return "the unit is not in the store any more", "nothing: it cannot be applied"
     if p.kind == "add_alias":
-        now = labels(unit)
-        return f"labels: {'; '.join(now)}", f"labels: {'; '.join([*now, c['label']])}"
+        # each in quotes, since a label can hold a separator
+        now = [json.dumps(x, ensure_ascii=False) for x in [*labels(unit), c["label"]]]
+        return f"labels: {'; '.join(now[:-1])}", f"labels: {'; '.join(now)}"
     if p.kind == "retire":
         return f"{unit.title}\n{reader_text(unit)}", (
             "not in the unit index, the unit tools, closures or the graph; the source text stays "

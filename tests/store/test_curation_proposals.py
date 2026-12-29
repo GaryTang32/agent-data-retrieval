@@ -573,6 +573,32 @@ def test_the_operator_lists_and_shows_but_does_not_propose_or_decide(valid, path
     assert (code, out) == (2, "") and "--as" in err
 
 
+def not_a_steward(who: str) -> str:
+    """The one refusal of who is no steward: how one is named, and nothing that is in the store."""
+    return (f"{who} is not a steward of this store. The operator names the stewards by hand in "
+            f"<store>/curation/stewards.json, in this form: "
+            f'{{"stewards": ["user:<id>"], "allow_self_approval": true}}')
+
+
+def test_who_gives_no_name_is_asked_for_it(path):
+    said = refusal(cd.require_steward, path, caller_of(path, None))
+    assert "give your name with --as" in said and "None" not in said
+
+
+@pytest.mark.parametrize("words", [(), ("approve",), ("apply",)])
+def test_the_help_says_how_one_becomes_a_steward(words, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["curate", *words, "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    if words:
+        assert "`adr curate --help` says how one becomes a steward" in text
+        return
+    for said in ("<store>/curation/stewards.json", '{"stewards": ["user:<id>"], '
+                 '"allow_self_approval": true}', "config/acl/directory.json", "`adr acl sync`",
+                 "questions of every caller"):
+        assert said in text
+
+
 @pytest.mark.parametrize("action", ["approve", "reject", "withdraw"])
 def test_agent_and_unlisted_callers_cannot_decide(action, valid, path):
     pid = propose(path, caller_of(path, ANN), valid["retire"])
@@ -582,7 +608,7 @@ def test_agent_and_unlisted_callers_cannot_decide(action, valid, path):
     for who in (ANN, BOB, "agent:bot", "system:suggest"):
         for steward in (False, True):       # whatever the caller claims
             said = refusal(decide, path, Caller(who, all_, steward, at), pid, action, "", NOW)
-            assert "not a steward" in said
+            assert said == not_a_steward(who)
             # and is told so whether or not there is such a proposal
             assert refusal(decide, path, Caller(who, all_, steward, at), "0" * 64, action, "",
                            NOW) == said
@@ -597,7 +623,9 @@ def test_self_approval_is_refused_then_marked_when_allowed(valid, path, capsys):
     set_stewards(path, STEWARD, ANN)
     ann, p = caller_of(path, ANN), valid["retire"]
     pid = propose(path, ann, p)
-    assert "own proposal" in refusal(decide, path, ann, pid, "approve", "", NOW)
+    said = refusal(decide, path, ann, pid, "approve", "", NOW)
+    assert "own proposal" in said and "another steward" in said
+    assert '"allow_self_approval": true' in said and "<store>/curation/stewards.json" in said
     other = propose(path, ann, valid["review"])
     assert not decide(path, ann, other, "reject", "mine", NOW).self_approved
     (path / "curation" / "stewards.json").write_text(json.dumps(
@@ -1362,7 +1390,7 @@ def test_before_and_after_say_what_changes(valid, path):
     says = {"waive": ("dead_reference", "source_fault"),
             "set_end": ("no known end", "2026-06-01"),
             "resolve_ref": ("33 CFR 117.999", "33 CFR 117.5(p1)"),
-            "add_alias": ("Blanketing", "Blanketing; Strong Signal"),
+            "add_alias": ('"Blanketing"', '"Blanketing"; "Strong Signal"'),
             "retire": ("open promptly and fully for", "searchable"),
             "confirm_field": ("auto-accepted", "verified"),
             "review": ("no owner|Federal Communications", "Radio desk"),
@@ -1373,6 +1401,8 @@ def test_before_and_after_say_what_changes(valid, path):
         assert before != after
     null = valid["confirm_field"].model_copy(update={"change": {"verdict": "null"}})
     assert "ungrounded" in before_after(path, null)[1]
+    two = valid["add_alias"].model_copy(update={"change": {"label": 'a "b"; c'}})
+    assert before_after(path, two)[1].endswith('"Blanketing"; "a \\"b\\"; c"')     # one label
     gone = valid["retire"].model_copy(update={"target": {"unit_id": "concept/x/0/0"}})
     assert "not in the store" in before_after(path, gone)[0]
 

@@ -22,6 +22,8 @@ aside itself. The builds of units and graph read the curation state, so beside a
 are left to apply when the base is there. When the base is gone with the units, the state is moved
 away too, and the decisions are applied again to new units (`_Reading.beside_damage`).
 
+A move that was stopped (`state.move`) is reported too, as the part `curation`: apply finishes it.
+
 The decisions themselves (the part `decisions`) have no command: a log that lost some, or that
 cannot be read, is repaired by people, from a backup or by deciding again. Apply refuses until
 then. That comes before every repair that moves curation/HEAD or units/HEAD away, since these tell
@@ -55,6 +57,7 @@ from adr_store.curation.state import (
     load_set,
     read_state,
     start,
+    stopped,
 )
 from adr_store.graph.overlay import GRAPH_DIR, GraphManifest, load_graph_manifest
 from adr_store.records import _HEX64
@@ -124,8 +127,8 @@ class _Repair:
 @dataclass(frozen=True)
 class _Fault:
     """`of` is what the ids are of: a snapshot, the tables, units or decision set built from, the
-    overlay or the file of the set that the units name, or the HEAD (or record) itself when it is
-    damaged."""
+    overlay or the file of the set that the units name, the HEAD (or record) itself when it is
+    damaged, or a move that was stopped (without ids)."""
 
     part: str
     of: str
@@ -282,6 +285,11 @@ class _Reading:
                                f"the decisions were applied to snapshot {_short(base.snapshot)} "
                                f"and are not in force, the store is at {_short(self.snapshot)}",
                                self.apply())
+            if stopped(self.path):
+                self.stale("curation", "move", None, None,
+                           "a move of the builds in use was stopped half way, and what was in use "
+                           "before it is served until it is finished",
+                           self.apply())
         except CurationStateError as e:
             self.known_set = False
             self.damaged("curation", curation_id, e, self.apply())

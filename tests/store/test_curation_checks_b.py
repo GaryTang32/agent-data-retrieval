@@ -784,13 +784,15 @@ def test_decisions_applied_to_a_snapshot_without_a_name_are_reported(gov_store_c
     assert "applied to snapshot none and" in f.detail
 
 
-def test_a_move_under_way_is_not_stale(gov_store_copy, monkeypatch):
+def test_a_move_under_way_is_not_stale_and_one_that_was_stopped_is_told(gov_store_copy,
+                                                                        monkeypatch):
     store, old = Store.open(gov_store_copy), serving(gov_store_copy)
     new = cx.curate(store, old, cx.DOC_OPEN, "2026-06-01")
-    real, calls = cs._put, []
+    real, calls, running = cs._put, [], []
 
     def stop(path, data):
         calls.append(path)
+        running.extend(stale_parts(gov_store_copy))
         if len(calls) == 4:             # after the token, curation/HEAD and units/HEAD
             raise KeyboardInterrupt
         real(path, data)
@@ -800,7 +802,11 @@ def test_a_move_under_way_is_not_stale(gov_store_copy, monkeypatch):
         with pytest.raises(KeyboardInterrupt):
             cx.apply(store, old, new)
     assert (gov_store_copy / "units" / "HEAD").read_text().strip() == new.units
-    assert serving(gov_store_copy) == old and stale_parts(gov_store_copy) == []
+    assert serving(gov_store_copy) == old and running == []
+    f, = stale_parts(gov_store_copy)
+    assert f.subject["part"] == "curation" and "stopped half way" in f.detail
+    (gov_store_copy / "curation" / "lock").unlink()     # as in a copy that left it out
+    assert stale_parts(gov_store_copy) == [f]
 
 
 # -- damage: every file the check reads

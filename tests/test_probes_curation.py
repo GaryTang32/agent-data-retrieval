@@ -1308,9 +1308,13 @@ def test_without_the_code_from_before_r1_is_not_measured(changes, said, probe_en
     assert r.passed is None and said in r.note
 
 
-def test_an_error_has_content_only_where_something_was_looked_up():
+def test_an_error_has_content_only_where_something_was_looked_up(tmp_path):
     assert pl._looked_up([2, "", "error: there is no proposal 12"])
-    assert not pl._looked_up([2, "", "error: user:a is not a steward of this store"])
+    path = tmp_path / "store"
+    path.mkdir()
+    with pytest.raises(CurationError, match="is not a steward of this store") as e:
+        decide.require_steward(path, audit.Caller("user:a", frozenset(), False, None))
+    assert not pl._looked_up([2, "", f"error: {e.value}"])
     assert not pl._looked_up([0, "there is no such thing", ""])
 
 

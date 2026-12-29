@@ -39,6 +39,7 @@ from tests.store import test_curation_audit as ta
 from tests.store import units_fixtures as uf
 from tests.store.test_curation_audit import ANN, FAULTS, STEWARD, put_in_force, set_stewards, sync
 from tests.store.test_curation_checks_a import tree
+from tests.store.test_curation_proposals import not_a_steward
 
 audited_stores, gov_store = cx.audited_stores, cx.gov_store
 store_copy, gov_store_copy = cx.store_copy, cx.gov_store_copy
@@ -1001,7 +1002,7 @@ def test_only_a_steward_requests_a_source_and_others_learn_nothing(path):
             with pytest.raises(CurationError) as e:
                 add_request(path, caller_of(path, who), id_, "x", NOW)
             said.add(str(e.value).replace(who, "<who>"))
-    assert said == {"<who> is not a steward of this store"}
+    assert said == {not_a_steward("<who>")}
     with pytest.raises(CurationError, match="--as"):
         add_request(path, caller_of(path, None), gap, "x", NOW)
     assert tree(path) == before

@@ -2,6 +2,7 @@
 consistent set of ids for every reader, whatever a move is doing or wherever it stopped. Small
 hand-made stores under `tmp_path`: `state.py` reads manifests only by their hash."""
 
+import errno
 import hashlib
 import subprocess
 import sys
@@ -110,15 +111,15 @@ class Stop(BaseException):
     """A process that dies: nothing in the code under test may catch it."""
 
 
-def stop_before(m, step: int) -> list[str]:
-    """Die instead of doing write or deletion number `step` (from 0) of `state.py`; returns
-    the list of steps done, filled as they happen."""
+def stop_before(m, step: int, error=Stop) -> list[str]:
+    """Raise `error` (default: die) instead of doing write or deletion number `step` (from 0) of
+    `state.py`; returns the list of steps done, filled as they happen."""
     done: list[str] = []
 
     def wrap(real):
         def run(path, *a):
             if len(done) == step:
-                raise Stop
+                raise error
             real(path, *a)
             done.append(path.name)
         return run
@@ -325,6 +326,36 @@ def test_stop_at_each_step_serves_old_ids_then_recovers(stop_after, direction, c
     assert recover(case.s) == "finished"
     assert serving(case.s) == new and read_base(case.s) == new_base
     assert not journal(case.s).exists() and recover(case.s) == "none"
+
+
+@pytest.mark.parametrize("step", range(7))
+def test_a_move_that_cannot_write_says_what_it_left(step, case):
+    """Not begun, or pending and what finishes it; the store says the same."""
+    with pytest.MonkeyPatch.context() as m:
+        stop_before(m, step, OSError(errno.ENOSPC, "No space left on device"))
+        with pytest.raises(CurationStateError, match="No space left on device") as e:
+            case.apply()
+    said = str(e.value)
+    assert ("nothing was moved" in said) == (step == 0) == (not journal(case.s).exists())
+    assert ("pending" in said and "adr curate apply" in said) == (step > 0)
+    assert serving(case.s) == case.old
+    assert recover(case.s) == ("finished" if step else "none")
+
+
+def test_a_move_that_fails_after_its_last_write_is_not_called_pending(case, monkeypatch):
+    """The journal is deleted, and only that this is on disk is not sure."""
+    real = st.sync_path
+
+    def fails(path):
+        real(path)
+        if path == case.s / "curation" and serving(case.s) == case.new:
+            raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(st, "sync_path", fails)
+    with pytest.raises(CurationStateError, match="move is made.*Input/output error") as e:
+        case.apply()
+    assert "pending" not in str(e.value) and "nothing was moved" not in str(e.value)
+    assert serving(case.s) == case.new and not journal(case.s).exists()
 
 
 def test_a_move_has_the_seven_steps_the_stop_test_covers(case):

@@ -25,7 +25,8 @@ When nothing is approved and a damaged state does not tell which set was in use,
 say that everything is withdrawn (`withdraw_all`).
 
 The unit-index tuning of the base is pinned for the curated units as it is, and never tuned again.
-Both are asked with it, so it is pinned before the evaluation; without a move the pin is removed.
+Both are asked with it, so it is pinned before the evaluation; when no move began the pin is
+removed.
 
 When the units of the base changed since its graph was built, or that graph is lost, apply builds
 the graph of the base itself. Nobody has compared that one, so it is compared here with the base's
@@ -388,9 +389,11 @@ class _Apply:
                                 ) from e
 
     def unpin(self, pin: Path, units: str) -> None:
-        """Take back the pin of units that are not in use; another apply may have moved to them."""
+        """Take back the pin of units that are not in use; another apply may have moved to them.
+        Not after a move that began and failed: the next command finishes it, and brings them into
+        use."""
         with state.writing(self.path, LOCK):
-            if read_units_head(self.path) != units:
+            if read_units_head(self.path) != units and not state.start(self.path).unfinished:
                 pin.unlink(missing_ok=True)
                 with suppress(OSError):
                     pin.parent.rmdir()          # unless dense vectors are there
