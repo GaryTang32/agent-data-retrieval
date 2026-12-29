@@ -4,7 +4,7 @@ Date: 2026-12-28
 Status: approved by the user on 2026-12-28. Written by the assistant after the user said "Dive in
 with your plan" (section 1). Every choice the user did not make is a ruling in section 15, with its
 reason and what it costs if it is wrong. P12–P21 follow the builder check of 2026-12-28 and are
-reflected in the sections they touch. Nothing here is built. **This document designs Part 6A in
+reflected in the sections they touch. Part 6A is built and measured (`results/phase6/README.md`). **This document designs Part 6A in
 full and only outlines 6B and 6C**, which get their own designs later.
 Sources: `reports/Agent data retrieval research summary.md` (the lifecycle table and the Phase 6
 row), `reports/Searchable agent knowledge base construction.md` (lifecycle jobs, `kb_propose`),

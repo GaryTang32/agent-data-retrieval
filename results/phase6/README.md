@@ -5,9 +5,13 @@
 > fixed before anything was built). **No model call was made.** Everything ran on scratch copies; the
 > real stores were only read. Parts 6B (exporters) and 6C (public harness) are outlined, not designed.
 
-**Provisional.** The numbers below were measured on `90f89fc` and earlier commits of the same day. The final
-review then led to two fixes in the product, so every criterion is being measured again on `1d66cda`. This
-page and `criteria.json`, which is not here yet, will be completed from that run.
+**Verdict.** Of the twelve criteria, eleven pass on every store they apply to. A4 passes on gov and is **not
+measured** on research and bench: each lacks a golden set for one of the two gates. What could be run there
+showed no failure.
+
+Everything was measured on `1d66cda`, the final code. An earlier full run gave the same counts; then the final
+review led to two product fixes (an apply that failed in its move lost the tuning pin of the new units; nothing told a sole owner how to
+become a steward), and every criterion was run again.
 
 | | Criterion | gov | research | bench |
 |---|---|---|---|---|
@@ -24,7 +28,7 @@ page and `criteria.json`, which is not here yet, will be completed from that run
 | S2 | Fail closed | Pass | Pass | Pass |
 | T1 | Same report, under 60 s | Pass | Pass | Pass |
 
-`criteria.json` will hold the counts behind every cell.
+[`criteria.json`](criteria.json) holds the counts behind every cell.
 
 Points that need care when reading these numbers:
 - **The faults were planted.** A1, A2 and A4 show that the checks find the kinds of fault someone
@@ -32,7 +36,7 @@ Points that need care when reading these numbers:
 - **A5 closes gaps that were made on purpose.** It does not show that closing gaps helps real users.
   No real usage exists: the stores' logs hold our own tests.
 - **Several probes were corrected after they had given a result** ([corrections](#corrections-to-the-probes)).
-  No bar, planted fault or repair was changed for it, and no product code.
+  One near miss was changed (correction 4). No bar, planted fault or repair was, and no product code.
 - **`stale_part` rests on 6 or 7 faults per store**, not 20. That is every kind a store's parts can have.
 - **No real contradiction was found** by the conflict checks. The three stores hold none that these checks can see.
 
@@ -84,7 +88,7 @@ writes. The thinnest family is research findings, where 20 of 100 probes had any
 **S2, fail closed.** 0 content returned in 569, 527 and 527 refusals (gov, research, bench). Access lists that split
 the versions of a document were tried on gov only; the others have no such document.
 
-**T1, same report.** Two runs in fresh processes gave identical bytes, in at most 6.4 s (gov), 6.1 s (research) and 2.3 s (bench).
+**T1, same report.** Two runs in fresh processes gave identical bytes, in at most 6.9 s (gov), 4.4 s (research) and 2.6 s (bench).
 
 ## The real stores
 
@@ -109,15 +113,17 @@ paragraphs that exist but that our parser reads as headings (33 CFR 165.1141); t
 (33 CFR 117.997, 47 CFR 73.3580); five to paragraphs and five to sections that the source no
 longer has or never had. Of the rules without an end, five give one that code can read or a person
 can (one of them in words the code refuses), five are lists of rules that have already expired, and one states only its
-first day.
+first day in the text the store holds. The published rules settle the two that code could not date: 2020-04659 ends at midnight on
+November 1, 2020, and 2026-00326 is enforced on January 24, 2026 only.
 
 `adr curate suggest` gives 19 suggestions for them. **17 of the 19 are right** and two are wrong: the two
 headings of 165.1141, where it would waive a reference that should be corrected. For two more a corrected
 reference is better than the suggested waiver. Seven get no suggestion.
 
-**Rehearsal.** On a scratch copy of gov, 25 of the 26 were decided as recommended by hand and
-applied with the committed tuning: 0 flips, no dev item lost, 190 s. The audit afterwards lists
-one error, the rule that states only its first day. Nothing was decided on the real store.
+**Rehearsal.** On a scratch copy of gov, all 26 were decided as recommended (5 references corrected, 6 end dates added,
+15 left as they are) and applied with the committed tuning: 0 flips, no dev item lost, no decision without effect. The dry run took 196 s and
+the apply 184 s. The audit afterwards lists no `error`. Nothing was decided on the real store: that is
+for its owner.
 
 ## Corrections to the probes
 
@@ -152,6 +158,7 @@ or by a run on a real store:
 - **A reported gap closes only through a proposal in force**, so 100 open gaps stop a caller from reporting more.
 - **Agent text shown to a steward** is held in a quoted block. The block can still break in a window narrower than measured or under 20
   columns, in saved output, with right-to-left text, or on a terminal not set to UTF-8.
+- **Every planted dead reference is the first mention of its target** in its provision. A fault in a later mention was not planted.
 - **R1 does not cover a store with open proposals and no decision.** A2's wide audit has a near miss for `version_overlap` only.
 - **Tenants, callers and stewards are synthetic**, as in Phases 2–5.
 - **Of the roadmap's Phase 6 criteria**, the two on outside organizations and committers, and the published cost at 10
@@ -177,4 +184,4 @@ adr-eval curation --criterion R1 --store .cache/store-p2/gov --before-src T/befo
 
 Totals only: no id, title or text of research or bench.
 
-- `criteria.json`: the result and counts of each criterion on each store, with the commit it was measured on.
+- [`criteria.json`](criteria.json): the result and counts of each criterion on each store, with the commit it was measured on.

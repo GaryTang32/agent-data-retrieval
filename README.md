@@ -6,8 +6,8 @@
 > applicability filters, permissions, tools as data and an MCP server, and Phase 3, the typed
 > database (merged, #8): 13 of its 15 exit criteria pass, and two (Q2 and E1) fail. Phase 4,
 > knowledge units: Part 4A is measured (the procedure criterion R2 passes, the rule criterion R1
-> fails), and Part 4B waits for approval to run; Phase 5's Part 5A is measured and keeps no layer; Phase 6 is
-> in design. Interfaces, file formats and
+> fails), and Part 4B waits for approval to run; Phase 5's Part 5A is measured and keeps no layer; Phase 6's
+> Part 6A, audit and repair, is built and measured, and Parts 6B and 6C are not designed yet. Interfaces, file formats and
 > results may change without notice.
 
 An all-in-one toolkit that turns unstructured documents and tools into a data lake that AI
@@ -53,18 +53,16 @@ flowchart LR
     P2["Phase 2<br/>Permissions and<br/>applicability<br/>✅ merged"]
     P3["Phase 3<br/>Typed database<br/>✅ merged<br/>13 of 15 criteria pass"]
     P4["Phase 4<br/>Knowledge units<br/>🟡 4A measured<br/>4B awaits approval"]
-    P5["Phase 5<br/>Graph and<br/>navigation"]
-    P6["Phase 6<br/>Closed loop and<br/>governance"]
+    P5["Phase 5<br/>Graph and<br/>navigation<br/>🟡 5A measured<br/>no layer kept"]
+    P6["Phase 6<br/>Closed loop and<br/>governance<br/>🟡 6A measured<br/>6B, 6C not designed"]
     P0 --> P1 --> P2
     P2 --> P3 --> P5
     P2 --> P4 --> P5
     P5 --> P6
     classDef done fill:#d8f0e3,stroke:#1d7a4f,color:#0b3d27
     classDef active fill:#fff1cc,stroke:#a86b00,color:#4a3000
-    classDef todo fill:#eef0f4,stroke:#8a93a6,color:#3a4152
     class P0,P1,P2 done
-    class P3,P4 active
-    class P5,P6 todo
+    class P3,P4,P5,P6 active
 ```
 
 | Phase | What it delivers | Status | Steps done | Progress |
@@ -75,7 +73,7 @@ flowchart LR
 | 3. Typed database | Grounded extraction into typed tables, guarded SQL, identical rebuilds | ✅ Merged (#8, [results](results/phase3/README.md)): 13 of 15 criteria pass; Q2 and E1 fail | 12 of 12 | `██████████` |
 | 4. Knowledge units | Rules, procedures and concepts as searchable records with citations | 🟡 Part 4A measured ([results](results/phase4/README.md)): R2 passes, R1 fails, and U2 is below its bar. Part 4B (rule bindings, the gate and the simulation) has not run and waits for approval | 21 of 23 | `█████████░` |
 | 5. Graph and navigation | Statement graph and navigation tree, kept only if they beat Phases 1–4 | 🟡 Part 5A measured ([results](results/phase5/README.md)): the builds pass their checks, but K2 fails and all five layers are dropped (off by default). Part 5B not run | 16 of 16 | `██████████` |
-| 6. Closed loop and governance | Audits, gap mining, exporters, a public harness | 🟡 Part 6A, audit and repair, is designed ([design](docs/superpowers/specs/2026-12-28-phase6-design.md), [plan](docs/superpowers/plans/2026-12-28-phase6a.md)); nothing is built yet | 0 of 13 (6A) | `░░░░░░░░░░` |
+| 6. Closed loop and governance | Audits, gap mining, exporters, a public harness | 🟡 Part 6A, audit and repair, measured ([results](results/phase6/README.md)): 11 of 12 criteria pass; A4 passes on gov and is not measured on the other two stores. The first repairs of a real store wait for its owner. 6B (exporters) and 6C (public harness) are not designed | 12 of 13 (6A) | `███░░░░░░░` |
 
 Phases 3 and 4 can run in parallel. "Steps" are the steps in each phase's implementation plan,
 so a bar shows work done, not quality reached: a phase counts as done only when its exit
@@ -152,9 +150,9 @@ design targets taken from the research, not results.
 | **1. Evidence store and spec core** | Record spec with conformance tests, content-hash registry, per-page parse routing, structure-led chunks, hybrid search with reranking, `search` / `read` / `grep` tools, snapshot-tied indexes. | **Built and measured.** Three exit criteria met, one partly (no bounding boxes), one deferred (parse routing needs layout models), one not applicable. Retrieval is level with the baseline, which stays the reference ([results](results/phase1/README.md)) |
 | **2. Permissions, applicability and tools as data** | Access-control principals on every row, version chains, validity and jurisdiction filters, deduplication, tool records ingested from MCP and OpenAPI. | **Merged** (#7). All 16 exit criteria pass, with synthetic tenants and a stdio-only MCP server ([results](results/phase2/README.md)) |
 | **3. Typed deterministic database** | Schema contracts, grounded extraction with span checks, entity resolution, a semantic layer with guarded SQL, zero-call rebuilds with identical checksums. | **Merged (#8).** 13 of 15 exit criteria pass; Q2 (accuracy on new drawbridge questions) and E1 (grounding of two columns) fail ([results](results/phase3/README.md)) |
-| **4. Knowledge units and enforcement** | Concepts, rule cards with citations, procedure records, FAQ and table records, executable rule bindings behind review and tests. | Not started |
+| **4. Knowledge units and enforcement** | Concepts, rule cards with citations, procedure records, FAQ and table records, executable rule bindings behind review and tests. | **Part 4A measured.** Procedures (R2) pass; rules (R1) fail ([results](results/phase4/README.md)). Part 4B, the rule bindings, has not run |
 | **5. Graph and navigation layers** | Bitemporal statement graph with typed graph tools, markdown navigation tree, facet taxonomy. Each layer is kept only if it beats the earlier phases on accuracy or tokens. | **Part 5A measured; no layer kept.** The graph agent answers 0.420 of the held-out graph questions exactly, against a 0.90 bar and 0.739 for the earlier tools ([results](results/phase5/README.md)). Part 5B not run |
-| **6. Closed loop, interoperability and governance** | Gap mining and audits, spec v1.0, exporters to external catalogs and graph stores, a public neutral harness. | Not started |
+| **6. Closed loop, interoperability and governance** | Gap mining and audits, spec v1.0, exporters to external catalogs and graph stores, a public neutral harness. | **Part 6A measured** (gap mining and audits, with repairs that a person approves): 11 of 12 criteria pass and one is measured on one store only ([results](results/phase6/README.md)). The rest is not designed |
 
 The full roadmap with exit criteria is in
 [`reports/Agent data retrieval research summary.md`](reports/Agent%20data%20retrieval%20research%20summary.md).
