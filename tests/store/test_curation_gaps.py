@@ -45,9 +45,11 @@ store_copy, gov_store_copy = cx.store_copy, cx.gov_store_copy
 more_research, full_copy, references = ta.more_research, ta.full_copy, ta.references
 
 BOB = "user:acme-1"
+GONE, GONE_TOO = "user:gone", "user:gone-too"
 NOW = datetime(2026, 12, 28, 12, 30, tzinfo=UTC)
 HIDES = ta.hidden_docs("gov", "irm")        # the IRM chapter and both versions of 47 CFR 73
 CARD, IRM = "33 CFR 117.5(p1)", "IRM 21.4.1.3.1"
+IRM_TOO = "IRM 21.4.1.3.2"
 CONTROL = "\x1b[31mred\x9b1m\u202egnp\nmissing: 0\r\u2028next"
 
 
@@ -321,19 +323,42 @@ def test_a_miss_for_its_date_or_part_alone_is_no_gap_of_the_store(who, tool, pat
         assert [q["section"] for q in data["requests"]] == ["filtered"]
 
 
-def test_a_miss_of_one_caller_outweighs_the_date_of_another(hiding):
-    put_log(hiding, line("Blanketing", STEWARD, args={"term": "Blanketing"} | DATED))
-    assert states(report(hiding, STEWARD)) == {"blanketing": ("open", "filtered")}
-    put_log(hiding, log_of(hiding).read_bytes(), line(args={"term": "Blanketing"} | DATED))
-    assert states(report(hiding, STEWARD)) == {"blanketing": ("open", "missing")}
+@pytest.mark.parametrize("tool", FILTERED)
+def test_a_dated_miss_of_a_hidden_document_is_access_for_who_sees_all_gaps(
+        tool, gov_store_copy, capsys):
+    """For the caller it is an ordinary miss: a filtered one would tell that it is there."""
+    path = gov_store_copy
+    args, kw, key = FILTERED[tool]
+    sync(path, HIDES | {u.doc_id for u in load_audit_ctx(path, docs=None, as_of=ta.DAY).units
+                        if u.canonical_ref == CARD})
+    set_stewards(path, STEWARD)
+    put_log(path)
+    ask(path, ANN, tool, *args, **kw)
+    ask(path, ANN, "define", "weir", **DATED)
+    for reader in (STEWARD, None):
+        r = report(path, reader)
+        assert states(r) == {key: ("open", "access"), "weir": ("open", "missing")}
+        assert (r.open, r.total) == (1, 1)
+    r = report(path, ANN)
+    assert states(r) == {key: ("open", "missing"), "weir": ("open", "missing")}
+    assert (r.open, r.total) == (2, 2)
+    for more in ((), ("--json",)):
+        assert not re.search("access|filtered|not for the date",
+                             gaps(capsys, path, "--as", ANN, *more)[1])
 
 
-def test_a_hidden_document_makes_no_miss_a_filtered_one(hiding):
-    """The run without the date is with the access of the caller alone, for a steward too."""
-    put_log(hiding)
-    ask(hiding, ANN, "define", "Blanketing", **DATED)
-    for reader in (ANN, STEWARD):
-        assert states(report(hiding, reader)) == {"blanketing": ("open", "missing")}
+def test_a_dated_miss_of_callers_who_are_gone_is_access_too(path):
+    put_log(path, line("x", GONE, args={"term": "Blanketing"} | DATED))
+    assert states(report(path, STEWARD)) == {"blanketing": ("open", "access")}
+
+
+def test_a_lookup_that_cannot_be_run_outweighs_the_date_of_another(path, monkeypatch):
+    dated = {"args": {"term": "Blanketing"} | DATED}
+    put_log(path, line(who=STEWARD, **dated), line(who=BOB, **dated))
+    assert states(report(path)) == {"blanketing": ("open", "filtered")}
+    _refuse_to(monkeypatch, BOB)
+    r = report(path)
+    assert states(r) == {"blanketing": ("open", "missing")} and (r.failed, r.open) == (1, 1)
 
 
 def _refuse_to(monkeypatch, *names: str) -> None:
@@ -343,7 +368,6 @@ def _refuse_to(monkeypatch, *names: str) -> None:
                         else real(self, fields))
 
 
-GONE, GONE_TOO = "user:gone", "user:gone-too"
 MANY = {        # who made the lookup, in which order; the state, the section and `failed`
     "all find it": ([STEWARD, None], "closed", "missing", 0),
     "the last finds it": ([ANN, STEWARD], "open", "access", 0),
@@ -435,10 +459,10 @@ def _made_by_ann(path: Path) -> str:
     of the reported gap."""
     for term in ("Blanketing", "Daytime", "tide gate", "Blanketing", "Waterway"):
         ask(path, ANN, "define", term)
-    for rule in (CARD, "33 CFR 117.7777"):
+    for rule in (CARD, "47 CFR 73.14", "33 CFR 117.7777"):
         ask(path, ANN, "rule_lookup", rule_id=rule)
-    for rule in ("47 CFR 73.14", "33 CFR 117.5"):       # the first is hidden from her
-        assert not ask(path, ANN, "rule_lookup", rule_id=rule, **DATED)
+    assert not ask(path, ANN, "rule_lookup", rule_id="33 CFR 117.5", **DATED)
+    assert not ask(path, ANN, "procedure_lookup", id=IRM_TOO, **DATED)      # hidden from her
     for id_ in (IRM, "IRM 99.9"):
         assert not ask(path, ANN, "procedure_lookup", id=id_)
     ask(path, ANN, "query_table", "fr_documents", {"colour": 1})
@@ -475,16 +499,17 @@ def test_callers_report_equals_that_of_a_store_of_only_their_documents(
         add_request(path, caller_of(path, STEWARD), weir.gap_id, "find the weir", NOW)
     with log_of(path).open("ab") as f:
         f.write(b"{not json\n")
-    assert states(report(path, STEWARD))["blanketing"] == ("open", "access")
+    told = states(report(path, STEWARD))
+    assert told["blanketing"] == told[IRM_TOO] == ("open", "access")
     for args in ((), ("--json",), ("--since", "2026-12-28"), ("--until", "2026-12-01", "--json")):
         got = [gaps(capsys, p, "--as", ANN, *args) for p in (path, ref)]
         assert got[0] == got[1] and got[0][0] == 0 and got[0][1]
     r = report(path, ANN)
     assert r == report(ref, ANN)
-    assert (r.open, r.total) == (10, 11) and len(r.lookups) == 11
+    assert (r.open, r.total) == (11, 12) and len(r.lookups) == 12
     assert [g.key for g in r.lookups if g.section == "filtered"] == ["33 CFR 117.5"]
     assert [g.state for g in r.reported] == ["open"]
-    assert len(r.requests) == (11 if stewards == "a steward asks" else 0)
+    assert len(r.requests) == (12 if stewards == "a steward asks" else 0)
     assert [g.state for g in report(path, STEWARD).reported if g.gap_id == mine] == ["closed"]
 
 

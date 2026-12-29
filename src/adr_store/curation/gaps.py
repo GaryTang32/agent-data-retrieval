@@ -22,9 +22,9 @@ the gap: its section is `filtered`, it stays open, and it is not in the rate.
 **Who sees what.** A caller sees the gaps of their own lookups and their own reported gaps. A
 lookup that reaches only documents hidden from them is an ordinary miss, and nothing in their
 report says otherwise. A steward sees those of everybody; for them a lookup that misses is run once
-more over all documents, and when that succeeds the gap is one of access and not of the store
-(`section`). That it succeeds is all they are told: the role shows them no document. What would
-tell a caller of others is left out of their report:
+more over all documents, and when that succeeds, with its date and part or without them, the gap is
+one of access and not of the store (`section`). That it succeeds is all they are told: the role
+shows them no document. What would tell a caller of others is left out of their report:
 - `malformed`, `failed` and `refused`, which count over the whole log and store;
 - a source request made before their own first miss of the same key, since somebody else had
   missed it then;
@@ -378,7 +378,8 @@ def _run_again(store_path: Path, caller: Caller, misses: dict[Key, _Miss]
                ) -> dict[Key, set[Outcome]]:
     """What the last lookup of each caller of each key gives now, without those of callers who are
     gone unless all are. For a steward, one that misses is run over all documents too, and is
-    "elsewhere" when that succeeds: once for the same arguments, whoever gave them."""
+    "elsewhere" when that succeeds, with its date and part or without: once for the same
+    arguments, whoever gave them."""
     out: dict[Key, dict[str | None, Outcome]] = {key: {} for key in misses}
     pairs = sorted(((who is not None, who or "", key) for key, m in misses.items()
                     for who in m.made))
@@ -398,8 +399,8 @@ def _run_again(store_path: Path, caller: Caller, misses: dict[Key, _Miss]
                 args = misses[key].made[who][1]
                 text = json.dumps(args, sort_keys=True)
                 if who is not None and text not in over_all:
-                    over_all[text] = _run(everything, key, args)
-                if over_all.get(text) == "found":
+                    over_all[text] = _run_as(everything, key, args)
+                if over_all.get(text) in ("found", "filtered"):
                     by[who] = "elsewhere"
     except ToolError as e:
         raise StoreError(str(e)) from e
