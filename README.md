@@ -365,6 +365,59 @@ does not know the caller. `adr` itself is not a security boundary: the enforceme
 the Tools API, served over MCP, one caller per server process. Every result carries a snapshot
 handle that replays it exactly.
 
+### Audit and repair: how you become the steward of your store
+
+`adr audit` lists the faults of a store and `adr gaps` what callers looked for in vain. A repair is
+a proposal, and only a steward of the store can approve it. If the store is yours alone, make
+yourself its steward:
+
+1. Add your name to `users` in `config/acl/directory.json`, with the groups whose documents you
+   are to see: `"user:maria": ["group:acme/0"]`. The role shows you no further document, and you
+   decide only on what you see.
+2. Run `adr acl sync --store <store>`. Run it again when a command says that the ACL snapshot is
+   too old (after an hour, `max_sync_age_s` in `config/acl/policy.json`). A user who is not in the
+   directory gets `access denied (F4)`.
+3. Write `<store>/curation/stewards.json` by hand; no command writes it:
+
+```json
+{"stewards": ["user:maria"], "allow_self_approval": true}
+```
+
+`allow_self_approval` lets a steward approve their own proposals. Without it another steward must,
+so a sole owner needs it for the proposals they write. It gives up the second pair of eyes; such an
+approval is marked `self-approved`. The proposals of `adr curate suggest` are not your own: you can
+approve them without it.
+
+**What stewards see:** in `adr gaps`, the lookups and the reported questions of every caller, with
+their text, and who reported a question. Tell your callers so.
+
+Then, in this order:
+
+```bash
+adr curate suggest --store <store>              # the repairs that code can work out, as proposals
+adr curate list --store <store> --as user:maria --status open
+adr curate show --store <store> --as user:maria <id>
+adr curate approve --store <store> --as user:maria <id> --note "<why>"      # or: reject
+adr curate apply --store <store> --as user:maria <gold> --dry-run     # compares, moves nothing
+adr curate apply --store <store> --as user:maria <gold>               # puts them in force
+```
+
+A repair of your own is written with `adr curate propose`. `<gold>` is the golden sets of the
+corpus, on which `apply` refuses a loss. For `gov`: `--units-gold golden/gov-rules/v0.1
+golden/gov-procedures/v0.1 --graph-gold gov-graph --golden golden/gov/v0.2/items.jsonl`; for
+`research`: `--graph-gold research-graph`; for `bench`: `--units-gold golden/bench-procedures/v0.1`.
+
+To undo a repair, withdraw its approval and apply again; with nothing left approved, `apply` needs
+no `<gold>` and moves back to the builds from before the decisions:
+
+```bash
+adr curate withdraw --store <store> --as user:maria <id> --note "<why>"
+adr curate apply --store <store> --as user:maria <gold>
+```
+
+A decision to reject or withdraw is final for that proposal: to change your mind, propose the
+repair again. If a command says that a move is pending, the next `adr curate apply` finishes it.
+
 ## License
 
 Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
