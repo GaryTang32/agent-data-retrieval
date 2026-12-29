@@ -9,7 +9,7 @@ import functools
 import json
 import os
 import shutil
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,7 +29,7 @@ from adr_store import acl, cli, cli_curation, handles, mcp_server
 from adr_store.curation import agent, audit, decide, gaps, state, transform, view
 from adr_store.curation import apply as ca
 from adr_store.curation import config as cc
-from adr_store.curation.checks import CHECKS, conflicts, validity
+from adr_store.curation.checks import CHECKS, conflicts, load_audit_ctx, validity
 from adr_store.curation.model import Decision, DecisionSet, Proposal, Stewards
 from adr_store.curation.shape import CurationError
 from adr_store.graph import gate as graph_gate
@@ -37,11 +37,14 @@ from adr_store.records import canonical_json
 from adr_store.store import Store
 from adr_store.tools import ToolError, Tools
 from adr_store.units import build as units_build
+from adr_store.units import closure
 from adr_store.units import gate as units_gate
 from adr_store.units import index as ui
 from adr_store.units.gate import UnitCase
 from adr_store.units.overlay import load_units, load_units_manifest, read_units_head
 from tests.curation_probe_fixtures import listed, probe_env, probe_stores, run_pair
+from tests.store import curation_fixtures as cx
+from tests.store import units_fixtures as uf
 
 assert probe_env and probe_stores       # fixtures
 
@@ -58,6 +61,20 @@ def measure(criterion: str, use, tmp_path: Path, name: str = "gov", **changes) -
     r, = phase6.run_criterion(criterion, path, tmp_path / "scratch",
                               options=dataclasses.replace(opts, **changes))
     return r
+
+
+@pytest.fixture
+def pointed_at(monkeypatch, tmp_path):
+    """Where golden files are looked for before `probe_env` is made, as in the repository."""
+    monkeypatch.setattr(cc, "GOLDEN_ROOT", tmp_path / "repository")
+    return cc.GOLDEN_ROOT
+
+
+def test_the_fixture_writes_its_golden_file_to_a_directory_of_its_own(pointed_at, probe_env):
+    """Whoever uses it: outside `tests/` nothing else keeps it from the files of the repository."""
+    probe_env("gov")
+    assert not pointed_at.exists()
+    assert (cc.GOLDEN_ROOT / cc.curation_config().golden["gov"]).is_file()
 
 
 # -- the criteria on the fixtures ------------------------------------------------------------------
@@ -114,13 +131,14 @@ def test_a_probe_pins_the_tuning_for_units_it_puts_in_use(name, criterion, probe
 
 
 @pytest.mark.parametrize("name,criterion,break_it", [
-    # bench: on gov the units pass a gate of the product before anything is asked of the copy
+    ("gov", "A5", lambda mp: mp.setattr(pc, "pin_units", lambda path: None)),
     ("bench", "A5", lambda mp: mp.setattr(pc, "pin_units", lambda path: None)),
+    ("gov", "A5", lambda mp: _old_lists(mp, renewed=False)),
     ("gov", "A5", lambda mp: mp.setattr(Tools, "define", _refuses)),
     ("gov", "S1", lambda mp: mp.setattr(Tools, "define", _refuses)),
     ("gov", "R3", lambda mp: mp.setattr(Tools, "define", _refuses)),
     ("gov", "A4", lambda mp: mp.setattr(Tools, "graph_find", _refuses))],
-    ids=["A5-not pinned", "A5", "S1", "R3", "A4"])
+    ids=["A5-not pinned", "A5-not pinned-bench", "A5-old lists", "A5", "S1", "R3", "A4"])
 def test_a_refusal_is_not_taken_for_a_miss(name, criterion, break_it, probe_env, tmp_path,
                                            monkeypatch):
     """Before the product has changed anything it says nothing of the criterion."""
@@ -130,6 +148,28 @@ def test_a_refusal_is_not_taken_for_a_miss(name, criterion, break_it, probe_env,
                 tuning=_pinned_tuning(name, tmp_path / "tuning.json", monkeypatch))
     assert r.passed is None and r.counts["failures"] == 0, r
     assert "says nothing of the criterion" in r.note
+
+
+def _old_lists(mp, *, renewed: bool) -> None:
+    """The access lists of the copy with things removed are a month old when it is first asked;
+    `renewed`: and the probe syncs such lists again, as it should."""
+    real = pc.remove_terms_and_provisions
+
+    def remove(path, *a, opts, **kw):
+        out = real(path, *a, opts=opts, **kw)
+        acl.sync(path, opts.directory, opts.policy,
+                 clock=lambda: acl.utc_now() - timedelta(days=30))
+        return out
+
+    mp.setattr(pc, "remove_terms_and_provisions", remove)
+    if not renewed:
+        mp.setattr(cs.tp, "keep_fresh", lambda *a, **kw: False)
+
+
+def test_old_access_lists_are_synced_again_before_a_lookup(probe_env, tmp_path, monkeypatch):
+    _old_lists(monkeypatch, renewed=True)
+    r = measure("A5", probe_env, tmp_path)
+    assert r.passed is True, r
 
 
 def _refuses(self, *a, **kw):
@@ -227,7 +267,56 @@ def test_a_split_chain_that_was_not_tried_is_said(probe_env, tmp_path, monkeypat
 def test_the_repaired_references_that_have_a_card_are_counted(probe_env, tmp_path):
     r = measure("A4", probe_env, tmp_path, only=("dead_reference",), n=12)
     row = r.counts["repaired"]["resolve_ref"]
-    assert 0 < row["with_a_card"] < row["n"] == row["as_proposed"]
+    assert 0 < row["with_a_card"] == row["n"] == row["as_proposed"]
+
+
+@pytest.fixture(scope="module")
+def far_card(tmp_path_factory):
+    """Of a store, where § 117.31(a) refers to a new § 117.45 with five paragraphs that are no rule
+    before the one that is: what the audit reads of it, with that reference made dangling; and the
+    proposal that resolves it."""
+    doc, raw = cx.ecfr_117_version(cx.ECFR_NEW)
+    plain = "".join(f"<P>({m}) The bridge named {m} is painted green.</P>\n" for m in "abcde")
+    at = b'<DIV8 N="117.40" TYPE="SECTION">'
+    new = (raw.replace(b", as \xc2\xa7 117.40(a) requires", b", as \xc2\xa7 117.45 requires")
+           .replace(at, f'''<DIV8 N="117.45" TYPE="SECTION">
+<HEAD>&#xA7; 117.45 Paint.</HEAD>
+{plain}<P>(f) The owner of a bridge shall keep its paint in good order.</P>
+</DIV8>
+'''.encode() + at))
+    assert new.count(b"117.45") == 3
+    path = tmp_path_factory.mktemp("far-card") / "gov"
+    cx.make_audited(path, "gov", [uf._doc(new, "xml", cx.ECFR_NEW, doc.uri)])
+    ctx = load_audit_ctx(path, docs=None, as_of=cs.AS_OF, read_golden=False)
+    card, = (u for u in ctx.units if u.canonical_ref == "33 CFR 117.31(a)")
+    assert [(e["ref"], e["unit_id"]) for e in card.body["closure"] if e["relation"] == "cites"] == [
+        (f"33 CFR 117.45({m})", None) for m in "abcde"]
+    to = "33 CFR 117.45"
+    was = dataclasses.replace(ctx, units=[
+        cf.references._dangling(u, to) if u is card else u for u in ctx.units])
+    return was, cs.draft("resolve_ref", {
+        "doc_id": card.doc_id, "canonical_ref": card.canonical_ref, "target_ref": to, "k": 0},
+        {"resolved_ref": to})
+
+
+@pytest.mark.parametrize("break_it,as_proposed", [
+    (None, 1), (lambda mp: resolves_to_no_card(mp, card=False), 0),
+    (lambda mp: mp.setattr(closure, "CITES_PER_REF", 6), 0)],
+    ids=["whole", "cites none", "cites too many"])
+def test_a_card_beyond_the_first_provisions_is_not_cited(break_it, as_proposed, far_card,
+                                                         monkeypatch):
+    """As in the build itself (`units.closure`): the first five provisions under a section are
+    cited, whether they have a card or not."""
+    was, p = far_card
+    if break_it is not None:
+        break_it(monkeypatch)
+    work = transform._Work(was.units)
+    transform._resolve_refs(work, [("0" * 64, p)], was.store)
+    m = cs.Measured({})
+    pr._as_proposed(was, dataclasses.replace(was, units=list(work.units.values())), [p], m)
+    assert m.counts["repaired"]["resolve_ref"] == {
+        "n": 1, "as_proposed": as_proposed, "with_a_card": 0}, m.failures
+    assert m.failed == 1 - as_proposed
 
 
 # -- broken code -----------------------------------------------------------------------------------

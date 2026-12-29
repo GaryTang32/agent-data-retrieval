@@ -479,9 +479,9 @@ def _remove_terms(path: Path, n: int, seed: int) -> list[dict]:
     return [pool[k] for k in chosen]
 
 
-def _look_up(path: Path, removed: Iterable[dict]) -> list[bool]:
+def _look_up(c: Copy, removed: Iterable[dict]) -> list[bool]:
     """Whether each lookup finds something, made as `READER` and written to the store's log."""
-    t = Tools(path, acl=True, caller=READER)
+    t = Tools(c.fresh(), acl=True, caller=READER)
     return [finds(t, x["tool"], x["args"]) for x in removed]
 
 
@@ -526,13 +526,12 @@ def _removed_and_found(m: Measured, store: Path, work: Path, opts: Options, seed
         m.counts["provisions"] = "none: the corpus has no rules"
     # the intact copy, asked the same
     whole = prepare(store, work, "intact", opts)
-    answered = _look_up(whole.path, removed)
+    answered = _look_up(whole, removed)
     there, unknown = _gap_states(whole, removed)
     _all_checked(unknown)
     open_there = [s is not None for s in there]
     drop(whole.path, opts)
-    m.changed = bool(kinds["provision"])        # the parts built again went through their gates
-    _look_up(path, removed)
+    _look_up(c, removed)
     said, unknown = _gap_states(c, removed)
     for x, found, gap, state_ in zip(removed, answered, open_there, said, strict=True):
         if gap or not found:
@@ -545,7 +544,7 @@ def _removed_and_found(m: Measured, store: Path, work: Path, opts: Options, seed
     _all_checked(unknown)
 
     def closed(kind: str) -> int:
-        found = _look_up(path, kinds[kind])         # asked again, as a caller would
+        found = _look_up(c, kinds[kind])            # asked again, as a caller would
         states, unknown = _gap_states(c, kinds[kind])
         good = [f and s == "closed" for f, s in zip(found, states, strict=True)]
         for x, ok in zip(kinds[kind], good, strict=True):

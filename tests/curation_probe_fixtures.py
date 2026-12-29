@@ -123,11 +123,12 @@ def _replayed(llm: Path) -> CachedStubClient:
 
 
 @pytest.fixture
-def probe_env(monkeypatch, probe_stores):
+def probe_env(monkeypatch, probe_stores, tmp_path_factory):
     """`use(name)`: (path, options) of a store for one test. Nothing is synced to disk, builds with
     a model pass replay the cached replies of the store, and an audit of the gov store reads its
-    golden file."""
+    golden file, which is written to a temporary directory whoever uses this."""
     monkeypatch.setattr(state.os, "fsync", lambda fd: None)
+    monkeypatch.setattr(curation_config, "GOLDEN_ROOT", tmp_path_factory.mktemp("golden-probe"))
 
     def use(name: str) -> tuple[Path, Options]:
         path, opts = probe_stores(name)

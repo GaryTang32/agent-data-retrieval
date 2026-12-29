@@ -14,8 +14,8 @@ before anything was planted, and another with the faults in it. Afterwards
 Every other difference counts against the criterion.
 
 **What was repaired is what its proposal says** (`_as_proposed`): the field as it was, and verified;
-the reference as it was, resolved to the card of the provision that it was given; the review, the
-end and the units that are gone.
+the reference as it was, resolved to the card of the provision that it was given, and its card
+citing what the build would have it cite then; the review, the end and the units that are gone.
 
 **The gates run inside `apply_set`.** Their report is compared with an evaluation made here on the
 two builds, the one from before the repairs and the one now in use: each unit case by the hit rule
@@ -24,7 +24,6 @@ search. The documents that ended are those of the `set_end` proposals made here.
 
 from __future__ import annotations
 
-import re
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -68,6 +67,7 @@ from adr_store.curation.view import View
 from adr_store.store import Store, StoreError
 from adr_store.tools import ToolError
 from adr_store.tools_graph import UNKNOWN_NODE
+from adr_store.units.closure import CITES_PER_REF
 from adr_store.units.ecfr import provisions
 from adr_store.units.envelope import Unit
 
@@ -254,6 +254,30 @@ def _as_proposed(was: AuditCtx, now: AuditCtx, made: list[Proposal], m: Measured
     old, new = ({u.unit_id: u for u in ctx.units} for ctx in (was, now))
     retired = {p.target["unit_id"] for p in made if p.kind == "retire"}
     row = m.counts["repaired"] = {}
+    resolved: dict[str, dict[int, str]] = {}    # by card and place in it, to what
+    for p in made:
+        if p.kind == "resolve_ref":
+            u, i = _reference(was, p.target)
+            resolved.setdefault(u.unit_id, {})[i] = p.change["resolved_ref"]
+    card_at = {(x.doc_id, x.source_refs[0].start, x.source_refs[0].end): x.unit_id
+               for x in old.values() if x.type == "rule_card"}
+    provs = {d: sorted(provisions(was.store, d), key=lambda x: x.start)
+             for d in {old[i].doc_id for i in resolved}}
+
+    def cited(u: Unit, refs: list[str | None]) -> list[tuple]:
+        """What a card cites that refers to `refs`, by the rule of `adr_store.units.closure`: of
+        each, the first `CITES_PER_REF` provisions at or under it but the card's own, each once,
+        with its card if it has one. A retired card is not cited, nor is another in its place."""
+        own, out = (u.source_refs[0].start, u.source_refs[0].end), {}
+        for to in refs:
+            if to is None or " CFR part " in to:
+                continue
+            under = [x for x in provs[u.doc_id] if (x.start, x.end) != own and (
+                x.provision_id == to or x.provision_id.startswith(f"{to}("))]
+            for x in under[:CITES_PER_REF]:
+                at = x.start, x.end
+                out.setdefault(at, (x.provision_id, u.doc_id, at, card_at.get((u.doc_id, *at))))
+        return [x for x in out.values() if x[3] not in retired]
 
     def want(p: Proposal) -> tuple[object, object]:
         """What should be there, and what is."""
@@ -269,15 +293,14 @@ def _as_proposed(was: AuditCtx, now: AuditCtx, made: list[Proposal], m: Measured
                 x.doc_id, x.canonical_ref) == (u.doc_id, p.change["resolved_ref"])),
                 key=lambda x: (x.source_refs[0].start, x.unit_id), default=None)
             card = None if to is None or to.unit_id in retired else to.unit_id
-            # a whole section has no card of its own: the card then cites those of its paragraphs
-            under = {x.unit_id for x in old.values() if x.type == "rule_card" and x is not u
-                     and x.doc_id == u.doc_id and re.match(
-                         re.escape(p.change["resolved_ref"]) + r"(\(|$)", x.canonical_ref)}
             is_ = new.get(u.unit_id)
             return (u.body["cross_refs"][i] | {"resolution": "resolved", "target_unit": card},
-                    bool(under)), is_ and (is_.body["cross_refs"][i], bool(under) and (
-                        bool(under & retired) or any(e["relation"] == "cites" and e["unit_id"]
-                                                     in under for e in is_.body["closure"])))
+                    cited(u, [resolved[u.unit_id].get(k) or (
+                        x["target_ref"] if x["resolution"] == "resolved" else None)
+                        for k, x in enumerate(u.body["cross_refs"])])), is_ and (
+                    is_.body["cross_refs"][i], [
+                        (e["ref"], e["doc_id"], tuple(e["span"]), e["unit_id"])
+                        for e in is_.body["closure"] if e["relation"] == "cites"])
         u, is_ = old[p.target["unit_id"]], new.get(p.target["unit_id"])
         if p.kind == "confirm_field":
             name = p.target["field"]
@@ -295,8 +318,10 @@ def _as_proposed(was: AuditCtx, now: AuditCtx, made: list[Proposal], m: Measured
         n["n"] += 1
         should, does = want(p)
         n["as_proposed"] += should == does
-        if p.kind == "resolve_ref":     # and not a whole section, which has none
-            n["with_a_card"] = n.get("with_a_card", 0) + (should[0]["target_unit"] is not None)
+        if p.kind == "resolve_ref":     # what it was resolved to gives a card to cite
+            u, _ = _reference(was, p.target)
+            n["with_a_card"] = n.get("with_a_card", 0) + any(
+                x[3] is not None for x in cited(u, [p.change["resolved_ref"]]))
         if should != does:
             m.fail("what was repaired is not what the proposal says", kind=p.kind, target=p.target,
                    should=str(should), does=str(does))
