@@ -295,6 +295,8 @@ def _as_proposed(was: AuditCtx, now: AuditCtx, made: list[Proposal], m: Measured
         n["n"] += 1
         should, does = want(p)
         n["as_proposed"] += should == does
+        if p.kind == "resolve_ref":     # and not a whole section, which has none
+            n["with_a_card"] = n.get("with_a_card", 0) + (should[0]["target_unit"] is not None)
         if should != does:
             m.fail("what was repaired is not what the proposal says", kind=p.kind, target=p.target,
                    should=str(should), does=str(does))
@@ -323,8 +325,9 @@ class _At(QuietTools):
 
 
 def _exact(tools: _At, item: Any, *, repaired: bool) -> bool:
-    """Whether the plan of the item gives its answer. An error on the build from before the repairs
-    would hide one on the build after them; that a planted fault took a node away is none."""
+    """Whether the plan of the item gives its answer. An error on the repaired build is a miss. On
+    the one from before, asked before the apply and after it, it would hide such a miss; that a
+    planted fault took a node away is none."""
     from adr_eval.golden import graph_plans
     from adr_eval.golden.graph import answer_key
 
@@ -335,6 +338,15 @@ def _exact(tools: _At, item: Any, *, repaired: bool) -> bool:
             return False
         raise NoAnswer(f"the graph from before the repairs cannot be asked: {e}") from e
     return got == {answer_key(item.answer_type, g) for g in item.gold_ids}
+
+
+def _exact_items(path: Path, at: tuple[Ids, dict], gold: dict, *, repaired: bool) -> set[str]:
+    """The dev items of the graph that a build answers, by its ids and its handle."""
+    if at[0].graph is None:
+        return set()
+    tools = _At(path, at[1])
+    return {case.item_id for case in gold["graph_cases"]
+            if case.item.split == "dev" and _exact(tools, case.item, repaired=repaired)}
 
 
 def _evidence_found(tools: QuietTools, item: GoldenItem, handle: dict, day: date | None
@@ -367,7 +379,8 @@ def _row(name: str, before: set[str], after: set[str], cases: int, said: tuple |
 
 
 def _gates(c: Copy, opts: Options, gold: dict, old: tuple[Ids, dict], r: ApplyResult,
-           ended: set[str], m: Measured) -> None:
+           ended: set[str], answered: set[str], m: Measured) -> None:
+    """`answered`: the dev items of the graph that the build `old` answered before the apply."""
     path, corpus = c.fresh(), c.corpus
     new = state.serving(path), handles.current(path, Store.open(path).snapshot_id).model_dump()
     said = {x.name: (x.cases, x.base_hits, x.candidate_hits) for x in r.checks}
@@ -396,8 +409,10 @@ def _gates(c: Copy, opts: Options, gold: dict, old: tuple[Ids, dict], r: ApplyRe
         m.missing.append("the graph gate: no cases" if corpus in GRAPH_GOLD else
                          f"the graph gate: there is no golden set of the graph for {corpus}")
     else:
-        exact = [{case.item_id for case in dev if _exact(tools, case.item, repaired=k == 1)}
-                 for k, tools in enumerate((_At(path, old[1]), _At(path, new[1])))]
+        exact = [_exact_items(path, at, gold, repaired=at is new) for at in (old, new)]
+        if exact[0] != answered:
+            m.fail("the graph from before the repairs gives other answers after them",
+                   before=sorted(answered), after=sorted(exact[0]))
         _row("graph", *exact, len(dev), said.get("graph"),
              set(r.graph_flips) | set(r.base_graph_flips), m)
 
@@ -435,6 +450,12 @@ def applied_repairs(store: Path, work: Path, opts: Options, seed: int) -> Measur
     """A4: faults of every check that a proposal can settle, planted in one copy, and repaired by
     proposals, a made-up steward's approvals and one `apply_set` with the golden sets."""
     m = Measured({"asked": opts.n, "checks": {}, "proposals": {}, "refused_proposals": 0})
+    with m.asking():
+        _applied_repairs(m, store, work, opts, seed)
+    return m
+
+
+def _applied_repairs(m: Measured, store: Path, work: Path, opts: Options, seed: int) -> None:
     c = prepare(store, work, "repaired", opts)
     path, corpus = c.path, c.corpus
     golden = path / cf.GOLDEN
@@ -476,12 +497,14 @@ def applied_repairs(store: Path, work: Path, opts: Options, seed: int) -> Measur
         unrepaired = load_audit_ctx(path, docs=None, as_of=AS_OF, read_golden=False)
         gold = gold_arguments(c, opts)
         old = state.serving(path), handles.current(path, Store.open(path).snapshot_id).model_dump()
+        answered = _exact_items(path, old, gold, repaired=False)
+        m.changed = True
         try:
             r = apply(c, opts, gold)
         except StoreError as e:
             m.counts["applied"] = False
             m.fail("the repairs could not be applied", why=str(e))
-            return m
+            return
         m.counts |= {"applied": r.moved, "orphans": len(r.orphans)}
         for what, ids in (("a flip of the units", r.unit_flips), (
                 "a flip of the graph", r.graph_flips), (
@@ -494,7 +517,7 @@ def applied_repairs(store: Path, work: Path, opts: Options, seed: int) -> Measur
             m.counts["reported_flips"] = {"units": len(r.unit_flips), "graph": len(
                 r.graph_flips) + len(r.base_graph_flips), "retrieval": len(r.retrieval_lost)}
             m.fail("the repairs were not applied")
-            return m
+            return
         after = report()
     _as_proposed(unrepaired, load_audit_ctx(path, docs=None, as_of=AS_OF, read_golden=False), made,
                  m)
@@ -505,8 +528,8 @@ def applied_repairs(store: Path, work: Path, opts: Options, seed: int) -> Measur
         if id_ in now:
             m.fail("a repaired fault is still found", check=check, subject=f.subject)
     _compare(sound, faulty, after, {i: f for i, (f, _) in faults.items()}, left, made, m)
-    _gates(c, opts, gold, old, r, {p.target["doc_id"] for p in made if p.kind == "set_end"}, m)
-    return m
+    _gates(c, opts, gold, old, r, {p.target["doc_id"] for p in made if p.kind == "set_end"},
+           answered, m)
 
 
 def _propose_repairs(c: Copy, was: AuditCtx, faults: list[Finding], m: Measured) -> list[Proposal]:

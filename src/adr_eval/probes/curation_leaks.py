@@ -569,11 +569,17 @@ def _looked_up(answer: list) -> bool:
 def leaks(store: Path, work: Path, opts: Options, seed: int) -> Measured:
     """S1 (module docstring)."""
     m = Measured({"asked": opts.leaks, "families": {}, "whole": {}})
+    with m.asking():        # `fill` asks, before anything is put in force
+        _leaks(m, store, work, opts, seed)
+    return m
+
+
+def _leaks(m: Measured, store: Path, work: Path, opts: Options, seed: int) -> None:
     s = _Leaks(store, work, opts, seed)
     m.counts["callers"] = len(s.callers)
     if len(s.callers) < 2:
         m.missing.append("the access lists hide nothing from most callers")
-        return m
+        return
     s.fill()
     m.counts |= {"proposals": len(list((s.path / "curation" / "proposals").glob("*.json"))),
                  "units_of_views": sum(i["units_of_view"] for i in s.refs.info),
@@ -591,7 +597,6 @@ def leaks(store: Path, work: Path, opts: Options, seed: int) -> Measured:
     for family, make in zip(WHOLE, (s.reports, s.writes), strict=True):
         if opts.wants(family):
             m.counts["whole"][family] = _compared(m, family, make())
-    return m
 
 
 def _compared(m: Measured, family: str, probes: list[tuple]) -> dict[str, int]:

@@ -184,12 +184,23 @@ def _reading(path: Path, calls: list[tuple[str, dict]]) -> str:
                       default=str)
 
 
+def _refused(reading: str) -> list[str]:
+    """What the lookups of a reading that were refused say."""
+    return [a for a in json.loads(reading)[3] if isinstance(a, str)]
+
+
 def interrupted(store: Path, work: Path, opts: Options, seed: int) -> Measured:
     """R3: `apply_set` stopped half way and run again; then the same joint move, there and back,
     stopped before each of its writes, with a reader before every write and the next command
     after."""
     m = Measured({"steps": 0, "stops": 0, "reads": 0, "mixed_reads": 0, "finished": 0, "undone": 0,
                   "wrong_after": 0})
+    with m.asking():
+        _interrupted(m, store, work, opts, seed)
+    return m
+
+
+def _interrupted(m: Measured, store: Path, work: Path, opts: Options, seed: int) -> None:
     c = prepare(store, work, "interrupted", opts)
     path = c.path
     _decide_some(c, 1, seed)
@@ -198,7 +209,7 @@ def interrupted(store: Path, work: Path, opts: Options, seed: int) -> Measured:
     calls = [("define", {"term": x}) for x in labels] + [
         ("unit_search", {"query": x}) for x in labels[:1]]
     was = _reading(path, calls)
-    if refused := [a for a in json.loads(was)[3] if isinstance(a, str)]:
+    if refused := _refused(was):
         raise NoAnswer(f"a lookup is refused before any move: {refused[0]}")
 
     def stop_at(k: int, reading: str) -> Callable[[int], None]:
@@ -208,6 +219,7 @@ def interrupted(store: Path, work: Path, opts: Options, seed: int) -> Measured:
                 raise _Stop
         return before
 
+    m.changed = True
     try:
         with _writes(stop_at(3, was)):
             apply(c, opts, gold)
@@ -219,14 +231,16 @@ def interrupted(store: Path, work: Path, opts: Options, seed: int) -> Measured:
         r = apply(c, opts, gold)
     except StoreError as e:
         m.fail("an apply after a stopped one is refused", why=str(e))
-        return m
+        return
     new, base = state.serving(path), state.read_base(path)
     m.counts["apply_after_stop"] = (new == r.after and new != old and not
                                     (path / "curation" / "journal.json").exists())
     if not m.counts["apply_after_stop"] or base is None:
         m.fail("an apply after a stopped one does not finish it", now=vars(new))
-        return m
+        return
     is_ = _reading(path, calls)
+    for why in _refused(is_):
+        m.fail("a lookup is refused after the apply", why=why)
     m.counts["reads_tell_apart"] = json.loads(is_)[0] != json.loads(was)[0] and (
         json.loads(is_)[3] != json.loads(was)[3])
     ends = {"back": ((new, base, is_), (old, None, was)), "there": ((old, None, was),
@@ -242,7 +256,6 @@ def interrupted(store: Path, work: Path, opts: Options, seed: int) -> Measured:
                 _one_stop(c, k, lost, (from_, from_base, reading), (to, to_base, reached), calls,
                           stop_at(k, reading), m, direction)
         state.move(path, to, to_base)
-    return m
 
 
 def _one_stop(c: Copy, k: int, lost: bool, from_: tuple, to: tuple, calls: list, before: Callable,

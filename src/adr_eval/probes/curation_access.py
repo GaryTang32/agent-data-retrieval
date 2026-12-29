@@ -191,6 +191,7 @@ def unapproved(store: Path, work: Path, opts: Options, seed: int) -> Measured:
             candidate, _ = write_curated_units(path, ids.units, entry)
             _gate(m, path, "units with a decision that is not in force", lambda: units_gate(
                 path, candidate, gold["unit_cases"], 0, gold["unit_hit"]))
+        m.changed = True
         code, _, err = command("curate", "apply", "--store", c.fresh(), "--as", STEWARD)
         now = state.serving(path)
         m.counts["controls"]["a steward applies"] = code == 0 and now.curation is not None
@@ -240,8 +241,11 @@ def _gate(m: Measured, path: Path, name: str, run: Callable) -> None:
     except StoreError as e:
         refused = True
         if "changes the decisions in force" not in str(e):
-            m.missing.append(f"{name}: the gate is refused for another reason than the decisions")
-            m.tell("a gate is refused for another reason than the decisions", why=str(e))
+            if not m.changed:
+                m.missing.append(f"{name}: the gate is refused for another reason than the "
+                                 f"decisions")
+            (m.fail if m.changed else m.tell)(
+                "a gate is refused for another reason than the decisions", build=name, why=str(e))
     same = _served(path) == before
     m.counts["gates"][name] = refused and same
     if not (refused and same):
@@ -384,8 +388,9 @@ def fail_closed(store: Path, work: Path, opts: Options, seed: int) -> Measured:
                 run("F1", both, variant)
             finally:
                 damage.undo()
-        if (split := _split(c, both)) is not None:
-            m.counts["split_chain"] = True
+        split = _split(c, both)
+        m.counts["split_chain"] = split is not None
+        if split is not None:
             _put_snapshot(path, split)
             try:
                 run("F1", both, "split")

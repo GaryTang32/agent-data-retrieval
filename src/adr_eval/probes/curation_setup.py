@@ -16,6 +16,7 @@ import io
 import json
 import os
 import shutil
+import traceback
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import asdict, dataclass, field
@@ -72,8 +73,8 @@ class ProbeError(ValueError):
 
 
 class NoAnswer(Exception):
-    """What a probe asked was refused for a reason that says nothing of what is measured: the
-    criterion is not measured."""
+    """What a probe asked was refused where it should be answered, and it cannot go on. What that
+    says is for `Measured.asking` to tell."""
 
 
 @dataclass(frozen=True)
@@ -117,6 +118,21 @@ class Measured:
     failures: list[dict] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
     failed: int = 0         # how many of `failures` count against the criterion
+    changed: bool = False   # an apply or a gate of the product has changed the store that is asked
+    ended: bool = False     # by a refusal, before all was measured
+
+    @contextmanager
+    def asking(self) -> Iterator[None]:
+        """The probe runs in this, and what it counted stays when a refusal ends it (`NoAnswer`).
+        After the product has changed the store the refusal is a failure. Before, it is due to the
+        store or to the probe, and says nothing of what is measured."""
+        try:
+            yield
+        except NoAnswer as e:
+            self.ended = True
+            (self.fail if self.changed else self.tell)(
+                "a question is refused", why=str(e), where=traceback.format_exc(),
+                after_a_change_of_the_product=self.changed)
 
     def fail(self, what: str, **where) -> None:
         self.failed += 1

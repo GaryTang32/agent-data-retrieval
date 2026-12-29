@@ -485,13 +485,11 @@ def _look_up(path: Path, removed: Iterable[dict]) -> list[bool]:
     return [finds(t, x["tool"], x["args"]) for x in removed]
 
 
-def _gap_states(c: Copy, removed: list[dict]) -> list[str | None]:
+def _gap_states(c: Copy, removed: list[dict]) -> tuple[list[str | None], int]:
     """What the steward's report says of each lookup: its state when it is a gap of the store, its
-    section when it is another, None when it is not in the report."""
+    section when it is another, None when it is not in the report. And how many gaps it could not
+    look up again: those stay open whatever the store holds (`_all_checked`)."""
     r = gap_report(c.path, c.caller(STEWARD), since=None, until=None)
-    if r.failed or r.refused:
-        raise NoAnswer(f"the report could not look {r.failed} gap(s) up again, and {r.refused} "
-                       f"lookup(s) are refused: they stay open whatever the store holds")
     by_lookup = {(g.tool, json.dumps(g.example, sort_keys=True)): g for g in r.lookups}
 
     def said(x: dict) -> str | None:
@@ -501,13 +499,24 @@ def _gap_states(c: Copy, removed: list[dict]) -> list[str | None]:
                 return g.state if g.section == "missing" else g.section
         return None
 
-    return [said(x) for x in removed]
+    return [said(x) for x in removed], (r.failed or 0) + (r.refused or 0)
+
+
+def _all_checked(unknown: int) -> None:
+    if unknown:
+        raise NoAnswer(f"the report could not look {unknown} gap(s) up again")
 
 
 def removed_and_found(store: Path, work: Path, opts: Options, seed: int) -> Measured:
     """A5: things removed and looked up; then the terms repaired by proposals, and the provisions by
     bringing their documents back."""
     m = Measured({"asked": opts.removed})
+    with m.asking():
+        _removed_and_found(m, store, work, opts, seed)
+    return m
+
+
+def _removed_and_found(m: Measured, store: Path, work: Path, opts: Options, seed: int) -> None:
     c = prepare(store, work, "removed", opts)
     path, store_, like = c.path, Store.open(c.path), recipe(c.path)
     removed = remove_terms_and_provisions(
@@ -518,10 +527,13 @@ def removed_and_found(store: Path, work: Path, opts: Options, seed: int) -> Meas
     # the intact copy, asked the same
     whole = prepare(store, work, "intact", opts)
     answered = _look_up(whole.path, removed)
-    open_there = [s is not None for s in _gap_states(whole, removed)]
+    there, unknown = _gap_states(whole, removed)
+    _all_checked(unknown)
+    open_there = [s is not None for s in there]
     drop(whole.path, opts)
+    m.changed = bool(kinds["provision"])        # the parts built again went through their gates
     _look_up(path, removed)
-    said = _gap_states(c, removed)
+    said, unknown = _gap_states(c, removed)
     for x, found, gap, state_ in zip(removed, answered, open_there, said, strict=True):
         if gap or not found:
             m.fail("a gap on the intact copy", **x)
@@ -530,14 +542,16 @@ def removed_and_found(store: Path, work: Path, opts: Options, seed: int) -> Meas
     m.counts |= {
         "removed": {k: len(v) for k, v in kinds.items()}, "open": said.count("open"),
         "intact_open": sum(open_there), "intact_not_found": answered.count(False)}
+    _all_checked(unknown)
 
     def closed(kind: str) -> int:
         found = _look_up(path, kinds[kind])         # asked again, as a caller would
-        states = _gap_states(c, kinds[kind])
+        states, unknown = _gap_states(c, kinds[kind])
         good = [f and s == "closed" for f, s in zip(found, states, strict=True)]
         for x, ok in zip(kinds[kind], good, strict=True):
             if not ok:
                 m.fail("a gap did not close", **x)
+        _all_checked(unknown)
         return sum(good)
 
     for x in kinds["term"]:
@@ -547,6 +561,7 @@ def removed_and_found(store: Path, work: Path, opts: Options, seed: int) -> Meas
                 "type": "concept", "title": x["args"]["term"], "body": x["body"]}, quotes)))
         except CurationError as e:
             m.fail("a repair was refused", why=str(e), **x)
+    m.changed = True
     try:
         r = apply(c, opts)
         m.counts["terms_applied"] = r.moved
@@ -558,12 +573,13 @@ def removed_and_found(store: Path, work: Path, opts: Options, seed: int) -> Meas
         m.fail("the repairs of the terms could not be applied", why=str(e))
     m.counts["terms_closed"] = closed("term")
     if kinds["provision"]:
-        m.counts["provisions_open_before"] = _gap_states(c, kinds["provision"]).count("open")
+        states, unknown = _gap_states(c, kinds["provision"])
+        _all_checked(unknown)
+        m.counts["provisions_open_before"] = states.count("open")
         _bring_back(path, store_, kinds["provision"][0]["docs"])
         acl.sync(path, c.directory, c.policy)
         build_all(path, like, opts, first=False)
         m.counts["provisions_closed"] = closed("provision")
-    return m
 
 
 def span_of(path: Path, doc_id: str, start: int, end: int) -> Span:

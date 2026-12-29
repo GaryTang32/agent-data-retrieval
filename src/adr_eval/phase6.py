@@ -255,6 +255,9 @@ def _judge(name: str, m: Measured, o: Options) -> tuple[bool | None, str]:
         says.append(f"Not measured: {'; '.join(missing)}.")
     if (short := _short(name, m)):
         says.append(f"Fewer than the spec asks for: {'; '.join(short)}.")
+    if name == "S2" and m.counts.get("split_chain") is False:
+        says.append("Not tried: access lists that split the versions of a document. The store has "
+                    "no document with two versions that both callers see.")
     if (other := _sizes(o)):
         says.append(f"Measured with other sizes than the spec's: {other}.")
     return passed, " ".join(says)
@@ -274,6 +277,17 @@ def _short(name: str, m: Measured) -> list[str]:
 def _sizes(o: Options) -> str:
     want, sizes = type(o)(), ("n", "removed", "leaks", "callers", "expected")
     return ", ".join(f"{k} {getattr(o, k)}" for k in sizes if getattr(o, k) != getattr(want, k))
+
+
+def _ended(m: Measured) -> tuple[bool | None, str]:
+    """The verdict on a probe that a refusal ended before all was measured."""
+    if m.changed:
+        return False, ("The probe ended early: after an apply or a gate of the product, something "
+                       "that it asked was refused.")
+    says = ("The probe ended early: before any apply or gate of the product, something that it "
+            "asked was refused, which says nothing of the criterion.")
+    return (False, f"{says} What had failed until then counts.") if m.failed else (
+        None, f"Not measured. {says}")
 
 
 def _probe(name: str) -> Callable[..., Measured]:
@@ -301,10 +315,10 @@ def run_criterion(name: str, store_path: Path, scratch: Path, seed: int = SEED6,
     """Measure the criterion `name` on a store (module docstring), in the directory
     `<name>-<corpus>` of `scratch`; what failed is listed there in `failures.json`. The store itself
     is only read. An error of the code that is measured fails the criterion; `ProbeError` says that
-    it cannot be measured as it was asked, and with `NoAnswer` it is not measured."""
+    it cannot be measured as it was asked. A probe that a refusal ended early (`Measured.asking`)
+    fails the criterion with what it had counted against it, or else it is not measured."""
     from adr_eval.probes.curation_setup import (
         Measured,
-        NoAnswer,
         Options,
         ProbeError,
         tuning,
@@ -324,20 +338,18 @@ def run_criterion(name: str, store_path: Path, scratch: Path, seed: int = SEED6,
             m = _probe(name)(store, work, opts, seed)
         except ProbeError:
             raise
-        except NoAnswer as e:
-            m = Measured({})
-            m.tell("no answer", error=str(e), where=traceback.format_exc())
-            passed, note = None, ("Not measured: something that the probe asked was refused for a "
-                                  "reason that says nothing of the criterion.")
         except Exception as e:      # noqa: BLE001 - whatever stops a probe is no pass
             m = Measured({})
             m.fail("the probe stopped", error=f"{type(e).__name__}: {e}",
                    where=traceback.format_exc())
             passed, note = False, f"The probe stopped with {type(e).__name__}."
         else:
-            m.counts["corpus"] = corpus
-            passed, note = _judge(name, m, opts)
-            del m.counts["corpus"]
+            if m.ended:
+                passed, note = _ended(m)
+            else:
+                m.counts["corpus"] = corpus
+                passed, note = _judge(name, m, opts)
+                del m.counts["corpus"]
         (work / "failures.json").write_text(json.dumps(m.failures, indent=1, default=str) + "\n",
                                             encoding="utf-8")
     return [Result(name, corpus, passed, m.counts | {"failures": m.failed, "seed": seed,

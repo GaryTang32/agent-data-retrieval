@@ -92,39 +92,142 @@ def _pinned_tuning(name: str, path: Path, mp) -> str:
     return str(path)
 
 
+def _gold(name: str) -> dict:
+    """The gold that an apply on the store asks for, which the fixture of bench has none of."""
+    return {} if name == "gov" else {"gold": lambda copy: {
+        "unit_cases": [UnitCase("one", "procedure", {"corpus": "bench-procedures"})],
+        "unit_hit": lambda *a: True, "graph_cases": [], "retrieval": None}}
+
+
 @pytest.mark.parametrize("name,criterion", [
     *(("gov", c) for c in ("A2", "A4", "A5", "R2", "R3", "N1", "S1", "S2")),
     ("bench", "A4"), ("bench", "A5")])
 def test_a_probe_pins_the_tuning_for_units_it_puts_in_use(name, criterion, probe_env, tmp_path,
                                                           monkeypatch):
-    gold = {} if name == "gov" else {"gold": lambda copy: {
-        "unit_cases": [UnitCase("one", "procedure", {"corpus": "bench-procedures"})],
-        "unit_hit": lambda *a: True, "graph_cases": [], "retrieval": None}}
-    r = measure(criterion, probe_env, tmp_path, name, **gold,
+    r = measure(criterion, probe_env, tmp_path, name, **_gold(name),
                 tuning=_pinned_tuning(name, tmp_path / "tuning.json", monkeypatch))
     assert r.counts["tuning"]["w"] == 1 and r.counts["tuning"]["tuning"] != "lexical"
     assert r.passed is not False and r.counts["failures"] == 0, (
         r, listed(tmp_path / "scratch", criterion, name)[:3])
-    assert "refused for a reason" not in r.note
+    assert "refused" not in r.note
     assert name == "bench" or r.passed is True, r
 
 
-@pytest.mark.parametrize("criterion,break_it", [
-    ("A5", lambda mp: mp.setattr(pc, "pin_units", lambda path: None)),
-    ("A5", lambda mp: mp.setattr(Tools, "define", _refuses)),
-    ("S1", lambda mp: mp.setattr(Tools, "define", _refuses)),
-    ("R3", lambda mp: mp.setattr(Tools, "define", _refuses))],
-    ids=["A5-not pinned", "A5", "S1", "R3"])
-def test_a_refusal_is_not_taken_for_a_miss(criterion, break_it, probe_env, tmp_path, monkeypatch):
+@pytest.mark.parametrize("name,criterion,break_it", [
+    # bench: on gov the units pass a gate of the product before anything is asked of the copy
+    ("bench", "A5", lambda mp: mp.setattr(pc, "pin_units", lambda path: None)),
+    ("gov", "A5", lambda mp: mp.setattr(Tools, "define", _refuses)),
+    ("gov", "S1", lambda mp: mp.setattr(Tools, "define", _refuses)),
+    ("gov", "R3", lambda mp: mp.setattr(Tools, "define", _refuses)),
+    ("gov", "A4", lambda mp: mp.setattr(Tools, "graph_find", _refuses))],
+    ids=["A5-not pinned", "A5", "S1", "R3", "A4"])
+def test_a_refusal_is_not_taken_for_a_miss(name, criterion, break_it, probe_env, tmp_path,
+                                           monkeypatch):
+    """Before the product has changed anything it says nothing of the criterion."""
+    probe_env(name)
     break_it(monkeypatch)
-    probe_env("gov")
-    r = measure(criterion, probe_env, tmp_path,
-                tuning=_pinned_tuning("gov", tmp_path / "tuning.json", monkeypatch))
-    assert r.passed is None and "refused for a reason that says nothing" in r.note, r
+    r = measure(criterion, probe_env, tmp_path, name, **_gold(name),
+                tuning=_pinned_tuning(name, tmp_path / "tuning.json", monkeypatch))
+    assert r.passed is None and r.counts["failures"] == 0, r
+    assert "says nothing of the criterion" in r.note
 
 
 def _refuses(self, *a, **kw):
     raise ToolError("the store is being moved")
+
+
+def _refuses_with_decisions(mp) -> None:
+    """Once decisions are in force no term is looked up."""
+    real = Tools.define
+
+    @functools.wraps(real)
+    def define(self, *a, **kw):
+        if state.serving(self.store_path).curation is not None:
+            raise ToolError("the store is being moved")
+        return real(self, *a, **kw)
+
+    mp.setattr(Tools, "define", define)
+
+
+def _unpins(of: str):
+    """After an apply the units in use (`new`), or those they were made from (`base`), have no
+    pin."""
+    def break_it(mp) -> None:
+        real = ca.apply_set
+
+        def broken(path, **kw):
+            r = real(path, **kw)
+            units = r.after.units if of == "new" else state.read_base(path).units
+            for file in (Path(path) / ui.INDEX_DIR / units).glob("tuning-*.json"):
+                file.unlink()
+            return r
+
+        mp.setattr(ca, "apply_set", broken)
+    return break_it
+
+
+def _unpins_the_base_and_empties(mp) -> None:
+    _unpins("base")(mp)
+    confirming_empties(mp)
+
+
+def _reports_nothing_and_fails_later(mp) -> None:
+    """What was taken away is in no report of gaps, and one lookup could not be run again."""
+    real = pc.gap_report
+
+    def report(path, *a, **kw):
+        r = real(path, *a, **kw)
+        return dataclasses.replace(r, lookups=[], failed=int(bool(r.lookups)))
+
+    mp.setattr(pc, "gap_report", report)
+
+
+@pytest.mark.parametrize("name,criterion,break_it,changes", [
+    ("gov", "A5", lambda mp: mp.setattr(ca._Apply, "pin", lambda self, units, emb: None), {}),
+    ("gov", "A5", _unpins("new"), {}), ("bench", "A5", _unpins("new"), {}),
+    ("gov", "A4", _unpins("base"), {"only": ("unverified_field",)}),
+    ("gov", "A4", _unpins_the_base_and_empties, {"only": ("unverified_field",)}),
+    ("gov", "A5", _reports_nothing_and_fails_later, {}),
+    ("bench", "A5", _reports_nothing_and_fails_later, {}),
+    ("gov", "A5", _refuses_with_decisions, {}), ("gov", "R3", _refuses_with_decisions, {})],
+    ids=["A5-never pins", "A5-unpins", "A5-unpins-bench", "A4-unpins the base",
+         "A4-and empties a field", "A5-hides gaps", "A5-hides gaps-bench", "A5-refuses",
+         "R3-refuses"])
+def test_a_refusal_after_the_product_changed_the_store_fails(name, criterion, break_it, changes,
+                                                             probe_env, tmp_path, monkeypatch):
+    probe_env(name)
+    tuning = _pinned_tuning(name, tmp_path / "tuning.json", monkeypatch)
+    break_it(monkeypatch)
+    r = measure(criterion, probe_env, tmp_path, name, **_gold(name), tuning=tuning, **changes)
+    assert r.passed is False and r.counts["failures"] > 0, r
+    assert "probe stopped" not in r.note, listed(tmp_path / "scratch", criterion, name)
+
+
+def test_a_gate_that_is_refused_for_another_reason(tmp_path, monkeypatch):
+    """Before the steward's apply it is not measured, afterwards it is a fault."""
+    monkeypatch.setattr(pa, "_served", lambda path: {})
+
+    def refused():
+        raise CurationError("the disk is full")
+
+    for changed in (False, True):
+        m = cs.Measured({"gates": {}, "head_changes": 0}, changed=changed)
+        pa._gate(m, tmp_path, "a gate", refused)
+        assert (m.failed, len(m.missing)) == ((1, 0) if changed else (0, 1))
+
+
+def test_a_split_chain_that_was_not_tried_is_said(probe_env, tmp_path, monkeypatch):
+    r = measure("S2", probe_env, tmp_path, only=("curate list",))
+    assert r.counts["split_chain"] is True and "split" not in r.note
+    monkeypatch.setattr(pa, "_split", lambda *a: None)
+    r = measure("S2", probe_env, tmp_path, only=("curate list",))
+    assert r.counts["split_chain"] is False and "split" in r.note
+
+
+def test_the_repaired_references_that_have_a_card_are_counted(probe_env, tmp_path):
+    r = measure("A4", probe_env, tmp_path, only=("dead_reference",), n=12)
+    row = r.counts["repaired"]["resolve_ref"]
+    assert 0 < row["with_a_card"] < row["n"] == row["as_proposed"]
 
 
 # -- broken code -----------------------------------------------------------------------------------
