@@ -208,6 +208,14 @@ def curated(unit: Unit) -> bool | None:
     return True if unit.lineage.curated_by else None
 
 
+def said_of(x) -> str:
+    """What a result says of a curated or retired unit (`x`: a result or a hit), before its line."""
+    get = x.get if isinstance(x, dict) else lambda k: getattr(x, k, None)
+    marks = [m for m, on in (("retired", get("status") == "retired"), ("curated", get("curated")))
+             if on]
+    return f"({', '.join(marks)}) " if marks else ""
+
+
 def _marks(unit: Unit) -> dict:
     return {"curated": True} if curated(unit) else {}
 

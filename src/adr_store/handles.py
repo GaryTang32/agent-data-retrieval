@@ -527,11 +527,7 @@ def served(store_path: Path, snapshot: str) -> Ids:
                                  f"{own[:12]}, the one in force is "
                                  f"{(ids.curation or 'none')[:12]}")
     if own is not None:
-        path = ap.overlay_file(store_path, snapshot, own)
-        if (found := file_sha256(path)) != m.applicability:
-            raise CurationStateError(
-                f"{path} is {'missing' if found is None else found[:12]}: units {ids.units[:12]} "
-                f"were built with the applicability overlay {(m.applicability or 'none')[:12]}")
+        ap.check_built(store_path, m, ids.units)
     return replace(ids, curation=own)
 
 

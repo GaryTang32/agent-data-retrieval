@@ -24,7 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Literal
 
@@ -149,13 +149,16 @@ def _summaries(units: list[Unit]) -> tuple[dict, dict]:
 
 
 def write_units(store_path: Path, snapshot: str, c: UnitContract, units: list[Unit],
-                report: dict, check: Callable[[Unit], list[str]] | None = None) -> UnitFile:
+                report: dict, check: Callable[[Unit], list[str]] | None = None, *,
+                rejected: Iterable[dict] = ()) -> UnitFile:
     """Validate `units` against `c` and write the valid ones once, sorted by unit id, with a
     `.report.json` beside them. A unit that fails validation, or for which `check` (the
     caller's further checks, such as the build's span re-slice) reports a problem, is
     rejected and counted, not stored. Two units with the same id are a compiler error and
     refused (UnitsError) before anything is written, so the file never depends on input
-    order. `report` is filled in place (and written): `type`, `contract_version`,
+    order. `rejected` holds the entries of units that were rejected before, in the build these
+    units are taken from; they are counted and reported with the others. `report` is filled in
+    place (and written): `type`, `contract_version`,
     `contract_sha256`, `sha256`, `units`, `rejected` (one entry per rejected unit: `unit_id`,
     `doc_id`, `problems`), `null_reasons` and `grounding` (over the stored units'
     model-written fields). An existing unit file of
@@ -168,7 +171,7 @@ def write_units(store_path: Path, snapshot: str, c: UnitContract, units: list[Un
             raise UnitsError(f"two {c.type} units have the id {u.unit_id!r}; unit ids must be "
                              f"unique (one unit per document and source element)")
         seen.add(u.unit_id)
-    rejected: list[dict] = []
+    rejected = list(rejected)
     stored: list[tuple[bytes, Unit]] = []
     for u in units:
         if problems := validate_unit(c, u) + (check(u) if check is not None else []):

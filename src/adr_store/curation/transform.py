@@ -20,7 +20,8 @@ concepts and the retirement of concepts, after which the cards of the documents 
 changed are linked again; confirmed or emptied fields; added FAQs; the other retirements;
 reviews. Unit ids never change. A changed unit names the proposals that changed it in
 `lineage.curated_by`: those that name it, and for one that changed with another (a card that a
-concept now defines a word of, a card that cited a retired one) those that caused it.
+concept now defines a word of, a card that cited a retired one, the version before or after a
+retired one) those that caused it.
 
 **Access.** A unit is of one document and is served to who may read that document. What a set adds
 to a unit is quoted from its own document or, for an alias, from another version of it, and the
@@ -71,7 +72,15 @@ from adr_store.units.contracts import (
     validate_unit,
 )
 from adr_store.units.ecfr import provisions
-from adr_store.units.envelope import RETIRED, Unit, _doc_order, _rehashed, is_retired, make_unit
+from adr_store.units.envelope import (
+    RETIRED,
+    Unit,
+    _doc_order,
+    _rehashed,
+    is_retired,
+    link_versions,
+    make_unit,
+)
 from adr_store.units.faq import KCS_FIELDS, _title
 from adr_store.units.overlay import (
     UnitFile,
@@ -247,11 +256,15 @@ def _span_of(p: Proposal, text: str) -> tuple[int, int]:
 
 
 def _added(work: _Work, good: Applied, make) -> list[Orphan]:
-    """Put the unit `make` gives for each proposal; one whose unit is already there changes
-    nothing."""
+    """Put the unit `make` gives for each proposal; one whose unit is already there, or that it
+    refuses (CurationError), changes nothing."""
     orphans = []
     for pid, p in good:
-        unit = make(p)
+        try:
+            unit = make(p)
+        except CurationError as e:
+            orphans.append(Orphan(pid, str(e)))
+            continue
         if unit.unit_id in work.units:
             orphans.append(Orphan(pid, f"there is a unit {unit.unit_id} already"))
         else:
@@ -277,11 +290,16 @@ def _concept(p: Proposal, store: Store, overlay: Applicability | None, corpus: s
         store=store, overlay=overlay, corpus=corpus)
 
 
-def _faq(p: Proposal, store: Store, overlay: Applicability | None, corpus: str) -> Unit:
+def _faq(work: _Work, p: Proposal, store: Store, overlay: Applicability | None, corpus: str
+         ) -> Unit:
     """An FAQ pair. It is named by where its question stands and not by its number, which other
-    decisions would change."""
+    decisions would change. Refused where the document has a question already."""
     doc_id, title, body = p.target["doc_id"], p.change["title"], p.change["body"]
     q, a = _span_of(p, title), _span_of(p, body)
+    for u in work.units.values():
+        if u.type == "faq" and u.doc_id == doc_id and (asked := u.body["question"]) and (
+                asked["span"][0] < q[1] and q[0] < asked["span"][1]):
+            raise CurationError(f"the document has this question already, in {u.unit_id}")
     return make_unit(
         type_="faq", title=title, heading_path=[_title(store.text(doc_id))],
         canonical_ref=f"{corpus}:{doc_id} Q@{q[0]}", text=f"{title}\n{body}", doc_id=doc_id,
@@ -337,26 +355,42 @@ def _concepts(work: _Work, good: Applied, store: Store, overlay: Applicability |
     return orphans
 
 
-def _join_added(work: _Work, good: Applied, overlay: Applicability | None) -> None:
-    """What an added unit takes from its document, as every unit of it does: the end that the set
-    decides, and the links to the unit of its type and reference in the version before and after
-    (`envelope.link_versions`), where there is one without such a link."""
-    _end(work, good, work.added())
-    gone = {p.target["unit_id"] for _, p in _of(good, "retire")}
-    for i in [u.unit_id for u in work.added()] if overlay is not None else ():
-        env, pids = overlay.records[work.units[i].doc_id], sorted(work.by[i])
-        for there, back in (("superseded_by", "supersedes"), ("supersedes", "superseded_by")):
-            u = work.units[i]
-            if getattr(env, there) is None or getattr(u.applicability, there) is not None:
+def _relink(work: _Work, good: Applied, overlay: Applicability | None) -> None:
+    """The versions of each unit that the set adds or retires, linked again over the units that
+    are left (`envelope.link_versions`), as if a retired one had never been there. A unit whose
+    link changes for none of these stays as it was built."""
+    if overlay is None:
+        return
+    by = {p.target["unit_id"]: {pid} for pid, p in _of(good, "retire")}
+    gone = frozenset(by)
+    by |= {u.unit_id: set(work.by[u.unit_id]) for u in work.added()}
+    refs = {(u.type, u.canonical_ref) for u in map(work.units.get, by)}
+    pool = [u for u in work.units.values() if (u.type, u.canonical_ref) in refs]
+    # (type, ref, document) -> the units there that the set adds or retires
+    here: dict[tuple[str, str, str], list[str]] = {}
+    for i in by:
+        u = work.units[i]
+        here.setdefault((u.type, u.canonical_ref, u.doc_id), []).append(i)
+    linked = link_versions([u.model_copy(update={"applicability": u.applicability.model_copy(
+        update={"supersedes": None, "superseded_by": None})}) for u in pool], overlay)
+    for was, now in zip(pool, linked, strict=True):
+        for side in ("supersedes", "superseded_by"):
+            old, new = getattr(was.applicability, side), getattr(now.applicability, side)
+            if old == new:
                 continue
-            place = (u.type, u.canonical_ref, getattr(env, there))
-            other = min((x for x in work.units.values()
-                         if (x.type, x.canonical_ref, x.doc_id) == place
-                         and getattr(x.applicability, back) is None and x.unit_id not in gone),
-                        key=_doc_order, default=None)
-            if other is not None:
-                work.applicability(i, pids, **{there: other.unit_id})
-                work.applicability(other.unit_id, pids, **{back: i})
+            # who changed it: what the set adds or retires in the documents from this one to that
+            # of the new link, or as far as a link was looked for
+            pids, doc = set(by.get(was.unit_id, ())), was.doc_id
+            end = None if new is None else work.units[new].doc_id
+            while doc is not None:
+                ids = here.get((was.type, was.canonical_ref, doc), ())
+                pids.update(*(by[i] for i in ids))
+                if doc == end or doc != was.doc_id and not gone.intersection(ids):
+                    break
+                env = overlay.records.get(doc)
+                doc = None if env is None else getattr(env, side)
+            if pids:
+                work.applicability(was.unit_id, pids, **{side: new})
 
 
 def _retire(work: _Work, good: Applied) -> None:
@@ -431,9 +465,10 @@ def curate_units(units: list[Unit], s: DecisionSet, store: Store, overlay: Appli
     orphans += _concepts(work, good, store, overlay, corpus)
     _confirm(work, _of(good, "confirm_field"))
     orphans += _added(work, [(i, p) for i, p in _of(good, "add_unit") if p.change["type"] == "faq"],
-                      lambda p: _faq(p, store, overlay, corpus))
-    _join_added(work, good, overlay)
+                      lambda p: _faq(work, p, store, overlay, corpus))
+    _end(work, good, work.added())      # an added unit ends with its document, as any other
     _retire(work, _of(good, "retire"))
+    _relink(work, good, overlay)
     _review(work, _of(good, "review"))
     return _in_order(units, work), sorted(orphans, key=lambda o: o.pid)
 
@@ -481,7 +516,8 @@ def _write_type(store_path: Path, m: UnitsManifest, f: UnitFile, contract, units
                              f"{'; '.join(problems)}")
     return write_units(store_path, m.snapshot, contract,
                        sorted(units, key=lambda u: (u.doc_id, u.unit_id)),
-                       _report_of(report, units, store), _span_check(store))
+                       _report_of(report, units, store), _span_check(store),
+                       rejected=report["rejected"])
 
 
 def write_curated_units(store_path: Path, base_units_id: str, s: DecisionSet, *,

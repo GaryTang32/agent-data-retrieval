@@ -53,6 +53,7 @@ from adr_store.curation.waivers import documents
 from adr_store.records import _HEX64
 from adr_store.store import Store, StoreError, _write_once
 from adr_store.tables import overlay as tables_overlay
+from adr_store.units.overlay import load_units_manifest
 
 REFUSED = ("this store cannot be audited for you now, or there is none here; a steward's or the "
            "operator's audit says why")
@@ -315,7 +316,8 @@ def _waived(findings: list[Finding], waivers: list[Proposal], docs: frozenset[st
 
 def orphans_of(store_path: Path, units_id: str) -> list[str]:
     """The proposals that the units build could not apply: the `pid`s of the list in
-    `curation/reports/<units_id[:16]>.json`; none when there is no such file."""
+    `curation/reports/<units_id[:16]>.json`. An uncurated build has none; a curated one without
+    the file is damaged (StoreError), since it would seem to have applied them all."""
     path = report_path(store_path, units_id)
     try:
         listed = json.loads(path.read_bytes())
@@ -324,7 +326,10 @@ def orphans_of(store_path: Path, units_id: str) -> list[str]:
             raise ValueError("a proposal id is missing or is none")
         return sorted(o["pid"] for o in listed)
     except FileNotFoundError:
-        return []
+        if load_units_manifest(store_path, units_id).curation is None:
+            return []
+        raise StoreError(f"{path} is missing: the proposals that the units {units_id[:12]} could "
+                         f"not apply; apply the decision set again") from None
     except UNREADABLE as e:
         raise StoreError(f"{path} is not a list of orphaned proposals "
                          f"({type(e).__name__}: {e})") from e

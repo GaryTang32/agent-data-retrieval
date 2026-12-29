@@ -38,7 +38,6 @@ from typing import Any
 from adr_store import applicability as ap
 from adr_store.applicability import Applicability
 from adr_store.chunking import StoreChunk
-from adr_store.curation.model import set_of
 from adr_store.dedup import DedupOverlay
 from adr_store.graph.model import (
     PREDICATES_PATH,
@@ -58,7 +57,7 @@ from adr_store.tables import overlay as tables_overlay
 from adr_store.tables.overlay import TablesError
 from adr_store.tables.provenance import RowRecord
 from adr_store.units import overlay as units_overlay
-from adr_store.units.envelope import Unit
+from adr_store.units.envelope import Unit, is_retired
 
 Emitted = tuple[list[Node], list[Edge]]
 
@@ -167,7 +166,8 @@ def load_ctx(inputs: Inputs, docs: frozenset[str] | None = None) -> SourceCtx:
     path = inputs.store_path
     store = Store.open(path, inputs.snapshot)
     m = units_overlay.load_units_manifest(path, inputs.units_id)
-    units = units_overlay.load_units(path, m)
+    # one that a decision retired is no statement of the store
+    units = [u for u in units_overlay.load_units(path, m) if not is_retired(u)]
     tables: dict[str, list[RowRecord]] = {}
     if inputs.tables_id is not None:
         tm = tables_overlay.load_manifest(path, inputs.tables_id)
@@ -178,7 +178,7 @@ def load_ctx(inputs: Inputs, docs: frozenset[str] | None = None) -> SourceCtx:
                 raise GraphError(str(e)) from e
     dd, chunks = _dedup_of(inputs)
     return SourceCtx(inputs=inputs, store=store, units=units, tables=tables,
-                     applicability=ap.load_overlay(path, inputs.snapshot, curation=set_of(m)),
+                     applicability=ap.built_overlay(path, m, inputs.units_id),
                      dedup=dd, docs=docs, chunks=chunks)
 
 

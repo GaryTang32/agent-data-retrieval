@@ -36,10 +36,10 @@ from adr_eval.llm import CachedStubClient
 from adr_eval.probes.curation_faults import scratch_copy
 from adr_store import applicability as ap
 from adr_store.curation import model as cm
-from adr_store.curation.state import Base, Ids, curated_overlay_path, move, write_set
+from adr_store.curation.state import Base, Ids, curated_overlay_path, move, report_path, write_set
 from adr_store.graph.overlay import _manifest_bytes, load_graph_manifest
 from adr_store.records import canonical_json
-from adr_store.store import Store
+from adr_store.store import Store, write_atomic
 from adr_store.tables.build import build_tables
 from adr_store.tables.gate import gate
 from adr_store.units.build import build_units
@@ -69,10 +69,12 @@ def curate_overlay(path: Path, snapshot: str, curation: str, doc_id: str, **chan
 
 
 def curate_units(path: Path, units: str, curation: str, applicability: str | None) -> str:
-    """The units build `units` again, as a build of `curation`; its id."""
-    return write_units_manifest(path, load_units_manifest(path, units).model_copy(update={
+    """The units build `units` again, as a build of `curation` that applied it all; its id."""
+    id_ = write_units_manifest(path, load_units_manifest(path, units).model_copy(update={
         "curation": cm.CurationRef(id=curation, base=units),
         "applicability": applicability}))[0]
+    write_atomic(report_path(path, id_), b"[]\n")
+    return id_
 
 
 def curate_graph(path: Path, graph: str, units: str, curation: str | None) -> str:

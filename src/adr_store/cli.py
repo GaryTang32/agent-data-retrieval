@@ -182,6 +182,7 @@ from adr_store.units import build as units_build
 from adr_store.units import gate as units_gate_mod
 from adr_store.units import overlay as units_overlay
 from adr_store.units import procedure_pass
+from adr_store.units.tools_units import said_of
 
 UNKNOWN_LICENSES = frozenset({"", "unknown"})
 PROBLEMS_SHOWN = 5
@@ -2045,8 +2046,8 @@ def _units_define(a: argparse.Namespace) -> int:
         return 0
     _unit_head(res, f"{len(res.senses)} sense(s) of {res.term!r}")
     for k, x in enumerate(res.senses, 1):
-        print(f"{k}. {x.term}  [{x.scope['kind']} {x.scope['ref']}]  doc {x.doc_id[:12]} "
-              f"[{x.start}:{x.end}]")
+        print(f"{k}. {said_of(x)}{x.term}  [{x.scope['kind']} {x.scope['ref']}]  doc "
+              f"{x.doc_id[:12]} [{x.start}:{x.end}]")
         print(f"   {x.definition}")
     if not res.senses:
         print(tools.NO_DEFINITION + (f"; nearest labels: {', '.join(res.nearest)}"
@@ -2065,8 +2066,8 @@ def _units_rules(a: argparse.Namespace) -> int:
     _unit_head(res, f"{len(res.cards)} rule card(s){more}, {res.excluded_by_filter} "
                     f"document(s) excluded by the filters")
     for c in res.cards:
-        print(f"{c.rule_id}  {c.modality}  version {c.rule_version}  doc {c.doc_id[:12]} "
-              f"[{c.start}:{c.end}]")
+        print(f"{said_of(c)}{c.rule_id}  {c.modality}  version {c.rule_version}  doc "
+              f"{c.doc_id[:12]} [{c.start}:{c.end}]")
         print(f"   {c.text}")
         for e in c.closure:
             print(f"   {e['relation']:<12} {e['ref']}  [{e['start']}:{e['end']}]  "
@@ -2081,6 +2082,8 @@ def _units_procedures(a: argparse.Namespace) -> int:
         _print_json(res)
         return 0
     if res.catalog is None:
+        if said := said_of(res):        # before it: a rendering has no room to say so
+            print(f"{said}{res.id}")
         print(res.rendering if isinstance(res.rendering, str) else
               json.dumps(res.rendering, indent=2, ensure_ascii=False), end="")
         if not isinstance(res.rendering, str):
@@ -2088,7 +2091,7 @@ def _units_procedures(a: argparse.Namespace) -> int:
         return 0
     _unit_head(res, f"{len(res.catalog)} procedure(s)")
     for e in res.catalog:
-        print(f"{e['rank']}. {e['canonical_ref']}  {e['title']}  ({e['unit_id']})")
+        print(f"{e['rank']}. {said_of(e)}{e['canonical_ref']}  {e['title']}  ({e['unit_id']})")
         if e["when_to_use"]:
             print(f"   {_cut(e['when_to_use'], 200)}")
     return 0
@@ -2101,8 +2104,8 @@ def _units_search(a: argparse.Namespace) -> int:
         return 0
     _unit_head(res, f"{len(res.hits)} unit(s) of {', '.join(res.types)}")
     for h in res.hits:
-        print(f"{h['rank']:>3}. {h['score']:.4f}  {h['type']:<12} {h['canonical_ref']}  doc "
-              f"{h['doc_id'][:12]} [{h['start']}:{h['end']}]")
+        print(f"{h['rank']:>3}. {h['score']:.4f}  {h['type']:<12} {said_of(h)}"
+              f"{h['canonical_ref']}  doc {h['doc_id'][:12]} [{h['start']}:{h['end']}]")
         print(f"     {_cut(h['text'], 100)}")
     return 0
 

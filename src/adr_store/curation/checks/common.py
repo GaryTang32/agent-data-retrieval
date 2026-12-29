@@ -28,7 +28,7 @@ from adr_store.tables import overlay as tables_overlay
 from adr_store.tables.contracts import Contract, load_contracts, value_problems
 from adr_store.tables.overlay import Manifest
 from adr_store.units import overlay as units_overlay
-from adr_store.units.envelope import Unit
+from adr_store.units.envelope import Unit, is_retired
 from adr_store.units.overlay import UnitsManifest
 
 
@@ -79,7 +79,9 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
     the overlay the units build names, which was the derived one or that of its decision set.
     `docs` None means every document. `golden` is the golden items file to read (default: the one
     `config/curation.json` names for the corpus); one that is absent is reported by
-    `golden_missing`. Without `read_golden` none is opened, and there are no items.
+    `golden_missing`. Without `read_golden` none is opened, and there are no items. A unit that a
+    decision retired is left out: it is served to no lookup, and the finding it was retired for
+    is settled.
 
     Refuses (StoreError) a store without units, a units build that does not load, and one whose
     overlay is missing or another: the dates of the units and of the documents would then disagree,
@@ -131,7 +133,7 @@ def load_audit_ctx(store_path: Path, *, docs: frozenset[str] | None, as_of: date
     return AuditCtx(
         store=store, corpus=m.corpus,
         units=[u for u in units_overlay.load_units(store_path, m)
-               if docs is None or u.doc_id in docs],
+               if (docs is None or u.doc_id in docs) and not is_retired(u)],
         envelopes={d: e for d, e in ({} if overlay is None else overlay.records).items()
                    if docs is None or d in docs},
         docs=docs, as_of=as_of, include_superseded=include_superseded, tables=tables,

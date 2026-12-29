@@ -58,11 +58,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Literal, get_args
+from typing import TYPE_CHECKING, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from adr_eval.corpora.gov import FR_API, specific_agency
+from adr_store.curation.model import set_of
 from adr_store.curation.state import (
     CurationStateError,
     curated_overlay_path,
@@ -70,6 +71,9 @@ from adr_store.curation.state import (
 )
 from adr_store.records import SourceRecord, canonical_json
 from adr_store.store import Store, StoreError, write_atomic
+
+if TYPE_CHECKING:
+    from adr_store.units.overlay import UnitsManifest
 
 DERIVER, DERIVER_VERSION = "envelope", 1
 DERIVER_NAME = f"{DERIVER}-{DERIVER_VERSION}"
@@ -454,6 +458,26 @@ def overlay_file(store_path: Path, snapshot: str, curation: str | None) -> Path:
             raise CurationStateError(f"{path} is missing: the validity dates of decision set "
                                      f"{curation[:12]}; run `adr curate apply`")
     return overlay_path(store_path, snapshot)
+
+
+def check_built(store_path: Path, m: UnitsManifest, units_id: str) -> None:
+    """CurationStateError when the overlay file of the curated units build `units_id`, with
+    manifest `m`, is missing or another than the one it was built with: the dates of its units and
+    those of the documents would disagree. An uncurated build is not checked."""
+    if (curation := set_of(m)) is None:
+        return
+    path = overlay_file(store_path, m.snapshot, curation)
+    found = _sha256(path.read_bytes()) if path.is_file() else None
+    if found != m.applicability:
+        raise CurationStateError(
+            f"{path} is {'missing' if found is None else found[:12]}: units {units_id[:12]} "
+            f"were built with the applicability overlay {(m.applicability or 'none')[:12]}")
+
+
+def built_overlay(store_path: Path, m: UnitsManifest, units_id: str) -> Applicability | None:
+    """The overlay that goes with a units build (`check_built`)."""
+    check_built(store_path, m, units_id)
+    return load_overlay(store_path, m.snapshot, curation=set_of(m))
 
 
 def _sha256(data: bytes) -> str:

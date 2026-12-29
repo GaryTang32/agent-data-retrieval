@@ -395,6 +395,9 @@ NO_BINDINGS = ("no bindings for snapshot {}…; run `adr units review` and `adr 
                "promote`")
 BINDINGS_UNITS = ("the current bindings {} were built against units {}, not the units {} this "
                   "call reads; promote bindings built against them")
+BINDINGS_RETIRED = ("the current bindings {} hold a rule of a rule card that a decision retired; a "
+                    "person must either remove the rule from the rulebook or withdraw the "
+                    "retirement")
 ENFORCEMENT_CACHE = 4  # loaded bindings contexts kept in memory (by store, bindings, units)
 UNKNOWN_RULE = "no rule card with that rule_id is in force for this caller"
 UNKNOWN_PROCEDURE = "no procedure with that id"
@@ -2853,14 +2856,15 @@ class Tools:
         date or datetime; default the version not superseded) picks the 33 CFR 117 version in
         force. It executes nothing and issues no token. The bindings are `bindings/HEAD`'s
         (NO_BINDINGS when there is none for the snapshot the call reads; refused when they
-        were built against other units than the call reads); bindings that do not load, or
+        were built against other units than the call reads, or bind a rule to a retired card);
+        bindings that do not load, or
         anything the decision fails closed on, give a deny under `adr.gate.fail-closed@1`.
         Enforcement ignores visibility: the rule ids and versions are given whatever the
         caller can see, and a rule's text only when its source document is visible (P5).
         Logged as a read, with the SHA-256 of the facts and never the facts. `handle` pins
         the call's snapshot and units."""
         from adr_store.bindings import decide as dm
-        from adr_store.bindings.manifest import BINDINGS_DIR
+        from adr_store.bindings.manifest import BINDINGS_DIR, RetiredRuleError
 
         fields = {**self._unit_fields(), "bindings": None}
 
@@ -2874,6 +2878,8 @@ class Tools:
             fields["bindings"] = bindings_id
             try:
                 enf = self._enforcement(bindings_id, us.units_id)
+            except RetiredRuleError:
+                raise ToolError(BINDINGS_RETIRED.format(bindings_id[:12])) from None
             except Exception as e:  # noqa: BLE001 - bindings that do not load deny (P15)
                 enf, d = None, dm.fail_closed(f"the bindings do not load: {type(e).__name__}")
             if enf is not None:

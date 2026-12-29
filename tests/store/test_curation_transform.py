@@ -15,6 +15,7 @@ import pytest
 
 from adr_eval.cache import Cache
 from adr_eval.llm import CachedStubClient
+from adr_eval.probes import curation_faults as cf
 from adr_store import applicability as ap
 from adr_store import cli, handles, tools
 from adr_store.curation import audit as ca
@@ -23,7 +24,7 @@ from adr_store.curation import state as st
 from adr_store.curation import transform as tr
 from adr_store.curation.model import CurationRef, DecisionSet, Proposal, Span, proposal_id
 from adr_store.curation.state import Base, CurationStateError, Ids, curated_overlay_path, move
-from adr_store.graph.build import graph_inputs, load_ctx
+from adr_store.graph.build import build_graph, graph_inputs, load_ctx
 from adr_store.records import canonical_json
 from adr_store.store import Store, StoreError
 from adr_store.units import build as ub
@@ -42,7 +43,11 @@ from adr_store.units.overlay import (
 )
 from tests.store import curation_fixtures as cx
 from tests.store import units_fixtures as uf
+from tests.store.test_curation_checks_a import audit as found_in
 
+audited_stores, store_copy = cx.audited_stores, cx.store_copy
+gov_store_copy = cx.gov_store_copy
+units_built_with_bindings = uf.units_built_with_bindings
 units_built, units_store_with_tables = uf.units_built, uf.units_store_with_tables
 NEW, OLD = uf.DOC_117_NEW, uf.DOC_117_OLD
 CARD = "33 CFR 117.1081(c)"         # cites the absent § 117.999
@@ -264,7 +269,10 @@ def test_each_kind_changes_only_what_it_names(kind, units_built):
         "add_unit": {next((i for i in after if i.startswith(added)), added): {"new"},
                      named(units, "33 CFR 117.40(a)").unit_id: {
                          "body.closure", "body.defined_terms"}},
-        "retire": {named(units, "33 CFR 117.901(b)").unit_id: {"applicability.status"},
+        "retire": {named(units, "33 CFR 117.901(b)").unit_id: {
+                       "applicability.status", "applicability.supersedes"},
+                   named(units, "33 CFR 117.901(b)", OLD).unit_id: {
+                       "applicability.superseded_by"},
                    named(units, "33 CFR 117.901(c)").unit_id: {
                        "body.closure", "body.cross_refs[0].target_unit"}},
         "review": {named(units, "33 CFR 117.5(p1)").unit_id: {
@@ -965,3 +973,281 @@ def test_a_curated_record_is_canonical(units_built):
         units = [Unit.model_validate_json(x) for x in data.splitlines()]
         assert b"".join(map(canonical_json, units)) == data
         assert [u.unit_id for u in units] == sorted(u.unit_id for u in units)
+
+
+# -- retirement: what else reads the units ---------------------------------------------------------
+
+def run_audit(store: Store) -> ca.AuditReport:
+    """The operator's."""
+    return ca.audit(store.path, docs=None, steward=True, snapshot=None, as_of=cf.AS_OF)
+
+
+@pytest.mark.parametrize("check", ["duplicate_unit", "definition_conflict", "version_overlap",
+                                   "unverified_field"])
+def test_an_approved_retirement_clears_the_finding_it_answers(check, gov_store_copy):
+    path = gov_store_copy
+    before = set(found_in(path))
+    planted, = cf.plant(path, check, 1, 20261228)
+    f, = (f for i, f in found_in(path).items() if i not in before)
+    assert f.check == check == planted.check
+    store = Store.open(path)
+    units = {u.unit_id: u for u in base_units(store)}
+    hit = f.subject["unit_ids"]
+    gone = hit if check == "unverified_field" else hit[1:]
+    assert gone
+    counted = run_audit(store).coverage.units
+    put_in_force(store, *(retires(units[i], answers=f.finding_id) for i in gone))
+    after = run_audit(store)
+    assert f.finding_id not in {x.finding_id for x in after.findings}
+    assert not {i for x in after.findings for i in x.subject.get("unit_ids", ())} & set(gone)
+    assert after.coverage.units == counted - len(gone)
+
+
+CLEARANCE = "33 CFR 117.1081(c)"        # three versions, each of another text
+
+
+def _versions(store: Store) -> list[Unit]:
+    """The card CLEARANCE of the oldest, the middle and the newest version, linked."""
+    units = base_units(store)
+    old, middle, new = (named(units, CLEARANCE, d) for d in (cx.DOC_OLDEST, cx.DOC_OLD, cx.DOC_NEW))
+    assert [(u.applicability.supersedes, u.applicability.superseded_by)
+            for u in (old, middle, new)] == [
+        (None, middle.unit_id), (old.unit_id, new.unit_id), (middle.unit_id, None)]
+    return [old, middle, new]
+
+
+@pytest.mark.parametrize("gone", [(0,), (1,), (2,), (0, 1), (0, 2), (0, 1, 2)])
+def test_versions_are_linked_again_without_a_retired_one(gone, gov_store_copy):
+    store = Store.open(gov_store_copy)
+    versions = _versions(store)
+    before = base_units(store)
+    retired = {k: retires(versions[k]) for k in gone}
+    units_id = put_in_force(store, *retired.values())
+    after = {u.unit_id: u for u in base_units(store)}
+    left = [k for k in range(3) if k not in gone]
+    for n, k in enumerate(left):
+        u, was = after[versions[k].unit_id], versions[k]
+        links = (None if n == 0 else versions[left[n - 1]].unit_id,
+                 None if n == len(left) - 1 else versions[left[n + 1]].unit_id)
+        assert (u.applicability.supersedes, u.applicability.superseded_by) == links
+        assert u.applicability.status == was.applicability.status       # that of its document
+        # who changed it: the versions retired between it and its neighbours
+        near = {j for j in gone if (n == 0 or left[n - 1] < j) and (
+            n == len(left) - 1 or j < left[n + 1])}
+        assert u.lineage.curated_by == sorted(proposal_id(retired[j]) for j in near)
+        assert u.hashes["meta"] == meta_sha256(u)
+    dead = {versions[k].unit_id for k in gone}
+    for u in after.values():
+        assert not dead & {u.applicability.supersedes, u.applicability.superseded_by}
+    changed_ = {i for i, d in differences(before, after).items() if any(
+        "supersede" in x for x in d)}
+    assert changed_ <= {v.unit_id for v in versions}
+    g = build_graph(graph_inputs(store.path))
+    assert g.units_id == units_id
+    nodes = {n.node_id for ns, _ in g.shards.values() for n in ns}
+    edges = [e for es in (*(es for _, es in g.shards.values()), *g.cross.values()) for e in es]
+    of = [f"provision:{CLEARANCE}@{v.version}" for v in versions]
+    assert [of[k] in nodes for k in range(3)] == [k in left for k in range(3)]
+    assert {(e.src, e.dst) for e in edges if e.predicate == "supersedes" and e.src in of} == {
+        (of[b], of[a]) for a, b in zip(left, left[1:], strict=False)}
+
+
+def test_a_retired_duplicate_leaves_its_place_to_the_other(units_built):
+    """Two cards of one ref in a document: the version before is linked to the first; when that
+    one is retired, to the one that is left."""
+    store = units_built
+    units = base_units(store)
+    old, new = named(units, CARD, OLD), named(units, CARD, NEW)
+    r = new.source_refs[0]
+    twin = new.model_copy(update={
+        "unit_id": new.unit_id.replace(f"/{new.version}/", "/0123456789ab/"),
+        "source_refs": [r.model_copy(update={"start": r.start + 1})],
+        "applicability": new.applicability.model_copy(update={"supersedes": None})})
+    after, _ = curated(store, [*units, twin], retires(new))
+    assert after[old.unit_id].applicability.superseded_by == twin.unit_id
+    assert after[twin.unit_id].applicability.supersedes == old.unit_id
+    assert after[old.unit_id].lineage.curated_by == after[twin.unit_id].lineage.curated_by == [
+        proposal_id(retires(new))]
+
+
+# -- retirement: enforcement -----------------------------------------------------------------------
+
+def _bound_to(store: Store, units_id: str) -> str:
+    """The store's reviewed bindings again, against `units_id`, promoted; their id."""
+    from adr_store.bindings.manifest import (
+        load_bindings,
+        promote_bindings,
+        read_bindings_head,
+        write_bindings,
+    )
+
+    m, bindings = load_bindings(store.path, read_bindings_head(store.path))
+    id_, _ = write_bindings(store.path, m.snapshot, units_id, m.tables_id, bindings,
+                            known_draws=m.known_draws)
+    promote_bindings(store.path, id_)
+    return id_
+
+
+OPENING = {"tool": "schedule_opening", "args": {
+    "section": "117.821", "draw": 1, "open_at": "2026-08-14T10:17:00"}}
+
+
+def test_the_gate_and_check_rules_refuse_a_rule_of_a_retired_card(units_built_with_bindings,
+                                                                   tmp_path):
+    from adr_store.bindings.manifest import BindingsError, load_bindings, read_bindings_head
+    from adr_store.gate.server import Gate, GateStartError, load_enforcement
+
+    store = units_built_with_bindings
+    base = read_units_head(store.path)
+    _, bindings = load_bindings(store.path, read_bindings_head(store.path))
+    bound = named(base_units(store), bindings[0].rule_id)
+    free = named(base_units(store), "33 CFR 117.901(c)")
+    assert free.canonical_ref not in {b.rule_id for b in bindings}
+    # a retired card that no rule is bound to stops nothing
+    units_id = put_in_force(store, retires(free))
+    enf = load_enforcement(store.path, _bound_to(store, units_id))
+    assert (free.canonical_ref, NEW) not in enf.texts
+    t = tools_as(store, "user:auditor")
+    assert t.check_rules(OPENING, {}).rule_ids
+
+    units_id = put_in_force(store, retires(bound), base=base)
+    id_ = _bound_to(store, units_id)
+    with pytest.raises(BindingsError, match="retired") as e:
+        load_enforcement(store.path, id_)
+    assert bound.canonical_ref in str(e.value) and bound.body["text"] not in str(e.value)
+    with pytest.raises(GateStartError, match="retired"):
+        Gate(store.path, id_, None, tmp_path / "log", b"k" * 32)
+    with pytest.raises(tools.ToolError, match="retired") as e:
+        tools_as(store, "user:auditor").check_rules(OPENING, {})
+    assert bound.body["text"] not in str(e.value)
+
+
+def test_a_bindings_build_refuses_a_rule_of_a_retired_card(tmp_path):
+    from unittest import mock
+
+    from adr_store.bindings import build as bb
+    from adr_store.bindings.manifest import BindingsError, load_bindings, read_bindings_head
+    from adr_store.tables import extract as ex
+    from tests.sim_fixtures import StampedAnalysis, make_sim_store, sim_enrich_reply
+
+    store = make_sim_store(tmp_path / "sim")
+    m, bindings = load_bindings(store.path, read_bindings_head(store.path))
+    units = base_units(store)
+    client = CachedStubClient("stub-claude_code_sonnet",
+                              Cache(tmp_path / "sim-sim-llm" / "enrich"), sim_enrich_reply)
+
+    def build(units_id: str):
+        with mock.patch.object(bb, "analysis_module", lambda: StampedAnalysis):
+            return bb.build_candidates(store, ex.metered_client(0, client=client),
+                                       units_id=units_id, facts_id=m.facts_id)
+
+    free = named(units, "33 CFR 117.901(c)")
+    allowed, _ = tr.write_curated_units(store.path, m.units_id, set_(retires(free)))
+    assert build(allowed).bindings == build(m.units_id).bindings
+    b = bindings[0]
+    bound = named(units, b.rule_id)
+    refused, _ = tr.write_curated_units(store.path, m.units_id, set_(retires(bound)))
+    with pytest.raises(BindingsError, match="retired") as e:
+        build(refused)
+    said = str(e.value)
+    assert bound.unit_id in said and f"rule {b.rule_id} (" in said
+    assert any(x.binding_id in said for x in bindings if x.rule_id == b.rule_id)
+    assert "rulebook" in said and "withdraw" in said
+
+
+# -- what is damaged, and what is not --------------------------------------------------------------
+
+def test_a_curated_build_without_its_orphans_is_damaged(units_built):
+    store = units_built
+    now = datetime(2026, 12, 28, 12, 0, tzinfo=UTC)
+    gap = cg.add_reported(store.path, "user:auditor", "What is a drawspan?", ["define"], now)
+    base = read_units_head(store.path)
+    units_id = put_in_force(store, aliases(store, named(base_units(store), DRAWBRIDGE)).model_copy(
+        update={"answers": gap}))
+    assert ca.orphans_of(store.path, units_id) == ca.orphans_of(store.path, base) == []
+    st.report_path(store.path, units_id).unlink()
+    with pytest.raises(StoreError, match="curation/reports/.*is missing"):
+        ca.orphans_of(store.path, units_id)
+    assert ca.orphans_of(store.path, base) == []        # an uncurated build has no such list
+    caller = ca.caller_of(store.path, None)
+    assert "is missing" in run_audit(store).not_run["orphaned"]
+    r = cg.gap_report(store.path, caller, since=None, until=None)
+    assert [g.state for g in r.reported] == ["open"] and r.failed == 1
+
+
+def test_graph_and_gate_refuse_another_overlay_than_the_units_name(units_built_with_bindings):
+    from adr_store.gate.server import load_enforcement
+
+    store = units_built_with_bindings
+    base = read_units_head(store.path)
+    p = ends(store)
+    units_id = put_in_force(store, p)
+    id_ = _bound_to(store, units_id)
+    load_enforcement(store.path, id_)
+    load_ctx(graph_inputs(store.path))
+    cx.curate_overlay(store.path, store.snapshot_id, st.write_set(store.path, set_(p)), NEW,
+                      valid_to="2029-01-01")
+    for read in (lambda: load_enforcement(store.path, id_),
+                 lambda: load_ctx(graph_inputs(store.path))):
+        with pytest.raises(CurationStateError, match="were built with"):
+            read()
+    assert load_units_manifest(store.path, base).curation is None
+
+
+def test_an_added_faq_at_a_question_the_document_has_is_an_orphan(tmp_path):
+    store = uf.make_units_built(tmp_path / "bench", corpus="bench")
+    before = base_units(store)
+    faq = next(u for u in before if u.type == "faq" and u.body["question"])
+    text = store.text(faq.doc_id)
+    start, end = faq.body["question"]["span"]
+    a = faq.body["answer"]["span"]
+    p = proposal("add_unit", {"doc_id": faq.doc_id},
+                 {"type": "faq", "title": text[start:end], "body": text[a[0]:a[0] + 20]},
+                 [Span(doc_id=faq.doc_id, start=s, end=e, quote=text[s:e])
+                  for s, e in ((start, end), (a[0], a[0] + 20))])
+    after, orphans = tr.curate_units(before, set_(p), store, overlay_of(store), "bench")
+    assert after == before
+    assert [o.pid for o in orphans] == [proposal_id(p)] and faq.unit_id in orphans[0].reason
+
+
+def test_a_curated_file_keeps_the_rejected_units_of_the_base(units_built, monkeypatch):
+    store = units_built
+    bad = named(base_units(store), "33 CFR 117.901(c)").unit_id
+    real = ub._span_check
+    with monkeypatch.context() as mp:
+        mp.setattr(ub, "_span_check", lambda s: lambda u: ["planted"] if u.unit_id == bad else
+                   real(s)(u))
+        # a new file: the one of the fixture has a report of its own
+        for f in (store.path / "units" / store.snapshot_id).glob("rule_card-*"):
+            f.unlink()
+        base = ub.build_units(store.path, "gov", curation=None).units_id
+    card = named(base_units(store, base), "33 CFR 117.901(b)")
+    units_id, _ = tr.write_curated_units(store.path, base, set_(retires(card)))
+    for id_ in (base, units_id):
+        f = next(f for f in load_units_manifest(store.path, id_).units if f.type == "rule_card")
+        report = ub.unit_reports(store.path, id_)["rule_card"]
+        assert f.rejected == 1
+        assert [(r["unit_id"], r["problems"]) for r in report["rejected"]] == [(bad, ["planted"])]
+
+
+def test_the_unit_commands_say_what_is_curated_and_retired(units_built, capsys):
+    store = units_built
+    units = base_units(store)
+    one, two = [u for u in units if u.type == "procedure"][:2]
+    card = named(units, "33 CFR 117.5(p1)")
+
+    def adr(*args: str) -> str:
+        assert cli.main(["units", *args, "--store", str(store.path)]) == 0
+        return capsys.readouterr().out
+
+    calls = {"define": ("define", "drawbridge"), "search": ("search", "drawbridge"),
+             "rules": ("rules", "--rule-id", card.canonical_ref),
+             "procedures": ("procedures", one.title), "by id": ("procedures", "--id", two.unit_id),
+             "view": ("procedures", "--id", two.unit_id, "--view", "skill")}
+    for args in calls.values():
+        assert "curated" not in adr(*args)
+    put_in_force(store, aliases(store, named(units, DRAWBRIDGE)), reviews(card), reviews(one),
+                 retires(two))
+    said = {k: adr(*args) for k, args in calls.items()}
+    assert all("(curated)" in said[k] for k in ("define", "search", "rules", "procedures")), said
+    assert all("(retired, curated)" in said[k] for k in ("by id", "view")), said

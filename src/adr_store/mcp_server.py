@@ -87,6 +87,7 @@ from adr_store.graph.tree import INDEX_LIMIT
 from adr_store.handles import Handle
 from adr_store.tables.engine import OPS, QUERY_LIMIT, QUERY_LIMIT_MAX
 from adr_store.tools_graph import LAYER_NAMES, LAYERS_PATH, check_layers, load_layers  # noqa: F401
+from adr_store.units.tools_units import said_of
 
 CORE_TOOLS = ("search", "read", "grep", "search_tools", "load_tool", "describe_tables",
               "query_table", "sql", "define", "rule_lookup", "procedure_lookup", "unit_search",
@@ -738,14 +739,6 @@ def _tail(res, cursor: bool = True) -> list[str]:
     return out
 
 
-def _marks(x) -> str:
-    """What a result says of a curated or retired unit (`x`: a result or a hit), before its line."""
-    get = x.get if isinstance(x, dict) else lambda k: getattr(x, k, None)
-    marks = [m for m, on in (("retired", get("status") == "retired"), ("curated", get("curated")))
-             if on]
-    return f"({', '.join(marks)}) " if marks else ""
-
-
 def render(name: str, res) -> str:
     """A short text rendering of a result (the structured content has every field)."""
     if name == "search":
@@ -782,7 +775,7 @@ def render(name: str, res) -> str:
     elif name == "define":
         if res.senses:
             lines = [f"{len(res.senses)} sense(s) of {res.term!r}, units {res.units[:12]}"]
-            lines += [f"{k}. {_marks(x)}{x.term} [{x.scope['kind']} {x.scope['ref']}] doc "
+            lines += [f"{k}. {said_of(x)}{x.term} [{x.scope['kind']} {x.scope['ref']}] doc "
                       f"{x.doc_id} [{x.start}:{x.end}]: {_cut(x.definition, 200)}"
                       for k, x in enumerate(res.senses, 1)]
         else:
@@ -793,14 +786,14 @@ def render(name: str, res) -> str:
         lines = [f"{len(res.cards)} rule card(s){more}, units {res.units[:12]}, "
                  f"{res.excluded_by_filter} document(s) excluded by the filters"]
         for c in res.cards:
-            lines.append(f"{_marks(c)}{c.rule_id} ({c.modality}, version {c.rule_version}) doc "
+            lines.append(f"{said_of(c)}{c.rule_id} ({c.modality}, version {c.rule_version}) doc "
                          f"{c.doc_id} [{c.start}:{c.end}]: {c.text}")
             lines += [f"  {e['relation']} {e['ref']} [{e['start']}:{e['end']}]: "
                       f"{_cut(e['text'], 160)}" for e in c.closure]
     elif name == "procedure_lookup":
         if res.catalog is not None:
             lines = [f"{len(res.catalog)} procedure(s), units {res.units[:12]}"]
-            lines += [f"{e['rank']}. {_marks(e)}{e['canonical_ref']}: {e['title']} "
+            lines += [f"{e['rank']}. {said_of(e)}{e['canonical_ref']}: {e['title']} "
                       f"({e['unit_id']})"
                       + (f" - {_cut(e['when_to_use'], 160)}" if e["when_to_use"] else "")
                       for e in res.catalog]
@@ -808,11 +801,11 @@ def render(name: str, res) -> str:
             lines = [res.rendering.rstrip("\n")]
         else:
             lines = [json.dumps(res.rendering, ensure_ascii=False, separators=(",", ":"))]
-        if (marks := _marks(res).strip()) and res.catalog is None:
+        if (marks := said_of(res).strip()) and res.catalog is None:
             lines.insert(0, marks)
     elif name == "unit_search":
         lines = [f"{len(res.hits)} unit(s), units {res.units[:12]}"]
-        lines += [f"{h['rank']}. {_marks(h)}{h['type']} {h['canonical_ref']} score "
+        lines += [f"{h['rank']}. {said_of(h)}{h['type']} {h['canonical_ref']} score "
                   f"{h['score']:.4f} doc {h['doc_id']} [{h['start']}:{h['end']}]: {_cut(h['text'])}"
                   for h in res.hits]
     elif name == "check_rules":
