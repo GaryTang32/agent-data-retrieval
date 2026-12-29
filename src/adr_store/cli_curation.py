@@ -1,19 +1,23 @@
 """The curation commands of `adr` (Phase 6 spec §5-§7): `adr audit`, `adr gaps` and `adr curate`.
 `cli.py` calls `register` and turns the errors of a command into its exit code; the work is in
-`adr_store.curation`. The text of proposals, decisions, lookups and reported gaps is untrusted: it
-is printed in blocks whose lines begin with `BLOCK`, escaped."""
+`adr_store.curation`. The text of proposals, decisions, lookups, reported gaps and documents is
+untrusted: it is printed by `print_text`, escaped, most of it in blocks whose lines begin with
+`BLOCK`. A line is broken at the width of the terminal and goes on after `MORE`, since the terminal
+would go on at its left edge, where the text could pass for a line of ours."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
+import unicodedata
 from collections import defaultdict
 from dataclasses import asdict
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import get_args
+from typing import TextIO, get_args
 
 from pydantic import ValidationError
 
@@ -39,6 +43,11 @@ AS_HELP = ("run as this user principal (e.g. user:acme-0) with the ACL enforced,
            "the operator reads everything. For tests and simulation only: `adr` is not a security "
            "boundary")
 BLOCK = "  | "
+MORE = BLOCK + "> "     # begins each further row of a line
+NARROWEST, UNKNOWN = 20, 80     # columns: of a width that is believed, and when none is
+BLANKS = 8      # so many spaces are printed as they are; a longer run is counted
+# printable to Python, and nothing on the screen
+_BLANK = str.maketrans({c: f"\\u{ord(c):04x}" for c in "\u115f\u1160\u2800\u3164\uffa0"})
 ID_HELP = "the id of the proposal, or the first 8 or more characters of it"
 
 
@@ -243,16 +252,17 @@ def _suggest(a: argparse.Namespace) -> int:
                        *([f"{counts['invalid']} not valid"] if counts["invalid"] else [])]))
     for s in r.suggested:
         p = s.proposal
-        print(f"{s.pid[:12] if s.pid else '-'}  {s.status}  {p.kind}  answers {p.answers[:12]}")
+        print_text(f"{s.pid[:12] if s.pid else '-'}  {s.status}  {p.kind}  "
+                   f"answers {p.answers[:12]}")
         _print_block(_pairs(p.target | p.change | {"why": p.reason}
                             | ({} if s.problem is None else {"not valid": s.problem})))
         for q in p.evidence:
-            print(f"  quote of {escaped(q.doc_id)} {q.start}-{q.end}:")
+            print_text(f"  quote of {q.doc_id} {q.start}-{q.end}:")
             _print_block(q.quote)
         _print_around(r.around.get(p.answers))
     print(f"{len(r.without)} finding(s) without a suggestion")
     for f in r.without:
-        print(f"  {f.finding_id[:12]}  {f.check}  {escaped(f.detail)}")
+        print_text(f"  {f.finding_id[:12]}  {f.check}  {f.detail}")
         _print_around(r.around.get(f.finding_id))
     print(f"{r.left_out} dead reference(s) left out, of documents with a known end in the future")
     return 0
@@ -261,7 +271,7 @@ def _suggest(a: argparse.Namespace) -> int:
 def _print_around(x: Around | None) -> None:
     if x is None:
         return
-    print(f"  {x.what} in {escaped(x.span.doc_id)} {x.span.start}-{x.span.end}:")
+    print_text(f"  {x.what} in {x.span.doc_id} {x.span.start}-{x.span.end}:")
     _print_block(x.span.quote)
     if x.before and x.after:
         print(f"  [cut: {x.before} characters are left out before this and {x.after} after it]")
@@ -325,19 +335,18 @@ def _print_apply(r: ApplyResult, shown: list[Orphan], dry_run: bool) -> None:
                          ("flip(s) of the graph", r.graph_flips),
                          ("flip(s) of the new graph of the base", r.base_graph_flips),
                          ("dev item(s) that lose their evidence", r.retrieval_lost)):
-        print(f"  {len(found)} {title}"
-              + (f": {', '.join(escaped(i) for i in found)}" if found else ""))
+        print_text(f"  {len(found)} {title}" + (f": {', '.join(found)}" if found else ""))
     for c in r.checks:
         print(f"  {c.name}: {c.cases} case(s), {c.base_hits} found on the base, "
               f"{c.candidate_hits} with the decisions, {c.exempt} exempt; as of "
               f"{c.as_of or 'the date of each case'}")
     print(f"  {len(r.orphans)} orphan(s), decisions that could not be applied")
     for o in shown:
-        print(f"    {o.pid[:12]}  {escaped(o.reason)}")
+        print_text(f"    {o.pid[:12]}  {o.reason}")
     if more := len(r.orphans) - len(shown):
         print(f"    {more} more, of proposals that you do not see")
     for note in r.notes:
-        print(f"  note: {escaped(note)}")
+        print_text(f"  note: {note}")
 
 
 def _list(a: argparse.Namespace) -> int:
@@ -352,8 +361,7 @@ def _list(a: argparse.Namespace) -> int:
         return 0
     for e in found:
         p = e.proposal
-        print(f"{e.pid[:12]}  {e.status}  {p.kind}  by {escaped(p.proposer)} on "
-              f"{escaped(p.proposed_at)}")
+        print_text(f"{e.pid[:12]}  {e.status}  {p.kind}  by {p.proposer} on {p.proposed_at}")
         _print_block(_pairs(p.target | p.change))
     return 0
 
@@ -377,21 +385,20 @@ def _show(a: argparse.Namespace) -> int:
 def _print_entry(e: Entry, effect: list[tuple[str, str]], notes: list[str]) -> None:
     p = e.proposal
     print(f"proposal {e.pid}")
-    print(f"{p.kind}, {e.status}, by {escaped(p.proposer)} through {p.via} on "
-          f"{escaped(p.proposed_at)}")
+    print_text(f"{p.kind}, {e.status}, by {p.proposer} through {p.via} on {p.proposed_at}")
     if p.answers is not None:
-        print(f"answers {escaped(p.answers)}")
+        print_text(f"answers {p.answers}")
     blocks = [("target", _pairs(p.target)), ("change", _pairs(p.change)), *effect,
               ("reason", p.reason or "")]
-    blocks += [(f"quote of {escaped(s.doc_id)} {s.start}-{s.end}", s.quote) for s in p.evidence]
-    blocks += [(f"{d.action} by {escaped(d.steward)} on {escaped(d.decided_at)}"
+    blocks += [(f"quote of {s.doc_id} {s.start}-{s.end}", s.quote) for s in p.evidence]
+    blocks += [(f"{d.action} by {d.steward} on {d.decided_at}"
                 f"{' (self-approved)' if d.self_approved else ''}", d.note) for d in e.decisions]
     for title, text in blocks:
         if text or title.startswith(("approve", "reject", "withdraw")):
-            print(f"{title}:")
+            print_text(f"{title}:")
             _print_block(text)
     for note in notes:
-        print(f"note: {escaped(note)}")
+        print_text(f"note: {note}")
 
 
 def _pairs(values: dict) -> str:
@@ -400,7 +407,55 @@ def _pairs(values: dict) -> str:
 
 def _print_block(text: str) -> None:
     for line in text.split("\n") if text else ():
-        print(f"{BLOCK}{escaped(line)}")
+        print_text(f"{BLOCK}{line}")
+
+
+def print_text(line: str, file: TextIO | None = None) -> None:
+    """Print a line that begins with our own words or with `BLOCK` and holds untrusted text:
+    escaped, in rows that fit the terminal, a long run of blanks counted (in a narrower window than
+    was measured they would be what moves the text to the left edge)."""
+    line = re.sub(f" {{{BLANKS + 1},}}", lambda m: f" [{len(m[0])} spaces] ",
+                  escaped(line).translate(_BLANK))
+    for row in _rows(line, _width()):
+        print(row, file=file)
+
+
+def _width() -> int:
+    """The columns of the terminal: the fewest that `COLUMNS` or a standard stream names (stdout can
+    be a pipe to a pager)."""
+    said = [int(c)] if (c := os.environ.get("COLUMNS", "")).isdecimal() else []
+    for stream in (sys.__stdin__, sys.__stdout__, sys.__stderr__):
+        try:
+            said.append(os.get_terminal_size(stream.fileno()).columns)
+        except (AttributeError, OSError, ValueError):       # none, closed, or no terminal
+            pass
+    return min((n for n in said if n >= NARROWEST), default=UNKNOWN)
+
+
+def _rows(line: str, width: int) -> list[str]:
+    """`line` in rows of at most `width` columns, broken after a space where there is one in the
+    second half of the row."""
+    out, row, used = [], "", 0
+    for ch in line:
+        if used + _columns(ch) > width:
+            cut = row.rfind(" ") + 1
+            cut = cut if cut > max(len(row) // 2, len(MORE)) else len(row)
+            out.append(row[:cut])
+            row = MORE + row[cut:]
+            used = sum(map(_columns, row))
+        row, used = row + ch, used + _columns(ch)
+    return [*out, row]
+
+
+def _columns(ch: str) -> int:
+    """The most columns that a terminal gives the character: some show an ambiguous one, a regional
+    indicator (U+1F1E6 to U+1F1FF) or what stands before the emoji selector (U+FE0F) wider."""
+    if ch.isascii() or ch == "\ufe0f":
+        return 1
+    if unicodedata.category(ch) in ("Mn", "Me"):
+        return 0
+    wide = unicodedata.east_asian_width(ch) in "WFA" or 0x1F1E6 <= ord(ch) <= 0x1F1FF
+    return 2 if wide else 1
 
 
 def _date(s: str) -> date:
@@ -464,14 +519,14 @@ def _print_gaps(r: GapReport) -> None:
     if r.reported:
         print(f"reported gaps: {len(r.reported)}")
     for g in r.reported:
-        print(f"  {g.gap_id[:12]}  {g.state}  by {escaped(g.caller)} on {escaped(g.at)}")
+        print_text(f"  {g.gap_id[:12]}  {g.state}  by {g.caller} on {g.at}")
         _print_block(_pairs({"question": g.question} | {
             f"tried {n}": t for n, t in enumerate(g.tried, 1)}))
     if r.requests:
         print(f"source requests: {len(r.requests)}")
     for q in r.requests:
         why = f": {FILTERED}" if q.section == "filtered" else ""
-        print(f"  {q.gap_id[:12]}  {q.state}{why}  on {escaped(q.at)}")
+        print_text(f"  {q.gap_id[:12]}  {q.state}{why}  on {q.at}")
         _print_block(_pairs({"tool": q.tool, "key": q.key, "note": q.note}))
 
 
@@ -504,14 +559,14 @@ def _print_report(r: AuditReport) -> None:
     for check in r.checks:
         print(f"{check}: {len(found[check])}")
         for f in found[check]:
-            print(f"  {f.finding_id[:12]}  {f.severity}  {escaped(f.detail)}")
+            print_text(f"  {f.finding_id[:12]}  {f.severity}  {f.detail}")
             for s in f.evidence:
-                print(f"    {s.doc_id[:12]} {s.start}-{s.end}: \"{escaped(s.quote)}\"")
+                print_text(f"    {s.doc_id[:12]} {s.start}-{s.end}: \"{s.quote}\"")
     for check, why in r.not_run.items():
-        print(f"{check}: not run: {escaped(why)}")
+        print_text(f"{check}: not run: {why}")
     for what, ids in (("waived", r.waived), ("orphaned decisions", r.orphaned)):
         if ids:
-            print(f"{what}: {', '.join(escaped(i[:12]) for i in ids)}")
+            print_text(f"{what}: {', '.join(i[:12] for i in ids)}")
 
 
 def _share(part: int, whole: int) -> str:

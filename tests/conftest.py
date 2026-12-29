@@ -94,6 +94,13 @@ def _default_unit_tuning(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _wide_terminal(monkeypatch):
+    """A terminal on which no line of the curation commands is broken, so that a test can look for a
+    whole line; `tests/store/test_curation_print.py` sets widths of its own."""
+    monkeypatch.setenv("COLUMNS", "100000")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     """Keep tests from writing the repo's .cache/: the shipped config's index, LLM cache, store
     and embedding cache dirs and DenseIndex's default embedding cache point at the session

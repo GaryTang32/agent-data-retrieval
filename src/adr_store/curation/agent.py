@@ -5,13 +5,18 @@ of an alias or of a unit. A person decides on both, and nothing that is served c
                                     one is added
 
 `Tools.report_gap` and `Tools.kb_propose` call this for a caller whose access they resolved. An
-agent often runs under a person's name, and that person can be a steward. What it writes says
-`via: "mcp"`, and here a caller is never a steward: the role is for the person.
+agent often runs under a person's name, and that person can be a steward. What it writes carries
+that name and `via: "mcp"`; so to a steward of that name it is their own proposal, which they can
+approve only where the store allows that (`allow_self_approval`). In a call it has the documents of
+the name and not the role: it is refused, and its items are counted, as for a caller of these
+documents who is no steward.
 
-**Limits** (`config/curation.json`). The text of a call counts as a whole, in characters, before
-anything else is looked at. A caller has at most so many open items, reported gaps and proposals
-together; each is open as long as their own `adr gaps` and `adr curate list` show it so. So the
-limit tells them nothing of others, nor of a document that is hidden from them by now:
+**Limits** (`config/curation.json`, read on each call). The text of a call counts as a whole, in
+characters, before anything else is looked at. A caller has at most so many open items, reported
+gaps and proposals together; each is open as long as `adr gaps` and `adr curate list` show it so to
+who is no steward. So the limit tells them nothing of others, nor of a document that is hidden from
+them by now. (A steward's own `adr gaps` also counts an answer that they cannot see, so it can show
+a gap as closed that is open here.)
 - a reported gap is open until a proposal that answers it, and that they can see, is in force (also
   while that cannot be found out);
 - a proposal is open until a steward approves or rejects it, whether it came through MCP or not.
@@ -31,6 +36,7 @@ from typing import Any
 from adr_store.curation import config
 from adr_store.curation.audit import Caller
 from adr_store.curation.checks.common import is_text
+from adr_store.curation.config import CurationConfig
 from adr_store.curation.gaps import REFUSED as GAPS_REFUSED
 from adr_store.curation.gaps import add_reported, check_report, open_reported
 from adr_store.curation.model import Proposal, Span
@@ -42,11 +48,20 @@ from adr_store.curation.view import REFUSED, View, open_store, reading
 KINDS = ("add_alias", "add_unit")
 LOCK = "agents.lock"
 PLACE_MAX = 10**12      # of a character in a document, as `adr curate propose` takes it
+NO_CONFIG = "the settings of this tool cannot be read now; the store's operator is told why"
 UNSAID = "refused for what the call holds; the reason can quote it and is not logged"
 
 
 class LimitReached(CurationError):
     """A limit is reached. The message names it and holds nothing of the call."""
+
+
+def _config() -> CurationConfig:
+    try:
+        return config.curation_config()
+    except (OSError, ValueError) as e:
+        raise CurationError(NO_CONFIG) from ValueError(
+            f"{config.CONFIG_PATH}: {config.fault_of(e)}")
 
 
 def logged(e: CurationError) -> str:
@@ -74,7 +89,7 @@ def characters(*values: Any) -> int:
 
 
 def check_length(n: int) -> None:
-    most = config.curation_config().max_text
+    most = _config().max_text
     if n > most:
         raise LimitReached(f"the text of the call is longer than {most} characters in all")
 
@@ -89,7 +104,7 @@ def open_items(store_path: Path, caller: Caller) -> int:
 @contextmanager
 def _room(store_path: Path, caller: Caller) -> Iterator[None]:
     """Room for one more open item of the caller, until the end of the block."""
-    most = config.curation_config().max_open_per_caller
+    most = _config().max_open_per_caller
     with writing(store_path, LOCK):
         if open_items(store_path, caller) >= most:
             raise LimitReached(f"you have {most} open item{'s' * (most > 1)} (reported gaps and "
@@ -103,9 +118,10 @@ def report(store_path: Path, caller: Caller, question: Any, tried: Any, now: dat
     """Record what the caller could not find. CurationError, with nothing written, when it does not
     hold or there is no room."""
     tried = [] if tried is None else tried
-    check_report(caller.name, question, tried)
+    most = _config().max_text
+    check_report(caller.name, question, tried, most)
     with reading(caller, GAPS_REFUSED), _room(store_path, caller):
-        add_reported(store_path, caller.name, question, tried, now)
+        add_reported(store_path, caller.name, question, tried, now, most)
 
 
 def offer(store_path: Path, caller: Caller, kind: Any, target: Any, change: Any, evidence: Any,

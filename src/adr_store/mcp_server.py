@@ -18,7 +18,10 @@ has `graph_tools` on, `related` only while `ppr` is on too, and `browse` while `
 (`served_tools`); `--all-layers` serves them whatever the file says (for probes).
 
 `report_gap` and `kb_propose` (Phase 6 spec §6.2, §7; `CURATION_TOOLS`) are off by default. Each is
-served only while `config/curation.json` has it on, and `--all-layers` does not change that. They
+served only when `config/curation.json` has it on, and `--all-layers` does not change that. The two
+switches are read when the server starts; the limits in the file are read on every call (the tool
+descriptions keep those of the start). Without the file both are off; with a damaged one too, and a
+line on stderr says what is wrong with it (ruling 35), since reading must not depend on them. They
 write a line or a proposal for the store's stewards and change nothing that is served; there is no
 tool that decides on one. They take no filters and no handle, and their results carry none.
 
@@ -93,6 +96,7 @@ from adr_store import tools
 from adr_store import tools_graph as tg
 from adr_store.curation import config
 from adr_store.curation.config import CurationConfig
+from adr_store.curation.shape import escaped
 from adr_store.graph.model import NODE_KINDS, load_predicates
 from adr_store.graph.tree import INDEX_LIMIT
 from adr_store.handles import Handle
@@ -106,7 +110,7 @@ CORE_TOOLS = ("search", "read", "grep", "search_tools", "load_tool", "describe_t
 GRAPH_TOOLS = ("graph_find", "graph_neighbors", "graph_paths", "related")
 TREE_TOOLS = ("browse",)
 TOOL_NAMES = CORE_TOOLS + GRAPH_TOOLS + TREE_TOOLS     # every tool that only reads
-CURATION_TOOLS = ("report_gap", "kb_propose")   # each served while config/curation.json has it on
+CURATION_TOOLS = ("report_gap", "kb_propose")   # each served when config/curation.json has it on
 PREDICATES = tuple(sorted(load_predicates()))
 TOP_MAX = 50
 GREP_MAX = tools.GREP_MAX
@@ -1022,20 +1026,26 @@ def served_tools(layers: dict, all_layers: bool = False,
         TREE_TOOLS if layers["tree"] == "on" else ()) + optional
 
 
-def _curation() -> CurationConfig:
+def _curation() -> CurationConfig | None:
+    """`config/curation.json`; None, for both tools off, without it and when it is damaged, which
+    a line on stderr then says."""
     try:
         return config.curation_config()
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError) as e:
-        raise ValueError(f"{config.CONFIG_PATH}: not readable: {type(e).__name__}") from e
+        print(escaped(f"warning: {config.CONFIG_PATH}: {config.fault_of(e)}; "
+                      f"{' and '.join(CURATION_TOOLS)} are off"), file=sys.stderr)
+        return None
 
 
 def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None,
                  layers: dict | None = None, all_layers: bool = False):
     """The `MCPServer` serving the tools of the store at `store_path` as `caller` (module
     docstring), the graph tools as `layers` allow (default: `config/graph/layers.json`) and the
-    curation tools as `config/curation.json` does. Raises `McpUnavailable` without the extra,
-    `tools.ToolError` when there is no store at `store_path`, ValueError for layer switches that
-    do not check or a curation file that cannot be read."""
+    curation tools as `config/curation.json` does (`_curation`). Raises `McpUnavailable` without
+    the extra, `tools.ToolError` when there is no store at `store_path`, ValueError for layer
+    switches that do not check."""
     layers = load_layers() if layers is None else check_layers(layers)
     curation = _curation()
     MCPServer, Tool, CallToolResult, TextContent, ToolAnnotations = _sdk()
@@ -1443,9 +1453,10 @@ def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None
         and proposals) for one caller."""
         return run("kb_propose", lambda: t.kb_propose(kind, target, change, evidence, reason))
 
-    for fn in (report_gap, kb_propose):
-        fn.__doc__ = fn.__doc__.format(text=f"{curation.max_text:,}",
-                                       items=f"{curation.max_open_per_caller:,}")
+    if curation is not None:
+        for fn in (report_gap, kb_propose):
+            fn.__doc__ = fn.__doc__.format(text=f"{curation.max_text:,}",
+                                           items=f"{curation.max_open_per_caller:,}")
 
     fns = {"search": search, "read": read, "grep": grep, "search_tools": search_tools,
            "load_tool": load_tool, "describe_tables": describe_tables,
@@ -1468,8 +1479,8 @@ def build_server(store_path: Path, caller: str, *, emb_cache: Path | None = None
 def serve(store_path: Path, caller: str | None, emb_cache: Path | None = None, *,
           layers: Path | None = None, all_layers: bool = False) -> int:
     """Run the server on stdio until the client goes away; 2 (with a message on stderr) when
-    there is no caller (`--as`, else `ADR_CALLER`), no `mcp` extra, no store, or a layer or
-    curation file that does not check."""
+    there is no caller (`--as`, else `ADR_CALLER`), no `mcp` extra, no store or a layer file
+    that does not check."""
     caller = caller or os.environ.get(CALLER_ENV) or None
     if caller is None:
         print(f"error: {NO_CALLER}", file=sys.stderr)

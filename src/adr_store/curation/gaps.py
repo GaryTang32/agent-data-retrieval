@@ -472,30 +472,32 @@ def _reported_id(r: _Reported) -> str:
     return sha256_hex(canonical(r))
 
 
-def _bounded(what: str, *texts: str) -> None:
-    most = curation_config().max_text
+def _bounded(what: str, *texts: str, most: int | None = None) -> None:
+    most = curation_config().max_text if most is None else most
     if sum(map(len, texts)) > most:
         raise CurationError(f"the {what} is longer than {most} characters")
 
 
-def check_report(caller_name: str, question: str, tried: list[str]) -> None:
-    """CurationError unless this can be a reported gap."""
+def check_report(caller_name: str, question: str, tried: list[str],
+                 most: int | None = None) -> None:
+    """CurationError unless this can be a reported gap, of at most `most` characters (None: as
+    `config/curation.json` says now)."""
     if not is_line(caller_name) or len(caller_name) > CALLER_MAX:
         raise CurationError(f"the caller is not one line of 1 to {CALLER_MAX} characters")
     if not is_text(question) or not question.strip():
         raise CurationError("the question is not a text, or is blank")
     if not isinstance(tried, list) or not all(is_text(t) and t.strip() for t in tried):
         raise CurationError("tried is not a list of texts that are not blank")
-    _bounded("question with what was tried", question, *tried)
+    _bounded("question with what was tried", question, *tried, most=most)
 
 
 def add_reported(store_path: Path, caller_name: str, question: str, tried: list[str],
-                 now: datetime) -> str:
+                 now: datetime, most: int | None = None) -> str:
     """Record that `caller_name` could not find the answer to `question`, with what they `tried`;
     the id of the gap. The same report at the same time is written once. CurationError, with
     nothing written, when it does not hold, in fixed words when the file is damaged. Whether the
     caller is known, and how many gaps they have open, is for `agent.report` to check."""
-    check_report(caller_name, question, tried)
+    check_report(caller_name, question, tried, most)
     r = _Reported(kind="reported", caller=caller_name, question=question, tried=tried,
                   at=timestamp(now))
     path = Path(store_path)

@@ -163,6 +163,7 @@ from adr_store import (
     tools,
 )
 from adr_store import tools_graph as tg_mod
+from adr_store.curation.shape import CurationError
 from adr_store.gate import server as gate_server
 from adr_store.graph import build as graph_build
 from adr_store.graph import overlay as graph_overlay
@@ -2904,7 +2905,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if code is None else code
     except (RunError, LocalFilesMissing, ExtractionError, StoreError, tools.ToolError,
             acl.AclDenied, _UsageError, ToolRetMissing, HashMismatch) as e:
-        print(f"error: {e}", file=sys.stderr)
+        if isinstance(e, CurationError):        # it can quote a proposal
+            cli_curation.print_text(f"error: {e}", file=sys.stderr)
+        else:
+            print(f"error: {e}", file=sys.stderr)
         return EXIT_LOAD_OR_STORE
     except _Unexpected as e:
         doc = f" ({e.doc_id[:12]})" if e.doc_id else ""

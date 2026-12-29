@@ -20,6 +20,7 @@ from mcp import Client  # noqa: E402
 
 from adr_eval import agent5  # noqa: E402
 from adr_eval.probes import curation_faults as cf  # noqa: E402
+from adr_eval.retrieval.dense import DenseIndex  # noqa: E402
 from adr_store import cli, mcp_server, tools  # noqa: E402
 from adr_store.curation import agent as cg_agent  # noqa: E402
 from adr_store.curation import config as cc  # noqa: E402
@@ -33,6 +34,7 @@ from adr_store.curation.decide import decide  # noqa: E402
 from adr_store.curation.gaps import add_reported, gap_report, gaps_path  # noqa: E402
 from adr_store.curation.proposals import entries, propose  # noqa: E402
 from adr_store.curation.state import serving  # noqa: E402
+from adr_store.embedding import EmbeddingCache  # noqa: E402
 from adr_store.store import Store  # noqa: E402
 from adr_store.tools import AccessDenied, ToolError, Tools  # noqa: E402
 from adr_store.units import index as units_index  # noqa: E402
@@ -402,7 +404,7 @@ def test_hidden_and_absent_targets_give_the_same_error(hiding, valid, on):
     assert offer(path, STEWARD, valid["add_alias"])
 
 
-def test_a_smaller_store_answers_the_same(valid, full_copy, references, tmp_path, on):
+def test_a_smaller_store_refuses_in_the_same_words(valid, full_copy, references, tmp_path, on):
     """S1: a store of the caller's documents only gives the same words for the same calls."""
     path, ref = full_copy("gov"), cf.scratch_copy(references("gov", "irm"), tmp_path / "ref")
     for p in (path, ref):
@@ -795,6 +797,8 @@ def test_neither_tool_needs_an_embedding_model(path, valid, monkeypatch):
         raise AssertionError("a model is loaded")
 
     monkeypatch.setattr(tools, "make_embedding_cache", no_model)
+    for made in (EmbeddingCache, DenseIndex):
+        monkeypatch.setattr(made, "__init__", no_model)
     monkeypatch.setenv(units_index.TUNING_ENV, str(COMMITTED_TUNING))
     monkeypatch.setattr(units_index, "pinned_tuning", lambda *args, **kwargs: {})   # it is pinned
     with pytest.raises(AssertionError, match="a model is loaded"):      # `define` needs it here
@@ -823,14 +827,123 @@ def test_a_refused_call_makes_no_directory(audited_stores, tmp_path, valid):
     assert gaps_path(path).exists()
 
 
-def test_a_config_that_cannot_be_read_stops_the_server(gov_store, monkeypatch, capsys):
-    def broken():
-        raise FileNotFoundError("config/curation.json")
+def broken_config(tmp_path: Path, monkeypatch, content: bytes | None) -> Path:
+    """`config/curation.json` with this content; None: there is none."""
+    file, real = tmp_path / "curation.json", cc.curation_config
+    if content is not None:
+        file.write_bytes(content)
+    monkeypatch.setattr(cc, "CONFIG_PATH", file)
+    monkeypatch.setattr(cc, "curation_config", lambda path=file: real(path))
+    return file
 
-    monkeypatch.setattr(cc, "curation_config", broken)
-    assert mcp_server.serve(gov_store.path, ANN) == 2
+
+def _config(**changes) -> bytes:
+    return json.dumps(cc.curation_config().model_dump() | {
+        "report_gap": True, "kb_propose": True} | changes).encode()
+
+
+FAULTY = {      # what is in the file, and what the line says of it
+    "empty": (lambda: b"", "Invalid JSON: "),
+    "truncated": (lambda: _config()[:-20], "Invalid JSON: "),
+    "no text": (lambda: b"\xff\xfe", "Invalid JSON: "),
+    "a list": (lambda: b"[]", "Input should be an object"),
+    "an unknown key": (lambda: _config(approve=True), "approve: Extra inputs are not permitted"),
+    "a key of two lines": (lambda: _config(**{"a\nerror: \x1b[2J": 1}),
+                           "a\\nerror: \\x1b[2J: Extra inputs are not permitted"),
+    "a long key": (lambda: _config(**{"k" * 5000: 1}), "k" * 100),
+    "a wrong type": (lambda: _config(max_text="many"), "max_text: Input should be a valid integer"),
+    "a limit of none": (lambda: _config(max_open_per_caller=0), "max_open_per_caller: "),
+    "a switch that is a text": (lambda: _config(kb_propose="perhaps"), "kb_propose: "),
+    "a golden file that is a number": (lambda: _config(golden={"gov": 5}),
+                                       "golden.gov: Input should be a valid string"),
+    "a key that lacks": (lambda: b"{}", "report_gap: Field required"),
+}
+
+
+@pytest.fixture
+def no_stdio(monkeypatch):
+    """`serve` returns once its server is made; what it serves is in the list."""
+    from mcp.server import MCPServer
+
+    served: list = []
+    monkeypatch.setattr(MCPServer, "run", lambda self, transport: served.append(self))
+    return served
+
+
+@pytest.mark.parametrize("fault", FAULTY)
+def test_a_damaged_config_turns_both_tools_off_and_the_server_starts(
+        fault, gov_store, tmp_path, monkeypatch, capsys, no_stdio):
+    """Ruling 35: reading does not depend on it. One line on stderr says what is wrong."""
+    make, says = FAULTY[fault]
+    broken_config(tmp_path, monkeypatch, make())
+    assert mcp_server.serve(gov_store.path, ANN) == 0
+    out, err = capsys.readouterr()
+    assert out == "" and err.endswith("\n") and err[:-1].isprintable() and len(err) < 600
+    assert str(cc.CONFIG_PATH) in err and says in err and "Traceback" not in err
+    assert "report_gap and kb_propose are off" in err
+    server, = no_stdio
+    assert hashlib.sha256(json.dumps(
+        {"tools": listing(server), "instructions": server.instructions}, sort_keys=True,
+        ensure_ascii=False).encode()).hexdigest() == DEFAULT_SERVER
+
+
+def test_a_config_that_is_a_directory_is_damaged_too(gov_store, tmp_path, monkeypatch, capsys,
+                                                     no_stdio):
+    broken_config(tmp_path, monkeypatch, None).mkdir()
+    assert mcp_server.serve(gov_store.path, ANN) == 0
     err = capsys.readouterr().err
-    assert err.startswith("error: ") and "curation.json" in err and err.count("\n") == 1
+    assert err.count("\n") == 1 and "Is a directory" in err and str(cc.CONFIG_PATH) in err
+
+
+def test_without_a_config_the_server_is_as_before_and_says_nothing(
+        gov_store, tmp_path, monkeypatch, capsys, no_stdio):
+    broken_config(tmp_path, monkeypatch, None)
+    assert mcp_server.serve(gov_store.path, ANN) == 0
+    assert capsys.readouterr() == ("", "")
+    server, = no_stdio
+    assert hashlib.sha256(json.dumps(
+        {"tools": listing(server), "instructions": server.instructions}, sort_keys=True,
+        ensure_ascii=False).encode()).hexdigest() == DEFAULT_SERVER
+
+
+@pytest.mark.parametrize("name", BOTH)
+@pytest.mark.parametrize("content", [None, b"{", b'{"max_text": 1}'])
+def test_a_config_that_breaks_while_serving_gives_a_refusal(
+        content, name, path, valid, tmp_path, monkeypatch):
+    """At each time that a call reads it: nothing is written, and the log says why."""
+    file = broken_config(tmp_path, monkeypatch, _config())
+    good, reads, last_good = file.read_bytes(), 0, 0
+    read = cc.curation_config
+
+    def breaks(*args):
+        nonlocal reads
+        reads += 1
+        if reads > last_good:
+            file.unlink(missing_ok=True)
+            if content is not None:
+                file.write_bytes(content)
+        return read(*args)
+
+    for module in (cc, cg):
+        monkeypatch.setattr(module, "curation_config", breaks)
+    before = but_the_log(tree(path))
+    refused = 0
+    while True:
+        file.write_bytes(good)
+        reads = 0
+        try:
+            CALLS[name](Tools(path, acl=True, caller=ANN), valid["add_alias"])
+        except ToolError as e:
+            assert str(e) in (cg_agent.NO_CONFIG, cp.REFUSED)
+            assert last(path)["error"].startswith("refused: ") and last(path)["results"] == []
+            now = but_the_log(tree(path))
+            assert {n: h for n, h in now.items() if not n.endswith(".lock")} == {
+                n: h for n, h in before.items() if not n.endswith(".lock")}
+            refused += 1
+            last_good += 1
+            continue
+        break
+    assert refused == last_good >= 2
 
 
 def test_a_steward_decides_on_it_and_not_the_agent(path, valid, on, capsys):

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "curation.json"
 GOLDEN_ROOT = CONFIG_PATH.parents[1]    # what the paths of `golden` are relative to
@@ -25,3 +25,12 @@ class CurationConfig(BaseModel):
 
 def curation_config(path: Path = CONFIG_PATH) -> CurationConfig:
     return CurationConfig.model_validate_json(Path(path).read_bytes())
+
+
+def fault_of(e: OSError | ValueError) -> str:
+    """What `curation_config` found wrong: the first key at fault, not escaped, and why."""
+    if isinstance(e, ValidationError):
+        first = e.errors(include_url=False, include_input=False)[0]
+        key = ".".join(map(str, first["loc"]))
+        return f"{key[:200]}: {first['msg']}" if key else first["msg"]
+    return f"{type(e).__name__}: {getattr(e, 'strerror', None) or e}"
