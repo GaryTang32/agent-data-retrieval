@@ -19,12 +19,16 @@ from pydantic import ValidationError
 
 from adr_store.curation import audit as audit_mod
 from adr_store.curation import gaps, proposals
+from adr_store.curation.apply import ApplyResult, apply_set, settle
 from adr_store.curation.audit import AuditReport, Caller
-from adr_store.curation.decide import decide
+from adr_store.curation.checks.parts import corpus_of
+from adr_store.curation.decide import decide, require_steward
 from adr_store.curation.gaps import GapReport
 from adr_store.curation.model import Check, Finding, Kind, Proposal, Span, proposal_id
 from adr_store.curation.proposals import CurationError, Entry, Status, escaped
 from adr_store.curation.shape import one_line
+from adr_store.curation.state import Ids
+from adr_store.curation.transform import Orphan
 from adr_store.curation.view import reading
 
 FILTERED = "in the store, but not for the date or part asked for"
@@ -102,7 +106,8 @@ def _register_curate(subparsers) -> None:
     curate = subparsers.add_parser(
         "curate", help="propose repairs of the store, and decide on them (Phase 6)",
         description="Proposals of repairs, and the decisions of the store's stewards on them. A "
-                    "decision changes no build. Exit 0, or 2 when refused.")
+                    "decision changes no build: `apply` does. Exit 0, or 2 when refused; `apply` "
+                    "exits 1 when the decisions would lose what the golden sets ask for.")
     sub = curate.add_subparsers(dest="action", required=True)
 
     def command(name: str, fn, help_: str) -> argparse.ArgumentParser:
@@ -129,6 +134,23 @@ def _register_curate(subparsers) -> None:
         p = command(name, _decide, f"{what}, as a steward of the store")
         p.add_argument("id", metavar="ID", help=ID_HELP)
         p.add_argument("--note", required=True, metavar="TEXT", help="why")
+    p = command("apply", _apply, "put the approved proposals in force, as a steward: build the "
+                                 "units and the graph with them, compare both with those from "
+                                 "before any decision, and move to them; what was withdrawn is "
+                                 "taken back")
+    p.add_argument("--units-gold", nargs="+", action="extend", default=[], type=Path,
+                   metavar="DIR", help="golden sets of units, as `adr units gate --gold` (gov and "
+                                       "bench need one)")
+    p.add_argument("--graph-gold", nargs="+", action="extend", default=[], metavar="NAME",
+                   help="golden sets of the graph, as `adr graph promote --gold` (gov and research "
+                        "need one)")
+    p.add_argument("--golden", type=Path, default=None, metavar="FILE",
+                   help="the golden file whose dev items must keep their evidence (gov needs it)")
+    p.add_argument("--as-of", type=_date, default=None, metavar="YYYY-MM-DD",
+                   help="search the dev items as of this date too (default today)")
+    p.add_argument("--dry-run", action="store_true",
+                   help="build and compare, and move nothing")
+    p.add_argument("--json", action="store_true", help="print the result as JSON")
     p = command("list", _list, "list the proposals the caller can see")
     p.add_argument("--status", default=None, choices=get_args(Status), help="only these")
     p.add_argument("--json", action="store_true", help="print them as JSON")
@@ -153,8 +175,15 @@ def _span(store: Path, caller: Caller, text: str) -> Span:
     return proposals.quote(store, caller, m[1], int(m[2]), int(m[3]))
 
 
+def _settle(store: Path, caller: Caller) -> None:
+    """Settle a move that was stopped, and say so. Only for a steward: it changes what is served."""
+    if caller.name is not None and caller.steward and (note := settle(store)):
+        print(note, file=sys.stderr)
+
+
 def _propose(a: argparse.Namespace) -> int:
     caller = audit_mod.caller_of(a.store, a.as_user)
+    _settle(a.store, caller)
     fields = {"target": _json_object("--target", a.target),
               "change": _json_object("--change", a.change),
               "evidence": [_span(a.store, caller, e) for e in a.evidence]}
@@ -175,12 +204,64 @@ _DONE = {"approve": "approved", "reject": "rejected", "withdraw": "withdrew the 
 
 
 def _decide(a: argparse.Namespace) -> int:
-    d = decide(a.store, audit_mod.caller_of(a.store, a.as_user), a.id, a.action, a.note,
-               datetime.now(UTC))
+    caller = audit_mod.caller_of(a.store, a.as_user)
+    _settle(a.store, caller)
+    d = decide(a.store, caller, a.id, a.action, a.note, datetime.now(UTC))
     print(f"{_DONE[a.action]} {d.proposal_id}{' (self-approved)' if d.self_approved else ''}")
     if a.action != "reject":
         print("no build has changed: run `adr curate apply` to apply the approved proposals")
     return 0
+
+
+def _apply(a: argparse.Namespace) -> int:
+    from adr_store import cli, tools  # `cli` imports this module
+
+    caller = audit_mod.caller_of(a.store, a.as_user)
+    require_steward(a.store, caller)
+    seen = {e.pid for e in proposals.entries(a.store, caller)}
+    gold = cli.apply_gold(a.store, corpus_of(a.store), a.units_gold, a.graph_gold, a.golden,
+                          a.as_of or date.today())
+    try:
+        r = apply_set(a.store, **gold, emb=tools.make_embedding_cache(), dry_run=a.dry_run)
+    except ValueError as e:
+        raise CurationError(str(e)) from e
+    shown = [o for o in r.orphans if o.pid in seen]
+    if a.json:
+        print(json.dumps(asdict(r) | {
+            "refused": r.refused, "dry_run": a.dry_run, "orphans": [asdict(o) for o in shown],
+            "orphans_not_shown": len(r.orphans) - len(shown)}, indent=2))
+    else:
+        _print_apply(r, shown, a.dry_run)
+    return cli.EXIT_CONFORMANCE if r.refused else 0
+
+
+def _print_apply(r: ApplyResult, shown: list[Orphan], dry_run: bool) -> None:
+    def ids(i: Ids) -> str:
+        return ", ".join(f"{what} {id_[:12] if id_ else 'none'}" for what, id_ in (
+            ("decision set", i.curation), ("units", i.units), ("graph", i.graph)))
+
+    if r.refused:
+        what = "would be refused" if dry_run else "refused, nothing was moved"
+    elif r.moved:
+        what = "withdrawn" if r.after.curation is None else "applied"
+    elif r.before == r.after:
+        what = "unchanged"
+    else:
+        what = "would be withdrawn" if r.after.curation is None else "would be applied"
+    print(f"{what}: {ids(r.after)}")
+    print(f"  was: {ids(r.before)}")
+    for title, found in (("flip(s) of units", r.unit_flips),
+                         ("flip(s) of the graph", r.graph_flips),
+                         ("dev item(s) that lose their evidence", r.retrieval_lost)):
+        print(f"  {len(found)} {title}"
+              + (f": {', '.join(escaped(i) for i in found)}" if found else ""))
+    print(f"  {len(r.orphans)} orphan(s), decisions that could not be applied")
+    for o in shown:
+        print(f"    {o.pid[:12]}  {escaped(o.reason)}")
+    if more := len(r.orphans) - len(shown):
+        print(f"    {more} more, of proposals that you do not see")
+    for note in r.notes:
+        print(f"  note: {escaped(note)}")
 
 
 def _list(a: argparse.Namespace) -> int:

@@ -14,13 +14,19 @@ commands to run, in order, each in backquotes, which stand nowhere else in it. I
 is the store's directory, ID the id that the build before it printed, DIR a golden set and STEWARD
 who decides. No gate replaces a HEAD that names a build it cannot load, and no build replaces a
 file that holds other bytes than it writes, so both are moved away first. When parts that a build
-reads are reported too, the repair says that they come first."""
+reads are reported too, the repair says that they come first.
+
+`adr curate apply` repairs the curation state and the builds of a decision set, from the approved
+decisions and the base, the uncurated builds that the set is applied to; damaged files it moves
+aside itself. The builds of units and graph read the curation state, so beside a damaged one they
+are left to apply when the base is there. When the base is gone with the units, the state is moved
+away too, and the decisions are applied again to new units (`_Reading.beside_damage`)."""
 
 from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +49,7 @@ from adr_store.curation.state import (
     headless,
     load_set,
     read_state,
+    start,
 )
 from adr_store.graph.overlay import GRAPH_DIR, GraphManifest, load_graph_manifest
 from adr_store.records import _HEX64
@@ -56,13 +63,13 @@ from adr_store.units.overlay import UNITS_DIR, UnitsManifest
 
 # what the build of a part reads, in the order in which the parts are repaired
 _READS = {"tables": ("applicability",), "units": ("applicability", "tables"),
-          "graph": ("applicability", "tables", "units", "index")}
-_APPLY = ("adr curate apply --store STORE --as STEWARD",)
+          "graph": ("applicability", "tables", "units", "index"),
+          "curation": ("applicability", "tables", "units", "index", "graph")}
 _DERIVE = ("adr applicability derive --store STORE",)
 # the corpora with a golden set for the gate of a part: for units those of `adr units gate --gold`
 # (gov-rules, gov-procedures, bench-procedures), for graphs the names of the sets
 UNIT_GOLD = ("gov", "bench")
-_GRAPH_GOLD = {"gov": " --gold gov-graph", "research": " --gold research-graph"}
+GRAPH_GOLD = {"gov": "gov-graph", "research": "research-graph"}
 _NOT_COMPARED = "the new build is then promoted without a comparison with the old one"
 _TABLES_OF = ("gov", "research")        # the corpora that `adr tables build` can build
 
@@ -91,6 +98,7 @@ class _Repair:
     commands: tuple[str, ...] = ()
     note: str = ""
     builds: str = ""        # the part that the commands build
+    after: str = ""         # the one part to repair first, when not those of `_READS`
     write: str = ""         # what to write into the store's HEAD, for which there is no command
 
     def text(self, store_path: Path) -> str:
@@ -102,6 +110,8 @@ class _Repair:
             steps.append(f"write into `HEAD` {self.write}")
         if self.commands:
             steps.append("run " + ", then ".join(f"`{c}`" for c in self.commands))
+        if not steps:
+            return self.note
         return ", then ".join(steps) + (f" ({self.note})" if self.note else "")
 
 
@@ -126,12 +136,17 @@ class _Reading:
     path: Path
     snapshot: str
     faults: list[_Fault] = field(default_factory=list)
+    known_set: bool = True      # the curation state is sound
 
     def findings(self) -> list[Finding]:
-        reported = {f.part for f in self.faults}
+        if not self.known_set:
+            self.beside_damage()
         out = []
         for f in self.faults:
-            first = [p for p in _READS.get(f.repair.builds, ()) if p in reported]
+            first = [p for p in _READS.get(f.repair.builds, ()) if any(
+                g.part == p and self.goes_before(g, f) for g in self.faults)]
+            if f.repair.after:
+                first = [f.repair.after]
             after = f"after the repair of {_and(first)}, " if first else ""
             out.append(finding(
                 "stale_part", {"part": f.part, "expected": f.expected, "found": f.found},
@@ -149,13 +164,64 @@ class _Reading:
             why = reason(why, self.path)
         self.stale(part, "HEAD", None, found, f"what is in use is damaged ({why})", repair)
 
+    def goes_before(self, g: _Fault, f: _Fault) -> bool:
+        """Whether the repair of `g`, whose part that of `f` reads, comes first. `adr curate apply`
+        waits for no part that it builds itself, nor for one that waits for it."""
+        if f.repair.builds != "curation":
+            return True
+        applied = {h.part for h in self.faults if h.repair.builds == "curation"}
+        return g.repair.builds != "curation" and g.repair.after != "curation" and not (
+            g.part == "graph" and "units" in applied)
+
+    def beside_damage(self) -> None:
+        """Change the repairs that build units or graph, since the curation state that such a build
+        reads is damaged. With a base that loads, `adr curate apply` comes first, and builds what is
+        damaged. Without one, units that are damaged too are built as if nothing had been decided:
+        what is left of the state is moved away for that."""
+        s = start(self.path)
+        based = s.base is not None and s.base.snapshot == self.snapshot and _loads(
+            self.path, s.base.units)
+        lost = not based and any(f.repair.builds == "units" for f in self.faults)
+        state = tuple(p for n in ("HEAD", "base.json", "journal.json")
+                      if (p := self.path / CURATION_DIR / n).exists())
+        for k, f in enumerate(self.faults):
+            r = f.repair
+            if r.builds not in ("units", "graph"):
+                continue
+            if lost:
+                if r.builds == "units":
+                    r, state = replace(r, away=(*state, *r.away)), ()
+            elif not based or f.of == "HEAD" or (f.of, f.expected) == (r.builds, None):
+                head = self.path / r.builds / "HEAD"        # it is damaged, or gone
+                r = _Repair(r.away or ((head,) if head.exists() else ()), (),
+                            "the repair of curation builds it again", builds=r.builds)
+            else:
+                r = replace(r, after="curation")
+            self.faults[k] = replace(f, repair=r)
+
+    def apply(self, away: tuple[Path, ...] = ()) -> _Repair:
+        """`adr curate apply`, with the golden sets that the corpus has."""
+        corpus = corpus_of(self.path)
+        command, note = "adr curate apply --store STORE --as STEWARD", ""
+        if corpus is None:
+            note = ("with --units-gold, --graph-gold and --golden for the golden sets that the "
+                    "corpus has")
+        if corpus in UNIT_GOLD:
+            command += " --units-gold DIR"
+            note = "the gold cases need a current ACL snapshot (adr acl sync)"
+        if corpus in GRAPH_GOLD:
+            command += f" --graph-gold {GRAPH_GOLD[corpus]}"
+        if corpus == "gov":
+            command += " --golden FILE"
+        return _Repair(away, (command,), note, builds="curation")
+
     # -- the parts
 
     def read(self) -> None:
         tables_id, units_id, graph_id, curation_id = (
             head_text(self.path / d / "HEAD") for d in (TABLES_DIR, UNITS_DIR, GRAPH_DIR,
                                                     CURATION_DIR))
-        known_set, in_force = True, None        # the decision set in force for the snapshot
+        in_force = None         # the decision set in force for the snapshot
         try:
             ids, base = read_state(self.path)
             # it gives None for a HEAD that is absent and for one that names nothing
@@ -174,10 +240,10 @@ class _Reading:
                     self.stale("curation", "snapshot", self.snapshot, base.snapshot,
                                f"the decisions were applied to snapshot {_short(base.snapshot)} "
                                f"and are not in force, the store is at {_short(self.snapshot)}",
-                               _Repair(commands=_APPLY))
+                               self.apply())
         except CurationStateError as e:
-            known_set = False
-            self.damaged("curation", curation_id, e, _Repair(commands=_APPLY))
+            self.known_set = False
+            self.damaged("curation", curation_id, e, self.apply())
 
         tables, tables_known = self.build("tables", tables_id, tables_overlay.load_manifest)
         units, units_known = self.build("units", units_id, units_overlay.load_units_manifest)
@@ -187,7 +253,7 @@ class _Reading:
             if tables_known and not (units.tables_id is None and tables is not None
                                      and tables.corpus != units.corpus):
                 self.built_on("units", units, "tables", tables_id, units.tables_id)
-            if known_set:
+            if self.known_set:
                 self.built_on("units", units, "decision set", in_force, set_of(units))
                 self.overlay(units)
         else:
@@ -197,7 +263,7 @@ class _Reading:
                 self.built_on("graph", graph, "units", units_id, graph.units_id)
             if tables_known:
                 self.built_on("graph", graph, "tables", tables_id, graph.tables_id)
-            if known_set:
+            if self.known_set:
                 self.built_on("graph", graph, "decision set", in_force, set_of(graph))
         self.index()
 
@@ -225,7 +291,7 @@ class _Reading:
         if expected == found:
             return
         if of == "decision set":
-            repair = _Repair(commands=_APPLY)
+            repair = self.apply()
         elif expected is None and found is not None and (of != "tables" or m.corpus in _TABLES_OF):
             # its HEAD is gone: `part` may be right
             repair = self.build_first(of, found)
@@ -244,7 +310,7 @@ class _Reading:
             units = handles.units_manifest(self.path, m.units_id)
             runs = units is not None and units.snapshot == m.snapshot
         note = ""
-        if not runs or (part == "graph" and m.corpus not in _GRAPH_GOLD):
+        if not runs or (part == "graph" and m.corpus not in GRAPH_GOLD):
             note = _NOT_COMPARED
         elif part == "units":
             note = "the gate needs a current ACL snapshot (adr acl sync)"
@@ -293,7 +359,7 @@ class _Reading:
             except CurationStateError as e:     # which overlay is theirs is not known then
                 self.stale("curation", "set", set_, None,
                            f"the units in use are of decision set {_short(set_)}, which cannot be "
-                           f"read ({reason(e, self.path)})", _Repair(commands=_APPLY))
+                           f"read ({reason(e, self.path)})", self.apply())
                 return
         try:
             overlay_of(self.path, units)
@@ -311,7 +377,7 @@ class _Reading:
                    f"the units in use were built with the overlay {_short(units.applicability)}, "
                    f"and {path.relative_to(self.path)} is "
                    f"{_short(found) if found else 'unreadable' if away else 'missing'}",
-                   _Repair(away, _APPLY) if curated else _Repair(
+                   self.apply(away) if curated else _Repair(
                        away, _DERIVE, "if the units still name another one after that, "
                        "build them again"))
 
@@ -366,7 +432,7 @@ def _commands(part: str, m: Any, *, first: bool) -> tuple[str, str]:
                          if m is not None and m.passes else ""),
                 f"adr units gate {promote}{'' if first else ' --gold DIR'} --max-flips 0")
     return build, f"adr graph promote {promote}" + (
-        "" if first else _GRAPH_GOLD.get(m.corpus, ""))
+        f" --gold {GRAPH_GOLD[m.corpus]}" if not first and m.corpus in GRAPH_GOLD else "")
 
 
 def _index_command(rec: dict) -> tuple[tuple[str], str]:
@@ -428,6 +494,24 @@ def _sha256(path: Path) -> str | None:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
         return None
+
+
+def corpus_of(store_path: Path) -> str | None:
+    """The corpus of the store, from the first of its manifests that can be read."""
+    s = start(store_path)
+    for part, id_ in (("units", s.ids.units), ("units", s.base and s.base.units),
+                      ("tables", head_text(store_path / TABLES_DIR / "HEAD"))):
+        if id_ and re.fullmatch(_HEX64, id_) and (m := _manifest(store_path, part, id_)):
+            return m.corpus
+    return None
+
+
+def _loads(store_path: Path, units_id: str) -> bool:
+    try:
+        units_overlay.load_units_manifest(store_path, units_id)
+    except UNREADABLE:
+        return False
+    return True
 
 
 def _manifest(store_path: Path, part: str, id_: str) -> Any:

@@ -24,7 +24,8 @@ calls `_set_graph_head`).
 of a concept node of the build. A build made without pages (`BuiltGraph.pages` None, as before
 the pages layer) has no such file and no `pages` key in its manifest, so a manifest written
 before pages existed still loads, with no pages. Likewise `curation` is a key only of a build
-whose units a decision set was applied to (Phase 6 spec §8).
+whose units a decision set was applied to (Phase 6 spec §8); it names the set and the parent, the
+uncurated graph that the set was applied to.
 """
 
 from __future__ import annotations
@@ -102,6 +103,7 @@ class BuiltGraph:
     dedup_id: str | None = None
     code_version: str = CODE_VERSION
     pages: list[Page] | None = None     # the build's pages (`pages.py`); None: none written
+    curation: str | None = None         # the decision set of the units; the parent is the base
 
 
 @dataclass(frozen=True)
@@ -237,7 +239,8 @@ def write_graph(store_path: Path, built: BuiltGraph,
         history=history, lexicon=lexicon, pages=pages,
         counts={"nodes": len(nodes), "edges": len(seen), "history": len(kept),
                 "shards": len(shards), "cross": len(cross), "labels": len(lex),
-                **({"pages": pages.rows} if pages is not None else {})})
+                **({"pages": pages.rows} if pages is not None else {})},
+        curation=None if built.curation is None else CurationRef(id=built.curation, base=parent))
     mdata = _manifest_bytes(manifest)
     graph_id = _sha256(mdata)
     directory = _build_dir(store_path, graph_id)

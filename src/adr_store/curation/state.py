@@ -24,7 +24,13 @@ Every move has its own token, on disk in `MOVE` before its first HEAD, so a read
 moves ran while it read even when they left the files as they were (`read_state`). An undo leaves
 the undone move's token there: putting the earlier one back would hide the move. `move` and
 `recover` run one at a time, each waiting for the other's lock; readers take no lock. The units and
-graph gates also move their own HEAD, one file, without journal, token or lock.
+graph gates move their HEAD by `move` too (`gate_start`, `gate_move`), except in a store without
+`curation/`, where they write that one file, without journal, token or lock.
+
+What moves a HEAD first reads the state (`start`), then works for minutes on what it read. `move`
+gets that `Start` and compares it with the files under the lock: when anything changed meanwhile it
+refuses. A `Start` can also be of a damaged state. A move from one replaces the damaged files and
+keeps them beside the new ones, as `<name>.damaged-<n>`.
 
 `applicability.py`, `handles.py` and the units and graph builds import this module, so it imports
 nothing of the store but `store` and `curation.model`, and checks a build by its manifest's hash
@@ -47,9 +53,9 @@ from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
 
-from adr_store.curation.model import DecisionSet, canonical, curation_id, json_bytes
+from adr_store.curation.model import CurationRef, DecisionSet, canonical, curation_id, json_bytes
 from adr_store.records import _HEX64
-from adr_store.store import StoreError, _write_once, write_atomic
+from adr_store.store import Store, StoreError, _write_once, write_atomic
 
 CURATION_DIR = "curation"
 _TRIES = 20
@@ -85,6 +91,23 @@ class _Journal:
 _BASE = TypeAdapter(Base)
 _JOURNAL = TypeAdapter(_Journal)
 _SET = TypeAdapter(DecisionSet)
+
+
+@dataclass(frozen=True)
+class Start:
+    """What the state was when a command began. `ids` and `base` are what its files say, None for
+    what a damaged one should have said."""
+
+    ids: Ids
+    base: Base | None
+    damaged: tuple[Path, ...]       # files of the state itself that say nothing
+    unfinished: bool                # a move was stopped, or is running
+    files: tuple[tuple[Path, bytes | bool | None], ...]     # as `_raw` gives them
+
+    @property
+    def sound(self) -> bool:
+        """Whether readers can be served from it; a set and its base belong together."""
+        return not self.damaged and (self.ids.curation is None) == (self.base is None)
 
 
 class CurationStateError(StoreError):
@@ -136,6 +159,31 @@ def sync_path(path: Path) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _raw(path: Path) -> bytes | bool | None:
+    """The bytes of the file; None: there is none; False: it cannot be read."""
+    try:
+        return read_bytes(path)
+    except CurationStateError:
+        return False
+
+
+def _aside(path: Path) -> Path:
+    """Move a damaged file or directory to a free name beside it, `<name>.damaged-<n>`."""
+    n = 1
+    while (to := path.with_name(f"{path.name}.damaged-{n}")).exists():
+        n += 1
+    os.rename(path, to)
+    sync_path(path.parent)
+    return to
+
+
+def set_aside(store_path: Path, path: Path) -> Path:
+    """`path`, a damaged file of the curation layer, moved out of the way of a new one; its new
+    name."""
+    with writing(store_path):
+        return _aside(path)
 
 
 def _remove(path: Path) -> None:
@@ -249,10 +297,10 @@ def read_state(store_path: Path) -> tuple[Ids, Base | None]:
     That is so when there was no journal just before it and the move token is the same after it as
     at the start: a move that changed a file during the reading wrote its journal, and then its
     new token, after that journal check. Two equal readings alone do not show it, since several
-    moves can leave the same mix twice; they are compared because the units and graph gates move
-    a HEAD without a journal. A HEAD's text is given as it stands (a units or graph HEAD that
-    names nothing is for its loader to refuse), except that a damaged `curation/HEAD` is refused
-    here."""
+    moves can leave the same mix twice; they are compared because in a store without
+    `curation/` the units and graph gates move a HEAD without a journal. A HEAD's text is given as
+    it stands (a units or graph HEAD that names nothing is for its loader to refuse), except that a
+    damaged `curation/HEAD` is refused here."""
     for _ in range(_TRIES):
         if j := _read_journal(store_path):
             return j.old, j.old_base
@@ -336,6 +384,13 @@ def _absent(store_path: Path, ids: Ids) -> list[str]:
         re.fullmatch(_HEX64, id_) and any(_hashes_to(p, id_) for p in found[part](id_)))]
 
 
+def _moved(ids: Ids, old: Ids | None) -> Ids:
+    """`ids` without the parts that are those of `old`: a move leaves these as they are, so it does
+    not ask whether they are whole."""
+    return ids if old is None else Ids(**{
+        part: None if id_ == getattr(old, part) else id_ for part, id_ in asdict(ids).items()})
+
+
 @contextmanager
 def writing(store_path: Path, lock_name: str = "lock") -> Iterator[None]:
     """Hold a lock of the store's `curation/` directory (default: that of `move` and `recover`),
@@ -347,48 +402,155 @@ def writing(store_path: Path, lock_name: str = "lock") -> Iterator[None]:
         yield
 
 
-def _settle(store_path: Path, token: str, ids: Ids, base: Base | None) -> None:
+def _fit(path: Path, data: bytes | bool | None, type_: TypeAdapter | None) -> bool:
+    """Whether a file of the curation state that holds `data` (`_raw`) is absent or says what it
+    should (`type_` None: a HEAD)."""
+    if not isinstance(data, bytes):
+        return data is None
+    if type_ is None:
+        return re.fullmatch(_HEX64, data.decode("utf-8", "replace").strip()) is not None
+    try:
+        _parse(path, type_, data)
+    except CurationStateError:
+        return False
+    return True
+
+
+def _damaged(store_path: Path, data: dict[Path, bytes | bool | None]) -> list[Path]:
+    """The files of the curation state that are damaged, as their contents `data` say."""
+    head, *_, base = _state_paths(store_path)
+    move = _move_path(store_path)
+    return [move] * (data[move] is False) + [p for p, type_ in (
+        (head, None), (base, _BASE), (_journal_path(store_path), _JOURNAL))
+        if not _fit(p, data[p], type_)]
+
+
+def _settle(store_path: Path, token: str, ids: Ids, base: Base | None) -> list[Path]:
     """With the journal in place: write the move's token, the HEADs and the base, then delete the
-    journal."""
+    journal. Damaged files of the state are kept; their new names."""
+    head, *_, file = _state_paths(store_path)
+    kept = [_aside(p) for p in _damaged(store_path, {p: _raw(p) for p in (
+        _move_path(store_path), _journal_path(store_path), head, file)})]
     _put(_move_path(store_path), f"{token}\n".encode())
     heads = [None if i is None else f"{i}\n".encode() for i in (ids.curation, ids.units, ids.graph)]
     data = [*heads, None if base is None else json_bytes(asdict(base))]
     for path, content in zip(_state_paths(store_path), data, strict=True):
+        if content is None and not (_build_head(path) or b"").strip() and path.exists():
+            continue        # a units or graph HEAD that names nothing, for `adr audit` to report
         _put(path, content)
     _put(_journal_path(store_path), None)
+    return kept
 
 
-def move(store_path: Path, new: Ids, base: Base | None) -> None:
+def start(store_path: Path) -> Start:
+    """The state as it is, whatever is damaged (`Start`). When a move runs during the reading the
+    files may be of two states; `move` then refuses, since the token changed."""
+    s = Path(store_path)
+    head, units, graph, base = _state_paths(s)
+    files = tuple((p, _raw(p)) for p in (_move_path(s), _journal_path(s), head, units, graph, base,
+                                         s / "tables" / "HEAD", s / "HEAD"))
+    data = dict(files)
+    damaged = tuple(_damaged(s, data))
+    if data[_journal_path(s)] is not None and _journal_path(s) not in damaged:
+        j = _JOURNAL.validate_json(data[_journal_path(s)])
+        return Start(j.old, j.old_base, damaged, True, files)
+
+    def text(path: Path) -> str | None:
+        content = data[path]
+        return None if path in damaged or not content else (
+            content.decode("utf-8", "replace").strip() or None)
+
+    return Start(Ids(text(head), text(units), text(graph)),
+                 None if base in damaged or data[base] is None else _BASE.validate_json(data[base]),
+                 damaged, False, files)
+
+
+def move(store_path: Path, new: Ids, base: Base | None, *, start: Start | None = None
+         ) -> tuple[Path, ...]:
     """Move the three HEADs and the base together; an id (or base) of None deletes its file.
     Waits for another `move` or `recover` to end. Refused, with nothing changed, when a decision
-    set has no base or a base no set (`serving` would refuse either), when a manifest `new` names is
-    missing or altered, or when an earlier move is unfinished (`recover` first)."""
+    set has no base or a base no set (`serving` would refuse either), when a manifest that it moves
+    to is missing or altered, or when an earlier move is unfinished (`recover` first).
+
+    With `start`, the state that `new` was made from, it is refused too when any file of the state
+    changed since, or the HEAD of the store or its tables. Such a move can start from a damaged
+    state; it returns the names that the damaged files got."""
     if new.curation is not None and base is None:
         raise CurationStateError(f"{store_path}: a decision set needs the base it was applied to")
     if new.curation is None and base is not None:
         raise CurationStateError(f"{store_path}: a base is that of a decision set, and none is "
                                  f"given")
-    if absent := _absent(store_path, new):
-        raise CurationStateError(f"{store_path}: missing or altered manifest: "
-                                 f"{', '.join(absent)}")
     with writing(store_path):
-        if _read_journal(store_path):
+        if start is not None and (changed := [
+                p for p, content in start.files if _raw(p) != content]):
+            raise CurationStateError(
+                f"{store_path}: {changed[0].relative_to(store_path)} changed since the command "
+                f"began; nothing was moved: run the command again")
+        journal = _journal_path(store_path)
+        if (start is None or journal not in start.damaged) and _read_journal(store_path):
             raise CurationStateError(f"{store_path}: an earlier move is unfinished; recover it "
                                      f"first")
-        for head in _state_paths(store_path)[1:3]:
-            read_bytes(head)  # an unreadable one is refused: the journal must name what it held
-        old, old_base = read_state(store_path)
+        if absent := _absent(store_path, new if start is None else _moved(new, start.ids)):
+            raise CurationStateError(f"{store_path}: missing or altered manifest: "
+                                     f"{', '.join(absent)}")
+        for head, id_ in zip(_state_paths(store_path)[1:3], (new.units, new.graph), strict=True):
+            if start is None or id_ is not None:
+                read_bytes(head)  # an unreadable one is refused: it cannot be replaced
+        if start is None:
+            old, old_base = read_state(store_path)
+        elif start.sound:
+            old, old_base = start.ids, start.base
+        else:       # there is nothing whole to serve, or to return to
+            old, old_base = new, base
         j = _Journal(uuid.uuid4().hex, old, new, old_base, base)
-        path = _journal_path(store_path)
-        part = path.with_name(f"{path.name}.part")
+        part = journal.with_name(f"{journal.name}.part")
         # on disk before it has its name: a journal is never half written, not even by a power
         # failure
         write_atomic(part, json_bytes(asdict(j)))
         sync_path(part)
-        os.replace(part, path)
-        sync_path(path.parent)
+        kept = [_aside(journal)] if start is not None and journal in start.damaged else []
+        os.replace(part, journal)
+        sync_path(journal.parent)
         sync_path(Path(store_path))  # `curation/` itself may be new
-        _settle(store_path, j.token, new, base)
+        return tuple(kept + _settle(store_path, j.token, new, base))
+
+
+def gate_start(store_path: Path, candidate: str, of: CurationRef | None, snapshot: str
+               ) -> Start | None:
+    """The state from which a gate moves the HEAD of a part to `candidate`, a build of `snapshot`
+    whose manifest says `of`; None in a store without `curation/`, for a derived candidate: the gate
+    then writes that one file. Refused (CurationStateError) when the candidate is not a build of the
+    decision set in force for the store's snapshot, or of none when there is none: only `adr curate
+    apply` changes which decisions are in force."""
+    if of is None and not _dir(store_path).is_dir():
+        return None
+    s = start(store_path)
+    if s.unfinished:
+        raise CurationStateError(f"{store_path}: an earlier move is unfinished; recover it first")
+    if not s.sound:
+        raise CurationStateError(f"{store_path}: the curation state is damaged, so the decision "
+                                 f"set in force is not known; `adr audit` says how to repair it "
+                                 f"(`adr curate apply`)")
+    at = Store.open(store_path).snapshot_id
+    wanted = None if s.base is None or s.base.snapshot != at else s.ids.curation
+    if (None if of is None else of.id) != wanted or of is not None and snapshot != at:
+        raise CurationStateError(
+            f"{candidate[:12]} is a build "
+            f"{'without decisions' if of is None else f'of decision set {of.id[:12]}'} for "
+            f"snapshot {snapshot[:12]}, and in force for the store's snapshot {at[:12]} is "
+            f"{'none' if wanted is None else f'decision set {wanted[:12]}'}; HEAD is unchanged "
+            f"(only `adr curate apply` changes the decisions in force)")
+    return s
+
+
+def gate_move(store_path: Path, part: Literal["units", "graph"], candidate: str,
+              of: CurationRef | None, s: Start) -> None:
+    """Move the HEAD of `part` to a candidate that a gate passed, from its `gate_start`; what a
+    curated candidate was made from becomes the base of that part."""
+    new = replace(s.ids, **{part: candidate})
+    base = s.base if of is None or s.base is None else replace(s.base, **{part: of.base})
+    if (new, base) != (s.ids, s.base):
+        move(store_path, new, base, start=s)
 
 
 def recover(store_path: Path) -> Literal["none", "finished", "undone"]:
@@ -401,7 +563,7 @@ def recover(store_path: Path) -> Literal["none", "finished", "undone"]:
         j = _read_journal(store_path)
         if j is None:
             return "none"
-        if _absent(store_path, j.new):
+        if _absent(store_path, _moved(j.new, j.old)):
             _settle(store_path, j.token, j.old, j.old_base)
             return "undone"
         _settle(store_path, j.token, j.new, j.new_base)

@@ -1,4 +1,5 @@
-"""The graph merge gate (Phase 5 spec §5.4, §13.3, criterion T6): the only code that moves
+"""The graph merge gate (Phase 5 spec §5.4, §13.3, criterion T6): with `adr curate apply`, which
+asks the same question of a curated build (`evaluate_graph`), the only code that moves
 `<store>/graph/HEAD`.
 
 Each dev case (a `gov-graph` or `research-graph` item, `adr_eval.golden.graph.GraphItem`) is
@@ -27,16 +28,20 @@ cases are never run.
 - **Nothing else is written**: the gate's tools log nothing (`Tools` would append to the
   store's `log/retrieval.jsonl`), and HEAD moves by `overlay._set_graph_head` (temporary file
   and rename). Like the tables and units gates, the gate takes no lock.
+- **A store with `curation/`** (Phase 6 spec §8): as in the units gate, the candidate must be a
+  build of the decision set in force, or of none (CurationStateError), and HEAD moves by a joint
+  move under its lock (`curation.state.move`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from adr_store import handles
+from adr_store.curation.model import set_of
+from adr_store.curation.state import Ids, gate_move, gate_start
 from adr_store.graph.model import GraphError
 from adr_store.graph.overlay import (
     CODE_VERSION,
@@ -118,7 +123,9 @@ def _pin(store_path: Path, graph_id: str, m: GraphManifest) -> dict:
     if m.units_id is not None and handles.units_manifest(store_path, m.units_id) is None:
         raise GraphError(f"graph {graph_id[:12]} cannot be pinned: its units "
                          f"{m.units_id[:12]} do not load; graph/HEAD is unchanged")
-    h = handles.current(store_path, m.snapshot, units=m.units_id, graph=graph_id).model_dump()
+    # `ids`: a candidate can be of a decision set that is not in force yet
+    h = handles.current(store_path, m.snapshot, units=m.units_id, graph=graph_id,
+                        ids=Ids(set_of(m), m.units_id, graph_id)).model_dump()
     try:
         handles.resolve(store_path, h)
     except ToolError as e:
@@ -138,10 +145,9 @@ def _exact(tools: Tools, item: GraphItem) -> bool:
     return got == {answer_key(item.answer_type, g) for g in item.gold_ids}
 
 
-def _checked(store_path: Path, candidate: str, cases: list[GraphCase], max_flips: int,
-             units_id: Callable[[], str | None]) -> GraphManifest:
-    """The candidate's manifest, the arguments and the candidate checked. `units_id` gives the
-    units that it must be built on, and is read when that is checked."""
+def _checked(store_path: Path, candidate: str, cases: list[GraphCase], max_flips: int
+             ) -> GraphManifest:
+    """The candidate's manifest, the arguments and the candidate itself checked."""
     if max_flips < 0:
         raise ValueError(f"max_flips must not be negative, got {max_flips}")
     ids = [c.item_id for c in cases]
@@ -157,7 +163,12 @@ def _checked(store_path: Path, candidate: str, cases: list[GraphCase], max_flips
     if cand.snapshot != snapshot:
         raise GraphError(f"graph {candidate[:12]} is of snapshot {cand.snapshot[:12]}, the "
                          f"store's HEAD is {snapshot[:12]}; graph/HEAD is unchanged")
-    units = units_id()
+    return cand
+
+
+def _check_fits(candidate: str, cand: GraphManifest, units: str | None, cases: list[GraphCase]
+                ) -> None:
+    """Refuse a candidate that is not built on `units`, or not of the corpus of the cases."""
     if cand.units_id is None or cand.units_id != units:
         raise GraphError(f"graph {candidate[:12]} is built on units "
                          f"{(cand.units_id or 'none')[:12]}, the store's units/HEAD is "
@@ -165,7 +176,6 @@ def _checked(store_path: Path, candidate: str, cases: list[GraphCase], max_flips
     if bad := sorted({c.item.corpus for c in cases} - {cand.corpus}):
         raise GraphError(f"graph {candidate[:12]} is of {cand.corpus}, the cases name "
                          f"{', '.join(bad)}; graph/HEAD is unchanged")
-    return cand
 
 
 def _evaluate(store_path: Path, candidate: str, cand: GraphManifest, against: str | None,
@@ -199,7 +209,8 @@ def evaluate_graph(store_path: Path, candidate: str, against: str | None, cases:
     nothing: `promoted` says that it has at most `max_flips` flips, and both `head_before` and
     `head_after` are `against`."""
     store_path = Path(store_path)
-    cand = _checked(store_path, candidate, cases, max_flips, lambda: units_id)
+    cand = _checked(store_path, candidate, cases, max_flips)
+    _check_fits(candidate, cand, units_id, cases)
     return _evaluate(store_path, candidate, cand, against, cases, max_flips)
 
 
@@ -209,8 +220,9 @@ def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_fli
     when it has at most `max_flips` flips (module docstring). GraphError: refused before any
     plan ran, HEAD unchanged."""
     store_path = Path(store_path)
-    cand = _checked(store_path, candidate, cases, max_flips,
-                    lambda: read_units_head(store_path))
+    cand = _checked(store_path, candidate, cases, max_flips)
+    start = gate_start(store_path, candidate, cand.curation, cand.snapshot)
+    _check_fits(candidate, cand, read_units_head(store_path), cases)
     head = read_graph_head(store_path)
     named = _head_file(store_path)
     if head is None and named is not None:
@@ -218,5 +230,8 @@ def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_fli
                          f"graph/HEAD is unchanged")
     r = _evaluate(store_path, candidate, cand, head, cases, max_flips)
     if r.promoted and head != candidate:
-        _set_graph_head(store_path, candidate)
+        if start is None:
+            _set_graph_head(store_path, candidate)
+        else:
+            gate_move(store_path, "graph", candidate, cand.curation, start)
     return replace(r, head_after=read_graph_head(store_path))

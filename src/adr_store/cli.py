@@ -140,6 +140,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path, PurePath
 
 from adr_eval import runner as eval_runner
@@ -1217,6 +1218,15 @@ def _print_units(m: units_overlay.UnitsManifest) -> None:
               f"rejected  {f.sha256[:12]}")
 
 
+def _settle_move(store: Path) -> None:
+    """Settle a joint move of the HEADs that was stopped, before a command that builds from them or
+    moves one, and say so."""
+    from adr_store.curation.apply import settle
+
+    if note := settle(store):
+        print(note, file=sys.stderr)
+
+
 def _units_build(a: argparse.Namespace) -> int:
     """`adr units build`: a candidate units build (units/HEAD does not move). Only a build
     with --with-passes makes a model client (and resolves a profile); the passes read their
@@ -1232,6 +1242,7 @@ def _units_build(a: argparse.Namespace) -> int:
     if "rules" in passes and "rule_card" not in units_build.CORPUS_TYPES[corpus]:
         raise _UsageError(f"--with-passes rules: the rules pass fills rule cards and corpus "
                           f"{corpus!r} has none")
+    _settle_move(a.store)
     meter = None
     try:
         if passes:
@@ -1463,13 +1474,25 @@ def _print_graph_counts(g: graph_overlay.Graph) -> None:
 def _graph_build(a: argparse.Namespace) -> int:
     """`adr graph build`: the graph of units/HEAD (and tables/HEAD) by code, written as a
     candidate whose parent is graph/HEAD; graph/HEAD does not move. With `--since GRAPH_ID`,
-    built incrementally from that build (`graph.incremental`), which is then its parent."""
+    built incrementally from that build (`graph.incremental`), which is then its parent.
+
+    With a decision set in force the units are curated, and the parent is the graph of their base
+    (`curation/base.json`), which is built first when that is one of other units; the gate records
+    it. So no graph has a curated ancestor (Phase 6 spec §8)."""
     from adr_store.graph import incremental
 
+    _settle_move(a.store)
     inputs = graph_build.graph_inputs(a.store)
     head = graph_overlay.read_graph_head(a.store)
-    cost = None
-    if a.since is not None:
+    own = graph_build.without_decisions(a.store, head)
+    if a.since is not None and (inputs.curation is not None or own != head):
+        raise tools.ToolError("--since: the current graph or units are of a decision set, and "
+                              "such a graph is always built whole")
+    cost, new_base = None, False
+    if inputs.curation is not None:
+        parent, new_base = _curated_parent(a.store, inputs)
+        built = graph_build.build_graph(inputs)
+    elif a.since is not None:
         if a.since != head:     # recorded time (P9) and the merge gate compare with HEAD
             raise tools.ToolError(f"--since {a.since[:12]} is not graph/HEAD "
                                   f"({head[:12] if head else 'none'}); an incremental build "
@@ -1477,7 +1500,7 @@ def _graph_build(a: argparse.Namespace) -> int:
         built, cost = incremental.build_incremental(inputs, a.since)
         parent = a.since
     else:
-        built, parent = graph_build.build_graph(inputs), head
+        built, parent = graph_build.build_graph(inputs), own
     graph_id, m = graph_overlay.write_graph(a.store, built, parent)
     if a.json:
         out = {"graph_id": graph_id, "head": head, "manifest": m.model_dump(mode="json")}
@@ -1499,6 +1522,9 @@ def _graph_build(a: argparse.Namespace) -> int:
           f"{parent[:12] if parent else 'none'}; {m.counts['shards']} shard(s); graph/HEAD "
           f"{'is this build' if head == graph_id else head[:12] if head else 'none'} "
           f"(a build never moves it)")
+    if m.curation is not None:
+        print(f"  with decision set {m.curation.id[:12]}; the parent is the graph without "
+              f"decisions{', built now, since there was none of these units' if new_base else ''}")
     if cost is not None:
         print(f"  incremental since {a.since[:12]}: {len(cost.shards_rebuilt)} shard(s) and "
               f"{len(cost.cross_rebuilt)} cross shard(s) rebuilt, {len(cost.docs_processed)} "
@@ -1508,6 +1534,18 @@ def _graph_build(a: argparse.Namespace) -> int:
               f"changed")
     _print_graph_counts(graph_overlay.load_graph(a.store, graph_id))
     return 0
+
+
+def _curated_parent(store: Path, inputs) -> tuple[str, bool]:
+    """The graph that the one of the curated units `inputs` is a child of, and whether it is new."""
+    from adr_store.curation.state import serving_base
+
+    ids, base = serving_base(store, Store.open(store).snapshot_id)
+    if ids.curation != inputs.curation:
+        raise tools.ToolError(f"units/HEAD is of decision set {inputs.curation[:12]}, which is not "
+                              f"the one in force: run `adr curate apply`")
+    units = units_overlay.load_units_manifest(store, inputs.units_id).curation.base
+    return graph_build.base_graph(store, units, base.graph)
 
 
 GRAPH_GOLD = ("gov-graph", "research-graph")
@@ -1533,6 +1571,22 @@ def _graph_gold(name: str, corpus: str) -> list:
     return items
 
 
+def apply_gold(store: Path, corpus: str | None, units: list[Path], graph: list[str],
+               golden: Path | None, as_of: date) -> dict:
+    """The gold arguments of `curation.apply.apply_set`, from the options of `adr curate apply`."""
+    from adr_eval import phase4, phase6
+    from adr_eval.runner import RunError
+    from adr_store.graph.gate import GraphCase
+
+    try:
+        unit_cases = [c for d in units for c in phase4.gold_cases(d)]
+    except (RunError, ValueError) as e:
+        raise tools.ToolError(str(e)) from e
+    return {"unit_cases": unit_cases, "unit_hit": phase4.gate_hit,
+            "graph_cases": [GraphCase(i.item_id, i) for n in graph for i in _graph_gold(n, corpus)],
+            "retrieval": None if golden is None else phase6.retrieval_lost(store, golden, as_of)}
+
+
 def _graph_promote(a: argparse.Namespace) -> int:
     """`adr graph promote`: the graph merge gate (`graph.gate.graph_gate`) on the dev items of
     `--gold` sets or of `--draws` (`golden.graph.draw_items` of the store's corpus, unphrased,
@@ -1543,6 +1597,7 @@ def _graph_promote(a: argparse.Namespace) -> int:
     from adr_eval.golden import graph as graph_golden
     from adr_store.graph.gate import GraphCase, graph_gate
 
+    _settle_move(a.store)
     corpus = graph_overlay.load_graph_manifest(a.store, a.candidate).corpus
     items = []
     if a.draws:
@@ -1758,6 +1813,7 @@ def _units_gate(a: argparse.Namespace) -> int:
     `user:auditor` on the build (`phase4.gate_hit`: every gold provision within the 2,000-token
     budget of `p4-units`, or the gold section among the first five); without one only a first
     promotion (no units/HEAD) can pass."""
+    _settle_move(a.store)
     units_overlay.load_units_manifest(a.store, a.candidate)
     if a.gold:
         from adr_eval import phase4
@@ -2009,8 +2065,9 @@ def _gate_replay(a: argparse.Namespace) -> int:
 
 def _units_pin(a: argparse.Namespace) -> int:
     """`adr units pin --store S`: pin the tuning file's entry in force for the store's
-    units/HEAD, with its dense vectors when its `w` is below 1 (idempotent; spec P42). For a
-    store whose tuning file changed other than by `adr-eval p4-tune`."""
+    units/HEAD, and for the base of curated units, with their dense vectors when its `w` is below 1
+    (idempotent; spec P42). For a store whose tuning file changed other than by
+    `adr-eval p4-tune`."""
     head = units_overlay.read_units_head(a.store)
     if head is None:
         raise tools.ToolError(f"{a.store}: no units/HEAD to pin a tuning for")

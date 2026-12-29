@@ -45,6 +45,7 @@ from adr_store.curation.model import (
     CurationRef,
     DecisionSet,
     Proposal,
+    curation_id,
     json_bytes,
     proposal_id,
     sha256_hex,
@@ -488,6 +489,18 @@ def _derived(store_path: Path, m: UnitsManifest) -> ApplicabilityOverlay | None:
                          f"overlay that the units were built with; run `adr applicability derive`")
     return ApplicabilityOverlay.model_validate_json(
         ap.overlay_path(store_path, m.snapshot).read_bytes())
+
+
+def curated_dates(store_path: Path, base_units_id: str, s: DecisionSet
+                  ) -> tuple[Path, bytes] | None:
+    """The file of the applicability overlay of `s` on the base, and what it must hold; None when
+    the set has none of its own."""
+    m = load_units_manifest(store_path, base_units_id)
+    derived = _derived(store_path, m)
+    dates = None if derived is None else curate_overlay(
+        derived, s, Store.open(store_path, m.snapshot))[0]
+    return None if dates is None else (
+        curated_overlay_path(store_path, m.snapshot, curation_id(s)), canonical_json(dates))
 
 
 def _write_overlay(store_path: Path, curation: str, overlay: ApplicabilityOverlay) -> str:

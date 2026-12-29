@@ -1,5 +1,5 @@
-"""The units merge gate (Phase 4 spec §6.6, criterion T6): the only code that moves
-`<store>/units/HEAD`.
+"""The units merge gate (Phase 4 spec §6.6, criterion T6): with `adr curate apply`, which asks the
+same question of a curated build (`evaluate_units`), the only code that moves `<store>/units/HEAD`.
 
 A candidate build and the current build (HEAD) are each asked `hit(store_path, units_id, case)`
 on every case of a retrieval gold set (rule ids for gov-rules, procedure ids for the procedure
@@ -17,6 +17,10 @@ candidate misses; the candidate becomes HEAD only when it has at most `max_flips
   entry for the candidate's corpus is pinned for the candidate, with its dense vectors when
   its `w` is below 1 (`tools_units.pin_build`; `emb`, default the tools' embedding cache).
   A tuning that cannot be read or pinned refuses the promotion and HEAD does not move.
+- **A store with `curation/`** (Phase 6 spec §8): the candidate must be a build of the decision set
+  in force for the store's snapshot, or of none when there is none (CurationStateError, HEAD
+  unchanged), and HEAD moves by a joint move (`curation.state.move`), which refuses when the state
+  changed during the evaluation and takes the candidate's base into `curation/base.json`.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from adr_store.curation.state import gate_move, gate_start
 from adr_store.units.overlay import (
     UNITS_DIR,
     UnitsError,
@@ -61,18 +66,21 @@ def _head_file(store_path: Path) -> str | None:
 
 
 def pin_promoted(store_path: Path, units_id: str, emb=None) -> str:
-    """Pin the tuning file's entry in force for build `units_id` (module docstring); its
-    `unit_index`. `UnitsError` when the tuning cannot be read or the vectors stored."""
+    """Pin the tuning file's entry in force for build `units_id` (module docstring), and for the
+    base of a curated one, which comes back when its decisions are withdrawn; its `unit_index`.
+    `UnitsError` when the tuning cannot be read or the vectors stored."""
     from adr_store.units import index as units_index
     from adr_store.units.tools_units import pin_build
 
-    corpus = load_units_manifest(store_path, units_id).corpus
+    m = load_units_manifest(store_path, units_id)
     try:
-        entry = units_index.load_tuning(corpus)
+        entry = units_index.load_tuning(m.corpus)
         if entry["w"] < 1 and emb is None:
             from adr_store.tools import make_embedding_cache  # the tools import this module
 
             emb = make_embedding_cache()
+        if m.curation is not None:
+            pin_build(store_path, m.curation.base, entry, emb)
         return pin_build(store_path, units_id, entry, emb)
     except (OSError, ValueError) as e:
         raise UnitsError(f"cannot pin the unit-index tuning for {units_id[:12]}: {e}; HEAD is "
@@ -123,6 +131,7 @@ def units_gate(store_path: Path, candidate: str, cases: list[UnitCase], max_flip
     """Evaluate `candidate` against HEAD on `cases` and move HEAD to it when it has at most
     `max_flips` flips (module docstring)."""
     cand = _checked(store_path, candidate, cases, max_flips)
+    start = gate_start(store_path, candidate, cand.curation, cand.snapshot)
     current = read_units_head(store_path)
     named = _head_file(store_path)
     if current is None and named is not None:
@@ -131,5 +140,8 @@ def units_gate(store_path: Path, candidate: str, cases: list[UnitCase], max_flip
     r = _evaluate(store_path, candidate, cand, current, cases, max_flips, hit, False)
     if r.promoted:
         pin_promoted(store_path, candidate, emb)
-        _set_units_head(store_path, candidate)
+        if start is None:
+            _set_units_head(store_path, candidate)
+        else:
+            gate_move(store_path, "units", candidate, cand.curation, start)
     return r
