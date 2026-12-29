@@ -1246,8 +1246,9 @@ def _units_build(a: argparse.Namespace) -> int:
     m = units_overlay.load_units_manifest(a.store, res.units_id)
     head = units_overlay.read_units_head(a.store)
     if a.json:
+        more = {} if m.curation is None else {"orphans": [vars(o) for o in res.orphans]}
         print(json.dumps({"units_id": res.units_id, "manifest_path": str(res.manifest_path),
-                          "head": head, "manifest": m.model_dump(mode="json")}, indent=2,
+                          "head": head, "manifest": m.model_dump(mode="json"), **more}, indent=2,
                          ensure_ascii=False))
         return 0
     print(res.units_id)
@@ -1256,6 +1257,11 @@ def _units_build(a: argparse.Namespace) -> int:
           f"{sum(f.rejected for f in m.units)} rejected; tables "
           f"{m.tables_id[:12] if m.tables_id else 'none'}; HEAD "
           f"{'is this build' if head == res.units_id else head[:12] if head else 'none'}")
+    if m.curation is not None:
+        print(f"decision set {m.curation.id[:12]} applied to the uncurated build "
+              f"{m.curation.base[:12]}; {len(res.orphans)} proposal(s) could not be applied")
+        for o in res.orphans:
+            print(f"  {o.pid[:12]}  {o.reason}")
     _print_units(m)
     if head != res.units_id:
         print(f"  not current until promoted: adr units gate --store {a.store} --candidate "

@@ -10,6 +10,7 @@ spec §8).
     <store>/curation/MOVE                        the token of the last move; never deleted
     <store>/curation/lock                        held (`flock`) by `move` and `recover`; proposals
                                                  and decisions have a lock of their own
+    <store>/curation/reports/<units_id[:16]>.json   what a curated units build could not apply
     <store>/applicability/<snapshot>/curated-<curation_id[:16]>.json   the curated validity dates
 
 `move` writes the journal, then `MOVE`, `curation/HEAD`, `units/HEAD`, `graph/HEAD` and
@@ -40,6 +41,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -161,6 +163,11 @@ def set_path(store_path: Path, id_: str) -> Path:
     return _dir(store_path) / "sets" / f"{_check_id(id_)}.json"
 
 
+def report_path(store_path: Path, units_id: str) -> Path:
+    """The list of the proposals that a curated units build could not apply."""
+    return _dir(store_path) / "reports" / f"{units_id[:16]}.json"
+
+
 def curated_overlay_path(store_path: Path, snapshot: str, curation_id: str) -> Path:
     """The curated applicability overlay of a decision set, beside the derived one."""
     if not snapshot or Path(snapshot).name != snapshot or snapshot in (".", ".."):
@@ -195,6 +202,24 @@ def load_set(store_path: Path, curation_id: str) -> DecisionSet:
         raise CurationStateError(f"{path}: content hash is not the curation id "
                                  f"{curation_id[:12]}")
     return _parse(path, _SET, data)
+
+
+def ends_documents(store_path: Path, curation_id: str) -> bool:
+    """Whether the decision set holds a `set_end`: it then has an applicability overlay of its own,
+    even when none of them could be applied, and what reads the set needs that file (`overlay_file`
+    in `applicability.py`). CurationStateError as `load_set`."""
+    path = set_path(store_path, curation_id)
+    try:
+        st = path.stat()
+    except OSError:
+        st = None       # `load_set` says why
+    version = None if st is None else (st.st_ino, st.st_mtime_ns, st.st_size)
+    return _ends_documents(Path(store_path), curation_id, version)
+
+
+@lru_cache(maxsize=64)
+def _ends_documents(store_path: Path, curation_id: str, version: tuple | None) -> bool:
+    return any(p.kind == "set_end" for p in load_set(store_path, curation_id).proposals)
 
 
 # -- reading ---------------------------------------------------------------------------------
@@ -248,17 +273,32 @@ def read_state(store_path: Path) -> tuple[Ids, Base | None]:
     raise CurationStateError(f"{store_path}: the HEADs changed during each of {_TRIES} readings")
 
 
+def headless(store_path: Path, base: Base) -> CurationStateError:
+    """The refusal of a base beside no `curation/HEAD`: a set was in force and its name is lost."""
+    head, *_, file = _state_paths(store_path)
+    return CurationStateError(f"{head} is missing: {file.name} names the snapshot "
+                              f"{base.snapshot[:12]} that a decision set was applied to")
+
+
 def serving(store_path: Path, snapshot: str | None = None) -> Ids:
     """The ids every reader uses: one consistent set, also during a move. With `snapshot`, the
     curation id is left out when the set was applied to another snapshot (`in_force`), and a set
-    without the base that says so is refused."""
-    return read_state(store_path)[0] if snapshot is None else serving_base(store_path, snapshot)[0]
+    without the base that says so is refused. So is a base without a set, with or without
+    `snapshot`: the decisions would be left out without a word."""
+    if snapshot is not None:
+        return serving_base(store_path, snapshot)[0]
+    ids, base = read_state(store_path)
+    if ids.curation is None and base is not None:
+        raise headless(store_path, base)
+    return ids
 
 
 def serving_base(store_path: Path, snapshot: str) -> tuple[Ids, Base | None]:
     """`serving(store_path, snapshot)`, and the base of the decision set when one is in force."""
     ids, base = read_state(store_path)
     if ids.curation is None:
+        if base is not None:
+            raise headless(store_path, base)
         return ids, None
     if base is None:
         raise CurationStateError(f"{_state_paths(store_path)[3]} is missing: it names the "
@@ -321,10 +361,13 @@ def _settle(store_path: Path, token: str, ids: Ids, base: Base | None) -> None:
 def move(store_path: Path, new: Ids, base: Base | None) -> None:
     """Move the three HEADs and the base together; an id (or base) of None deletes its file.
     Waits for another `move` or `recover` to end. Refused, with nothing changed, when a decision
-    set has no base (it would be served and yet not be `in_force`), when a manifest `new` names is
+    set has no base or a base no set (`serving` would refuse either), when a manifest `new` names is
     missing or altered, or when an earlier move is unfinished (`recover` first)."""
     if new.curation is not None and base is None:
         raise CurationStateError(f"{store_path}: a decision set needs the base it was applied to")
+    if new.curation is None and base is not None:
+        raise CurationStateError(f"{store_path}: a base is that of a decision set, and none is "
+                                 f"given")
     if absent := _absent(store_path, new):
         raise CurationStateError(f"{store_path}: missing or altered manifest: "
                                  f"{', '.join(absent)}")

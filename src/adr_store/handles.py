@@ -512,7 +512,8 @@ def served(store_path: Path, snapshot: str) -> Ids:
     - `graph`: what `graph/HEAD` names, unchecked (`graph_head`).
 
     CurationStateError when the curation state is damaged, when the set in force does not load,
-    and when the units are of another set than the one in force."""
+    when the units are of another set than the one in force, and when the applicability overlay of
+    that set is missing or another than the one they were built with."""
     ids = serving(store_path, snapshot)
     if ids.curation is not None and not _set_loads(store_path, ids.curation):
         raise CurationStateError(f"{store_path}: the decision set {ids.curation[:12]} that "
@@ -525,6 +526,12 @@ def served(store_path: Path, snapshot: str) -> Ids:
         raise CurationStateError(f"{store_path}: units {ids.units[:12]} are of decision set "
                                  f"{own[:12]}, the one in force is "
                                  f"{(ids.curation or 'none')[:12]}")
+    if own is not None:
+        path = ap.overlay_file(store_path, snapshot, own)
+        if (found := file_sha256(path)) != m.applicability:
+            raise CurationStateError(
+                f"{path} is {'missing' if found is None else found[:12]}: units {ids.units[:12]} "
+                f"were built with the applicability overlay {(m.applicability or 'none')[:12]}")
     return replace(ids, curation=own)
 
 
@@ -763,9 +770,13 @@ def resolve(store_path: Path, handle: Handle | dict | None) -> Resolved:
                  "w": w}
     if handle.curation is not None and not _set_loads(store_path, handle.curation):
         raise unavailable("curation")
-    if handle.applicability is not None and file_sha256(ap.overlay_file(
-            store_path, snap, handle.curation)) != handle.applicability:
-        raise unavailable("applicability")
+    if handle.applicability is not None:
+        try:
+            overlay = file_sha256(ap.overlay_file(store_path, snap, handle.curation))
+        except CurationStateError:      # its set has one of its own, and it is gone
+            overlay = None
+        if overlay != handle.applicability:
+            raise unavailable("applicability")
     if handle.dedup is not None:
         if index is None:
             raise bad("a dedup overlay without an index")

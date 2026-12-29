@@ -25,7 +25,6 @@ from adr_store.curation.checks.common import is_text
 from adr_store.curation.model import (
     Decision,
     DecisionSet,
-    Proposal,
     Stewards,
     canonical,
     read_stewards,
@@ -40,7 +39,7 @@ from adr_store.curation.proposals import (
     log_path,
     timestamp,
 )
-from adr_store.curation.rules import check, label_key
+from adr_store.curation.rules import check, conflict
 from adr_store.curation.shape import CurationError
 from adr_store.curation.state import read_bytes, sync_path, writing
 from adr_store.curation.view import View, open_store, reading
@@ -89,20 +88,6 @@ def require_steward(store_path: Path, caller: Caller) -> Stewards:
     return rules
 
 
-def _changes(p: Proposal) -> set[tuple]:
-    """What the proposal sets: two of one kind that share a member set the same thing. A concept
-    can be given many aliases and a document many units, each its own."""
-    t, c = p.target, p.change
-    target = tuple(t[k] for k in sorted(t) if k != "check")
-    if p.kind == "add_alias":
-        return {(*target, label_key(c["label"]))}
-    if p.kind == "add_unit":
-        return {(*target, c["type"], label_key(c["title"]))}
-    if p.kind == "review":
-        return {(*target, k) for k, v in c.items() if v is not None}
-    return {target}
-
-
 def _no_conflict(e: Entry, visible: list[Entry]) -> None:
     """Refuse an approval that changes what an approved proposal changes. One that the steward
     cannot see does not count, as if it were not there. That can only be a waiver, since a proposal
@@ -113,10 +98,7 @@ def _no_conflict(e: Entry, visible: list[Entry]) -> None:
         q = other.proposal
         if other.status != "approved":
             continue
-        unit = p.target.get("unit_id")
-        retired = unit is not None and unit == q.target.get("unit_id") and "retire" in (
-            p.kind, q.kind)
-        if retired or p.kind == q.kind and _changes(p) & _changes(q):
+        if conflict(p, q):
             raise CurationError(f"{e.pid} changes what the approved proposal {other.pid} "
                                 f"({q.kind}) changes: withdraw that one first")
 

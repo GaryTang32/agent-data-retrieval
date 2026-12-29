@@ -448,8 +448,8 @@ def test_applicability_probes_catch_two_versions_on_one_date(three_b, monkeypatc
     store, _ = three_b
     real = ap.load_overlay
 
-    def planted(store_path, snapshot, overlay_id=None):
-        overlay = real(store_path, snapshot, overlay_id)
+    def planted(store_path, snapshot, overlay_id=None, *, curation=None):
+        overlay = real(store_path, snapshot, overlay_id, curation=curation)
         if overlay is None:
             return None
         chained = sorted((e for e in overlay.records.values()

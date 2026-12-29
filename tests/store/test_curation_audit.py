@@ -110,9 +110,14 @@ def put_in_force(path: Path, proposals: list[cm.Proposal]) -> None:
     """A decision set in force, with the builds of the store as builds of it."""
     old = serving(path)
     c = write_set(path, cm.DecisionSet(format_version="0.1", proposals=proposals))
-    units = cx.curate_units(path, old.units, c, load_units_manifest(path, old.units).applicability)
+    snapshot, overlay = Store.open(path).snapshot_id, load_units_manifest(
+        path, old.units).applicability
+    for p in proposals:
+        if p.kind == "set_end":         # such a set has an overlay of its own
+            overlay = cx.curate_overlay(path, snapshot, c, p.target["doc_id"], **p.change)
+    units = cx.curate_units(path, old.units, c, overlay)
     move(path, Ids(c, units, cx.curate_graph(path, old.graph, units, c)),
-         Base(Store.open(path).snapshot_id, old.units, old.graph))
+         Base(snapshot, old.units, old.graph))
 
 
 # -- the report ------------------------------------------------------------------------------------

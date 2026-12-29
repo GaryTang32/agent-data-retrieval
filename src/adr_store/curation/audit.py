@@ -46,6 +46,7 @@ from adr_store.curation.state import (
     Ids,
     load_set,
     read_state,
+    report_path,
     serving,
 )
 from adr_store.curation.waivers import documents
@@ -201,7 +202,7 @@ def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, snaps
     orphaned: list[str] = []
     if steward:
         try:
-            orphaned = _orphaned(store_path, got.ids)
+            orphaned = orphans_of(store_path, got.ids.units)
         except StoreError as e:
             not_run["orphaned"] = _reason(e, store_path)
     waived = _waived(findings, got.waivers, None if steward else docs)
@@ -312,10 +313,10 @@ def _waived(findings: list[Finding], waivers: list[Proposal], docs: frozenset[st
     return out
 
 
-def _orphaned(store_path: Path, ids: Ids) -> list[str]:
-    """The proposals that the build of the units in use could not apply: the `pid`s of the list
-    in `curation/reports/<units_id[:16]>.json`; none when there is no such file."""
-    path = store_path / CURATION_DIR / "reports" / f"{ids.units[:16]}.json"
+def orphans_of(store_path: Path, units_id: str) -> list[str]:
+    """The proposals that the units build could not apply: the `pid`s of the list in
+    `curation/reports/<units_id[:16]>.json`; none when there is no such file."""
+    path = report_path(store_path, units_id)
     try:
         listed = json.loads(path.read_bytes())
         if not isinstance(listed, list) or not all(

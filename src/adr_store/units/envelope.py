@@ -52,6 +52,7 @@ from adr_store.units.contracts import UNIT_CONTRACT_DIR, UnitType
 COMPILER_VERSION = "units@1"
 GOVERNANCE_PATH = UNIT_CONTRACT_DIR / "governance.json"
 UnitStatus = Literal["validated", "superseded", "retired"]
+RETIRED: UnitStatus = "retired"     # by a decision (Phase 6 spec §7); no derived unit is
 BindingStatus = Literal["proposed", "tested", "analysed", "signed_off", "rejected"]
 UnitNullReason = NullReason | Literal["not_extracted"]
 _SHA12 = re.compile(r"^[0-9a-f]{12}$")
@@ -185,6 +186,10 @@ def meta_sha256(unit: Unit) -> str:
     envelope = unit.model_dump(mode="json", exclude={"body", "hashes"})
     payload = json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8") + b"\n").hexdigest()
+
+
+def is_retired(unit: Unit) -> bool:
+    return unit.applicability.status == RETIRED
 
 
 def _rehashed(unit: Unit) -> Unit:

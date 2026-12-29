@@ -63,8 +63,9 @@ def label_key(label: str) -> str:
 def _is_plain(text: str) -> bool:
     """One line that shows as it is: no control or format character, so none that a terminal obeys,
     that turns the direction of writing or that has no width, and no letter that does not show.
-    Asked of a new proposal only, since the category of a character can differ between versions of
-    Python; one that a version does not know is let through."""
+    The category of a character can differ between versions of Python, and one that a version does
+    not know is let through: a build under a newer one could then leave out, and report, a label
+    that was approved under an older one."""
     return is_line(text) and not any(
         category(ch) in ("Cc", "Cf", "Cs", "Co") or ch in INVISIBLE for ch in text)
 
@@ -214,6 +215,28 @@ def check(view: View, p: Proposal, as_of: date, *, deciding: bool = False) -> No
         _waive(view, p, as_of, deciding)
     else:
         _RULES[p.kind](view, p)
+
+
+def _changes(p: Proposal) -> set[tuple]:
+    """What the proposal sets: two of one kind that share a member set the same thing. A concept
+    can be given many aliases and a document many units, each its own."""
+    t, c = p.target, p.change
+    target = tuple(t[k] for k in sorted(t) if k != "check")
+    if p.kind == "add_alias":
+        return {(*target, label_key(c["label"]))}
+    if p.kind == "add_unit":
+        return {(*target, c["type"], label_key(c["title"]))}
+    if p.kind == "review":
+        return {(*target, k) for k, v in c.items() if v is not None}
+    return {target}
+
+
+def conflict(p: Proposal, q: Proposal) -> bool:
+    """Whether the two change one thing, so that one set cannot hold both."""
+    unit = p.target.get("unit_id")
+    if unit is not None and unit == q.target.get("unit_id") and "retire" in (p.kind, q.kind):
+        return True
+    return p.kind == q.kind and bool(_changes(p) & _changes(q))
 
 
 def answers(view: View, p: Proposal) -> None:

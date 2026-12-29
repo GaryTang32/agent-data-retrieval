@@ -357,7 +357,7 @@ from adr_store.units import tools_units as tu
 from adr_store.units.concepts import _KIND_RANK, _UNIT_ID, scope_contains
 from adr_store.units.contracts import UNIT_TYPES
 from adr_store.units.ecfr import normalise_rule_id
-from adr_store.units.envelope import Unit
+from adr_store.units.envelope import RETIRED, Unit, is_retired
 from adr_store.units.procedures import ProcedureBody
 from adr_store.units.render import render_mermaid, render_skill
 
@@ -449,9 +449,14 @@ def make_reranker() -> CrossEncoderReranker:
 # -- results ------------------------------------------------------------------------------
 
 
+def _fields(items: list[tuple[str, Any]]) -> dict:
+    """A result's fields; those that only a curated unit gives are left out when null."""
+    return {k: v for k, v in items if v is not None or k not in ("curated", "status")}
+
+
 class _Result:
     def to_dict(self) -> dict:
-        return asdict(self)
+        return asdict(self, dict_factory=_fields)
 
 
 @dataclass(frozen=True)
@@ -661,6 +666,7 @@ class Sense(_Result):
     doc_id: str
     start: int  # the definition's span in the document
     end: int
+    curated: bool | None = None  # true for a unit that a decision changed or added
 
 
 @dataclass(frozen=True)
@@ -690,6 +696,7 @@ class RuleCard(_Result):
     conditions: list | None  # where extracted (enrichment), else None
     bindings: list[dict]
     closure: list[dict]
+    curated: bool | None = None  # as `Sense.curated`
 
 
 @dataclass(frozen=True)
@@ -711,7 +718,7 @@ class ProcedureLookupResult(_Result):
     id: str | None
     view: str
     catalog: list[dict] | None  # {rank, unit_id, canonical_ref, title, when_to_use, doc_id,
-    #                             score}
+    #                             score}; `curated` and `status` as below, only when set
     rendering: str | dict | None  # SKILL.md, Mermaid or the IR of the procedure `id`
     snapshot: str
     units: str
@@ -720,11 +727,19 @@ class ProcedureLookupResult(_Result):
 
 
 @dataclass(frozen=True)
+class CuratedProcedureResult(ProcedureLookupResult):
+    """The rendering of a procedure that a decision changed: a rendering has no room to say so."""
+
+    curated: bool | None = None  # as `Sense.curated`
+    status: str | None = None  # "retired", or left out
+
+
+@dataclass(frozen=True)
 class UnitSearchResult(_Result):
     query: str
     types: list[str]
     hits: list[dict]  # {rank, unit_id, type, title, canonical_ref, doc_id, start, end,
-    #                   status, score, text, truncated, pointer}
+    #                   status, score, text, truncated, pointer}; and `curated` as above
     snapshot: str
     units: str
     applicability_filters: dict
@@ -1438,8 +1453,7 @@ class Tools:
         key = (self.snapshot, path.name, key)
         if self._overlay is not None and self._overlay[0] == key:
             return self._overlay[1]
-        overlay = (load_overlay(self.store_path, self.snapshot) if curation is None else
-                   load_overlay(self.store_path, self.snapshot, curation=curation))
+        overlay = load_overlay(self.store_path, self.snapshot, curation=curation)
         self._overlay = None if overlay is None else (key, overlay)
         return overlay
 
@@ -2613,7 +2627,8 @@ class Tools:
 
             senses = [Sense(u.unit_id, u.body["pref_label"], dict(u.body["scope"]),
                             u.body["definition"]["text"], u.doc_id,
-                            *u.body["definition"]["span"]) for u in sorted(found, key=rank)]
+                            *u.body["definition"]["span"], curated=tu.curated(u))
+                      for u in sorted(found, key=rank)]
             nearest = [] if senses else self._nearest(key, concepts)
             res = DefineResult(term, senses, nearest, self.snapshot, us.units_id,
                                applied.filters.to_dict(), handle=self._result_handle())
@@ -2716,7 +2731,8 @@ class Tools:
             b = u.body
             out.append(RuleCard(u.unit_id, u.canonical_ref, u.version, u.doc_id, b["modality"],
                                 b["text"], *tu.span(u), tu.model_value(b.get("conditions")),
-                                [{"id": x} for x in b.get("bindings", [])], entries))
+                                [{"id": x} for x in b.get("bindings", [])], entries,
+                                tu.curated(u)))
         return out
 
     def procedure_lookup(self, task: str | None = None, *, id: str | None = None,
@@ -2728,8 +2744,9 @@ class Tools:
         for `task`, at most `limit`; or the procedure `id` (a unit id or canonical ref) as
         its catalog entry, SKILL.md, Mermaid or IR (`view`). Only procedures of the
         documents of the caller's view that the filters admit (`as_of`; superseded ones
-        excluded) are considered; an unknown or hidden id is `UNKNOWN_PROCEDURE`. One level
-        of disclosure. `handle` pins the call."""
+        excluded) are considered; an unknown or hidden id is `UNKNOWN_PROCEDURE`. One that a
+        decision retired is found by its unit id only, and says so. One level of
+        disclosure. `handle` pins the call."""
         fields = self._unit_fields()
 
         def run():
@@ -2746,7 +2763,7 @@ class Tools:
             n = _unit_limit(limit)
             us = self._units(fields)
             applied, docs, admitted, allowed = self._unit_scope({"as_of": as_of}, fields)
-            catalog = rendering = None
+            catalog = rendering = marks = None
             if task is not None:
                 catalog = [tu.catalog_entry(us.units[i], rank, score) for rank, (i, score)
                            in enumerate(us.index.search(task, types=("procedure",), view=docs,
@@ -2768,10 +2785,12 @@ class Tools:
                     rendering = render_mermaid(ProcedureBody.model_validate(unit.body))
                 else:
                     rendering = json.loads(json.dumps(unit.body))
+                if view != "catalog" and tu.curated(unit):
+                    marks = {"curated": True, "status": RETIRED if is_retired(unit) else None}
                 shown = [unit.unit_id]
-            res = ProcedureLookupResult(task, id, view, catalog, rendering, self.snapshot,
-                                        us.units_id, applied.filters.to_dict(),
-                                        handle=self._result_handle())
+            made = ProcedureLookupResult if marks is None else CuratedProcedureResult
+            res = made(task, id, view, catalog, rendering, self.snapshot, us.units_id,
+                       applied.filters.to_dict(), handle=self._result_handle(), **(marks or {}))
             return res, shown, {}
 
         args = {"task": _filters_arg(task), "id": _filters_arg(id), "view": _filters_arg(view),

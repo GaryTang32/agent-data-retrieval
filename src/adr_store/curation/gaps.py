@@ -55,17 +55,17 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, TypeAdapter
 
-from adr_store.curation.audit import TRIES, Caller, state_of_store
+from adr_store import handles
+from adr_store.curation.audit import TRIES, Caller, orphans_of, state_of_store
 from adr_store.curation.checks.common import DAMAGED, is_text
 from adr_store.curation.checks.parts import head_text
 from adr_store.curation.config import curation_config
 from adr_store.curation.decide import append_line, require_steward
-from adr_store.curation.model import Record, canonical, json_bytes, sha256_hex
+from adr_store.curation.model import Record, canonical, json_bytes, proposal_id, sha256_hex
 from adr_store.curation.proposals import id_prefix, timestamp
 from adr_store.curation.shape import CurationError, is_line, utc_time
 from adr_store.curation.state import (
     CURATION_DIR,
-    in_force,
     load_set,
     read_bytes,
     sync_path,
@@ -557,16 +557,20 @@ def _example(args: dict) -> dict:
 
 
 def _answered(store_path: Path, caller: Caller, ids: set[str]) -> set[str] | None:
-    """Those of `ids` that a proposal in force answers: for who is no steward, one they can see.
-    None when it cannot be found out."""
+    """Those of `ids` that a proposal answers which is applied to the units in use: for who is no
+    steward, one they can see. One that could not be applied (an orphan) answers nothing. None when
+    it cannot be found out."""
     if not ids:
         return set()
     try:
         view = View(store_path, caller)
-        curation = in_force(store_path, view.store.snapshot_id)
-        return set() if curation is None else {
-            p.answers for p in load_set(store_path, curation).proposals
-            if p.answers in ids and (caller.steward or view.shows(p))}
+        served = handles.served(store_path, view.store.snapshot_id)
+        if served.curation is None or served.units is None:
+            return set()
+        orphans = orphans_of(store_path, served.units)
+        return {p.answers for p in load_set(store_path, served.curation).proposals
+                if p.answers in ids and proposal_id(p) not in orphans
+                and (caller.steward or view.shows(p))}
     except DAMAGED:
         return None
 

@@ -17,7 +17,7 @@ from adr_eval import agent5
 from adr_store import applicability as ap
 from adr_store import handles, tools
 from adr_store.curation import state as st
-from adr_store.curation.model import CurationRef
+from adr_store.curation.model import CurationRef, DecisionSet
 from adr_store.curation.state import CurationStateError, Ids, curated_overlay_path, serving
 from adr_store.graph import facets
 from adr_store.graph.build import graph_inputs, load_ctx
@@ -559,7 +559,8 @@ def test_overlay_file_is_the_curated_one_only_when_there_is_one(curated):
     p, s, c = curated.path, curated.snapshot, curated.new.curation
     assert ap.overlay_file(p, s, None) == ap.overlay_path(p, s)
     assert ap.overlay_file(p, s, c) == curated_overlay_path(p, s, c)
-    assert ap.overlay_file(p, s, "a" * 64) == ap.overlay_path(p, s)     # a set with no set_end
+    none = st.write_set(p, DecisionSet(format_version="0.1", proposals=[]))     # ends no document
+    assert ap.overlay_file(p, s, none) == ap.overlay_path(p, s)
     derived, own = ap.load_overlay(p, s), ap.load_overlay(p, s, curation=c)
     assert derived.records[gf.DOC_FR1].valid_to is None
     assert own.records[gf.DOC_FR1].valid_to.isoformat() == "2026-02-01"

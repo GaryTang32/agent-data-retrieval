@@ -40,6 +40,7 @@ from adr_store.curation.state import (
     CURATION_DIR,
     CurationStateError,
     curated_overlay_path,
+    headless,
     load_set,
     read_state,
 )
@@ -161,6 +162,8 @@ class _Reading:
             units_id = ids.units or ("" if units_id == "" else None)
             graph_id = ids.graph or ("" if graph_id == "" else None)
             curation_id = ids.curation
+            if curation_id is None and base is not None:
+                raise headless(self.path, base)
             if curation_id is not None:
                 load_set(self.path, curation_id)
                 if base is None:

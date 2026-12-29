@@ -63,7 +63,11 @@ from typing import Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from adr_eval.corpora.gov import FR_API, specific_agency
-from adr_store.curation.state import curated_overlay_path
+from adr_store.curation.state import (
+    CurationStateError,
+    curated_overlay_path,
+    ends_documents,
+)
 from adr_store.records import SourceRecord, canonical_json
 from adr_store.store import Store, StoreError, write_atomic
 
@@ -439,12 +443,16 @@ def overlay_path(store_path: Path, snapshot: str) -> Path:
 
 
 def overlay_file(store_path: Path, snapshot: str, curation: str | None) -> Path:
-    """The overlay file a reader of decision set `curation` uses: its curated overlay when there
-    is one (a set that ends no document has none), else the derived one."""
+    """The overlay file a reader of decision set `curation` uses: its curated overlay, or the
+    derived one for a set that ends no document, which has none. CurationStateError when a set
+    that ends one lacks its overlay: the derived dates are not those it decided."""
     if curation is not None:
         path = curated_overlay_path(store_path, snapshot, curation)
         if path.is_file():
             return path
+        if ends_documents(store_path, curation):
+            raise CurationStateError(f"{path} is missing: the validity dates of decision set "
+                                     f"{curation[:12]}; run `adr curate apply`")
     return overlay_path(store_path, snapshot)
 
 

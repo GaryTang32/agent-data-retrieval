@@ -22,7 +22,7 @@ from adr_store.curation.model import (
     finding_id,
     set_of,
 )
-from adr_store.curation.state import Ids, curated_overlay_path, load_set, serving
+from adr_store.curation.state import Ids, curated_overlay_path, ends_documents, serving
 from adr_store.store import Store, StoreError
 from adr_store.tables import overlay as tables_overlay
 from adr_store.tables.contracts import Contract, load_contracts, value_problems
@@ -261,8 +261,7 @@ def overlay_place(store_path: Path, m: UnitsManifest) -> tuple[Path, str]:
     """Where the applicability overlay of a units build belongs, and the command that writes it:
     only a set that ends a document has an overlay of its own."""
     curation = set_of(m)
-    if curation is not None and any(p.kind == "set_end"
-                                    for p in load_set(store_path, curation).proposals):
+    if curation is not None and ends_documents(store_path, curation):
         return curated_overlay_path(store_path, m.snapshot, curation), "adr curate apply"
     return ap.overlay_path(store_path, m.snapshot), "adr applicability derive"
 

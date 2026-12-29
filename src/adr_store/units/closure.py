@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -45,8 +46,8 @@ from adr_store.units.ecfr import _UNMARKED, Provision, normalise_rule_id
 from adr_store.units.envelope import Unit
 
 __all__ = ["CITES_PER_REF", "CLOSURE_PATH", "CONTEXT_MAX", "DRAW_KEY_PARTS", "RELATIONS",
-           "ClosureEntry", "closure", "closure_census", "draw_keys", "duplicate_provision_ids",
-           "load_structural_rules"]
+           "ClosureEntry", "cites_entries", "closure", "closure_census", "draw_keys",
+           "duplicate_provision_ids", "load_structural_rules"]
 
 CLOSURE_PATH = UNIT_CONTRACT_DIR / "closure.json"
 Relation = Literal["cites", "defines", "exception_of", "context"]
@@ -108,6 +109,20 @@ def _ancestors(here: Provision, section: list[Provision]) -> list[Provision]:
     return sorted(out, key=lambda p: len(p.path))
 
 
+def cites_entries(refs: Iterable[tuple[str, str]], others: list[Provision], card_of: dict
+                  ) -> list[ClosureEntry]:
+    """The `cites` entries of a card from its references `refs` ((target ref, resolution), in text
+    order); `others` are the provisions of its document but its own, in document order."""
+    entries: dict[tuple[int, int], ClosureEntry] = {}
+    for target, resolution in refs:
+        if resolution != "resolved" or " CFR part " in target:
+            continue
+        hits = [p for p in others if _under(p.provision_id, target)]
+        for p in hits[:CITES_PER_REF]:
+            entries.setdefault((p.start, p.end), _entry("cites", p, card_of))
+    return list(entries.values())
+
+
 def closure(cards: list[Unit], provs: list[Provision], concepts: list[Unit] = ()
             ) -> dict[str, list[ClosureEntry]]:
     """{card unit id: its closure entries} for every card of `cards`; `provs` are the
@@ -131,12 +146,8 @@ def closure(cards: list[Unit], provs: list[Provision], concepts: list[Unit] = ()
         if here is None:
             raise ValueError(f"{c.unit_id}: no provision at the card's span")
         others = [p for p in by_doc[c.doc_id] if p is not here]
-        entries: list[ClosureEntry] = []
-        for x in c.body.get("cross_refs", []):
-            if x["resolution"] != "resolved" or " CFR part " in x["target_ref"]:
-                continue
-            hits = [p for p in others if _under(p.provision_id, x["target_ref"])]
-            entries += [_entry("cites", p, card_of) for p in hits[:CITES_PER_REF]]
+        entries = cites_entries(((x["target_ref"], x["resolution"])
+                                 for x in c.body.get("cross_refs", [])), others, card_of)
         entries += defines_entries(c, labels)
         for r in rules:
             if (here.part, here.subpart) != (r["part"], r["subpart"]):

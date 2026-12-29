@@ -707,8 +707,18 @@ def _handle(h: Handle | None) -> dict | None:
 
 
 def as_json(res) -> dict:
-    """A result as JSON data (the structured content): `to_dict`, through JSON."""
-    return json.loads(json.dumps(res.to_dict(), ensure_ascii=False))
+    """A result as JSON data (the structured content): `to_dict`, through JSON. What the unit tools
+    say of a curated unit alone is left out: the declared output schemas, which are the same for
+    every store, allow no other key. The text rendering says it."""
+    data = json.loads(json.dumps(res.to_dict(), ensure_ascii=False))
+    lists = {tools.DefineResult: "senses", tools.RuleLookupResult: "cards",
+             tools.ProcedureLookupResult: "catalog", tools.UnitSearchResult: "hits"}
+    for x in (data, *(x for t, of in lists.items() if isinstance(res, t)
+                      for x in data[of] or ())):
+        x.pop("curated", None)
+        if isinstance(res, tools.ProcedureLookupResult):
+            x.pop("status", None)
+    return data
 
 
 # -- text renderings -------------------------------------------------------------------------
@@ -726,6 +736,14 @@ def _tail(res, cursor: bool = True) -> list[str]:
         out.append(f"next_cursor: {res.next_cursor}")
     out.append(f"handle: {json.dumps(res.handle, separators=(',', ':'))}")
     return out
+
+
+def _marks(x) -> str:
+    """What a result says of a curated or retired unit (`x`: a result or a hit), before its line."""
+    get = x.get if isinstance(x, dict) else lambda k: getattr(x, k, None)
+    marks = [m for m, on in (("retired", get("status") == "retired"), ("curated", get("curated")))
+             if on]
+    return f"({', '.join(marks)}) " if marks else ""
 
 
 def render(name: str, res) -> str:
@@ -764,8 +782,8 @@ def render(name: str, res) -> str:
     elif name == "define":
         if res.senses:
             lines = [f"{len(res.senses)} sense(s) of {res.term!r}, units {res.units[:12]}"]
-            lines += [f"{k}. {x.term} [{x.scope['kind']} {x.scope['ref']}] doc {x.doc_id} "
-                      f"[{x.start}:{x.end}]: {_cut(x.definition, 200)}"
+            lines += [f"{k}. {_marks(x)}{x.term} [{x.scope['kind']} {x.scope['ref']}] doc "
+                      f"{x.doc_id} [{x.start}:{x.end}]: {_cut(x.definition, 200)}"
                       for k, x in enumerate(res.senses, 1)]
         else:
             lines = [f"{tools.NO_DEFINITION} for {res.term!r}"
@@ -775,24 +793,27 @@ def render(name: str, res) -> str:
         lines = [f"{len(res.cards)} rule card(s){more}, units {res.units[:12]}, "
                  f"{res.excluded_by_filter} document(s) excluded by the filters"]
         for c in res.cards:
-            lines.append(f"{c.rule_id} ({c.modality}, version {c.rule_version}) doc {c.doc_id} "
-                         f"[{c.start}:{c.end}]: {c.text}")
+            lines.append(f"{_marks(c)}{c.rule_id} ({c.modality}, version {c.rule_version}) doc "
+                         f"{c.doc_id} [{c.start}:{c.end}]: {c.text}")
             lines += [f"  {e['relation']} {e['ref']} [{e['start']}:{e['end']}]: "
                       f"{_cut(e['text'], 160)}" for e in c.closure]
     elif name == "procedure_lookup":
         if res.catalog is not None:
             lines = [f"{len(res.catalog)} procedure(s), units {res.units[:12]}"]
-            lines += [f"{e['rank']}. {e['canonical_ref']}: {e['title']} ({e['unit_id']})"
+            lines += [f"{e['rank']}. {_marks(e)}{e['canonical_ref']}: {e['title']} "
+                      f"({e['unit_id']})"
                       + (f" - {_cut(e['when_to_use'], 160)}" if e["when_to_use"] else "")
                       for e in res.catalog]
         elif isinstance(res.rendering, str):
             lines = [res.rendering.rstrip("\n")]
         else:
             lines = [json.dumps(res.rendering, ensure_ascii=False, separators=(",", ":"))]
+        if (marks := _marks(res).strip()) and res.catalog is None:
+            lines.insert(0, marks)
     elif name == "unit_search":
         lines = [f"{len(res.hits)} unit(s), units {res.units[:12]}"]
-        lines += [f"{h['rank']}. {h['type']} {h['canonical_ref']} score {h['score']:.4f} doc "
-                  f"{h['doc_id']} [{h['start']}:{h['end']}]: {_cut(h['text'])}"
+        lines += [f"{h['rank']}. {_marks(h)}{h['type']} {h['canonical_ref']} score "
+                  f"{h['score']:.4f} doc {h['doc_id']} [{h['start']}:{h['end']}]: {_cut(h['text'])}"
                   for h in res.hits]
     elif name == "check_rules":
         lines = [f"{res.outcome} under " + ", ".join(f"{r}@{v}" for r, v in res.rule_ids)

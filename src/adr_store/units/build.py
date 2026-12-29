@@ -19,6 +19,9 @@ call counts, no times: the report is write-once). The build manifest records the
 and the applicability overlay id read; its SHA-256 is the units id. A build never moves
 `units/HEAD`: it is a candidate until the units merge gate (`units/gate.py`) adopts it.
 
+A store can have a decision set in force (Phase 6 spec §8). The derived build is then written as
+ever, and the build returned is that one with the decisions applied (`curation.transform`).
+
 `passes` names the model passes whose replies fill model-written fields ("procedure",
 "rules"). A model client is made only when a pass is asked for (`client`, default
 `tables.extract.metered_client(0)`: cached replies only), so a metadata build never resolves
@@ -38,12 +41,14 @@ from __future__ import annotations
 import json
 from collections import Counter
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from adr_store import applicability as ap
 from adr_store.applicability import Applicability
 from adr_store.bindings import enrich
+from adr_store.curation.state import in_force, load_set
 from adr_store.store import Store
 from adr_store.tables import extract as ex
 from adr_store.units import procedure_pass
@@ -60,17 +65,23 @@ from adr_store.units.overlay import (
     UnitFile,
     UnitsManifest,
     load_units_manifest,
+    units_manifest_path,
     write_units,
     write_units_manifest,
 )
 from adr_store.units.procedures import procedure_units
 from adr_store.units.table_records import document_tables, phase3_records
 
+if TYPE_CHECKING:
+    from adr_store.curation.transform import Orphan
+
 CORPUS_TYPES: dict[str, tuple[str, ...]] = {
     "gov": ("concept", "procedure", "rule_card", "table_record"),
     "research": ("concept", "table_record"),
     "bench": ("concept", "faq", "procedure", "table_record"),
 }
+_InForce = Enum("_InForce", "IN_FORCE")
+_IN_FORCE = _InForce.IN_FORCE       # the decision set in force, whichever it is
 PASSES = ("procedure", "rules")     # the procedure pass (§6.2) and the rule enrichment
 
 
@@ -80,6 +91,7 @@ class UnitsBuild:
     manifest_path: Path
     files: list[UnitFile]
     reports: dict[str, dict]     # unit type -> its report (as written beside its file)
+    orphans: tuple[Orphan, ...] = ()    # proposals of its decision set that did not apply
 
 
 def _walk(value, path: str = ""):
@@ -174,9 +186,12 @@ def _table_records(store: Store, overlay: Applicability | None, corpus: str
 
 def build_units(store_path: Path, corpus: Literal["gov", "research", "bench"], *,
                 contracts_dir: Path = UNIT_CONTRACT_DIR, passes: tuple[str, ...] = (),
-                client=None) -> UnitsBuild:
+                client=None, curation: str | None | _InForce = _IN_FORCE) -> UnitsBuild:
     """Build every unit type of `corpus` for the HEAD snapshot of the store, write the unit
-    files and the build manifest, and return the units id (module docstring)."""
+    files and the build manifest, and return the units id (module docstring). With a decision set
+    in force for the snapshot, or the one `curation` names, the build is then written with the set
+    applied, beside the derived one, and its id is returned; with `curation` None it is derived
+    only."""
     if corpus not in CORPUS_TYPES:
         raise ValueError(f"no units are built for corpus {corpus!r}; one of "
                          f"{', '.join(CORPUS_TYPES)}")
@@ -192,6 +207,9 @@ def build_units(store_path: Path, corpus: Literal["gov", "research", "bench"], *
         client = ex.metered_client(0)
     store = Store.open(store_path)
     snapshot = store.snapshot_id
+    if curation is _IN_FORCE:
+        curation = in_force(store_path, snapshot)
+    decided = None if curation is None else load_set(store_path, curation)
     overlay = ap.load_overlay(store_path, snapshot)
     contracts = load_unit_contracts(contracts_dir)
     types = CORPUS_TYPES[corpus]
@@ -227,7 +245,16 @@ def build_units(store_path: Path, corpus: Literal["gov", "research", "bench"], *
         applicability=None if overlay is None else overlay.overlay_id, passes=pass_info,
         units=sorted(files, key=lambda f: f.type))
     units_id, path = write_units_manifest(store_path, manifest)
-    return UnitsBuild(units_id, path, manifest.units, reports)
+    if decided is None:
+        return UnitsBuild(units_id, path, manifest.units, reports)
+    # imported here: the transform is made of the parts of a build
+    from adr_store.curation.transform import write_curated_units
+
+    curated_id, orphans = write_curated_units(store_path, units_id, decided,
+                                              contracts_dir=contracts_dir)
+    return UnitsBuild(curated_id, units_manifest_path(store_path, curated_id),
+                      load_units_manifest(store_path, curated_id).units,
+                      unit_reports(store_path, curated_id), tuple(orphans))
 
 
 def unit_reports(store_path: Path, units_id: str) -> dict[str, dict]:
