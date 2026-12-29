@@ -9,14 +9,15 @@ Every other finding is left to a person. What a person has decided is not propos
 
 The rules are fixed and narrow, since a wrong date or target is worse than none: in doubt there is
 no suggestion, and a person reads the source. The patterns were written, and tested on made-up
-sentences, before they were run on a real store.
+sentences, before they were run on a real store; what was added since only refuses.
 
 **The end of a temporary rule** (`end_date`) is read from the stored text of its `dates` alone, one
-sentence at a time. A sentence gives it as
-- "effective (or: in effect, in force) ... until|through <date>", or "... <start> to <date>";
+sentence at a time. The sentence must begin with "This [temporary, final, ...] rule" (or deviation,
+regulation, section, zone, area) as the subject of what ends, with nothing but the start of the
+period in between (`_SUBJECT`, `_PERIOD`), and say
+- "is effective (or: in effect, in force) ... until|through <date>", or "... <start> to <date>";
 - "expires|will expire on <date>";
-- "<date> through <date>", or "from <time> on <date> to|until <time> on <date>", when the sentence
-  has no words of its own before that or names the rule, the zone or the like.
+- "applies <date> through <date>", or "applies from <time> on <date> to|until <time> on <date>".
 A date is a month's full name, day and year, or an ISO date. **The day it names is the last day in
 force, so the end is the day after it**, for "until", "to" and "expires" as for "through", and
 whatever the time of day: `applicability.temporary_end` reads a rule so, and a rule that ends at
@@ -27,13 +28,18 @@ A sentence on comments, meetings, publication, actual notice or another rule is 
 - two of them differ, a date is impossible, or a later day is named beside the last one;
 - the sentence makes it doubtful: a negation, a delay, a condition, an exception (`_DOUBT`), a new
   clause (`_NEW_CLAUSE`), hours of enforcement only, or a date of publication;
-- it is the end of one section, and the text says of something else that it is effective."""
+- it is the end of one section, and the text says of something else that it is effective.
+Whatever the sentence, there is none either when any part of the text, also one that is passed over,
+- names a later day, month or year, in any usual form (`_later`);
+- holds a word that tells of more than one plain period (`_REFUSED`: an extension, compliance,
+  comments, "each", "Mondays"), or gives an end and speaks of enforcement;
+- or when the sentence has a second scope ("for ..., and for ...")."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -119,6 +125,42 @@ _EXPIRED = re.compile(
     r"|expired\s+(?:temporary|safety|security|special|rules|regulations|before|between)"
     r"|(?:are|is|were|was)\s+no\s+longer\s+(?:effective|in\s+effect|in\s+force))\b",
     re.IGNORECASE)
+# since ruling 34: what only refuses
+_REFUSED = re.compile(
+    r"\b(?:exten[ds]\w*|amend\w*|compl(?:ian|y|ie)\w*|comment\w*|docket\w*|record\w*|clearance\w*|"
+    r"approv\w*|whichever|every|each|daily|nightly|weekly|monthly|annually|yearly|"
+    r"(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)days|weekdays|weekends|indefinite\w*|permanent\w*|"
+    r"delay\w*|stay\w*|withdr[ae]w\w*)\b", re.IGNORECASE)
+_SCOPES = re.compile(r"\bfor\b.*\b(?:and|but|while)\b.*\bfor\b", re.IGNORECASE | re.DOTALL)
+_SUBJECT = re.compile(
+    r"\W*(?:dates?\b\W*)?this\s+(?:(?:temporary|final|interim|emergency|direct|safety|security|"
+    r"special|local|regulated|navigation)\s+)*(?:rule|deviation|regulation|section|zone|area)\s+",
+    re.IGNORECASE)
+_SAYS = (r"(?:(?:is|will\s+be|shall\s+be|remains?|will\s+remain)\s+(?:effective|in\s+effect|"
+         r"in\s+force)|applies|will\s+apply)\b")
+# atomic and possessive: a text that does not fit is given up at once
+_PERIOD = re.compile(
+    rf"(?>{_SAYS}(?>[\s,]|{_ON}(?:{_DATE}|{_MONTH_DAY})|{_TIME}|without\s+actual\s+notice\b"
+    rf"|(?:from|on|at|to|beginning|starting|immediately)\b|and\b(?:\s+{_SAYS})?)*+)?+",
+    re.IGNORECASE)
+_ABBREVIATED = re.compile(
+    r"\b(?:St|Nos?|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec|[A-Z])\.\s*$", re.IGNORECASE)
+_ANY_MONTH = rf"\b(?P<month>{'|'.join(_MONTHS)}|Sept|{'|'.join(m[:3] for m in _MONTHS)})\b\.?"
+_ANY_DAY = r"(?P<day>\d{1,2})(?:st|nd|rd|th)?\b"
+_ANY_DATE = [re.compile(p, re.IGNORECASE) for p in (
+    rf"{_ANY_MONTH}\s*{_ANY_DAY}(?!\s*,?\s*\d{{4}})",                   # no year: that of the end
+    rf"{_ANY_MONTH}\s*{_ANY_DAY}\s*,?\s*(?P<year>\d{{4}})\b",
+    rf"\b{_ANY_DAY}\s*(?:of\s+)?{_ANY_MONTH}\s*,?\s*(?P<year>\d{{4}})\b",
+    rf"{_ANY_MONTH}\s*,?\s*(?P<year>\d{{4}})\b",
+    r"\b(?P<year>\d{4})[-/](?P<number>\d{1,2})[-/](?P<day>\d{1,2})(?![\d-])",
+    r"\b(?P<number>\d{1,2})[-/.](?P<day>\d{1,2})[-/.](?P<year>\d{4}|\d{2})\b",
+    r"\b(?P<year>(?:19|20)\d{2})\b")]
+_ON_NOW = re.compile(
+    r"\b(?:still|currently|remains?|continues?|will|tak(?:es?|ing)\s+effect|"
+    r"(?:is|are|being)\s+(?:\w+\s+)?enforced|"
+    r"add(?:s|ed|ing|itions?)?|remov\w*|delet\w*|insert\w*|revis\w*|correct\w*|updat\w*|amend\w*|"
+    r"withdr[ae]w\w*|not|none|never|some|most|many)\b", re.IGNORECASE)
+_WAS_ON = re.compile(r"\b(?:became|were|was|had\s+been|no\s+longer)\s+$", re.IGNORECASE)
 _THEY = re.compile(r"\s*(?:all|each|these|they)\b", re.IGNORECASE)
 _OTHERS = re.compile(r"\b(?:not|none|never|some|most|many|comments?|previous|replac\w*|"
                      r"supersed\w*)\b", re.IGNORECASE)
@@ -154,6 +196,55 @@ def _day(text: str, year: int | None = None) -> date | None:
         return None
 
 
+def _whole_sentences(text: str) -> list[tuple[int, str]]:
+    """Each sentence with its place, where an abbreviation ends none. The pieces of `_sentences` can
+    begin after one, inside a sentence, whose subject they then lack."""
+    out, at = [], 0
+    for m in _FIRST_SENTENCE_END.finditer(text):
+        if _ABBREVIATED.search(text[max(at, m.start() - 8):m.end()]) is None:
+            out.append((at, text[at:m.end()]))
+            at = m.end()
+    return [*out, (at, text[at:])]
+
+
+def _later(text: str, day: date) -> bool:
+    """Whether `text` names a day, a month or a year after `day`, or a day that is not in the
+    calendar, in any usual form. Of 1/7/2026 both readings count, and a day without a year is one in
+    the year of `day`, also when it is the first day of a period that began the year before."""
+    for pattern in _ANY_DATE:
+        for m in pattern.finditer(text):
+            got = m.groupdict()
+            year = int(got["year"]) if got.get("year") else day.year
+            year += 2000 * (year < 100)
+            month = [m[:3].lower() for m in _MONTHS].index(got["month"][:3].lower()) + 1 if (
+                got.get("month")) else int(got["number"]) if got.get("number") else None
+            if month is None or got.get("day") is None:
+                if (year, month or 0) > (day.year, day.month if month else 0):
+                    return True
+                continue
+            days = set()
+            for a, b in {(month, int(got["day"]))} | (
+                    {(int(got["day"]), month)} if got.get("number") else set()):
+                with suppress(ValueError):
+                    days.add(date(year, a, b))
+            if not days or max(days) > day:
+                return True
+    return False
+
+
+def _refused(text: str, day: date, last: int) -> bool:
+    """Whether the whole `text` leaves a doubt that `day` is the last day of the rule, as the
+    statement of it at `last`, a match of `_END`, says (module docstring). It only refuses."""
+    sentences = _whole_sentences(text)
+    if _REFUSED.search(text) or _later(text, day) or any(
+            _ENFORCED.search(s) and _END.search(s) for _, s in sentences):
+        return True
+    at, s = [(at, s) for at, s in sentences if at <= last][-1]
+    subject = _SUBJECT.match(s)
+    return subject is None or _SCOPES.search(s) is not None or (
+        _PERIOD.fullmatch(text[at + subject.end():last]) is None)
+
+
 def _said_from(s: str, m: re.Match) -> int | None:
     """Where in sentence `s` the statement begins that ends with `m`, a match of `_END`, when that
     is the last day of the rule in one of the accepted forms (module docstring); else None."""
@@ -182,9 +273,10 @@ def end_date(text: str, start: int, end: int) -> tuple[date, int, int] | None:
     """The end of validity (exclusive) that the `dates` of a temporary rule state, at `start` to
     `end` of its stored text, and the span of `text` that states it; None when they state none, or
     leave a doubt (module docstring)."""
-    if lists_expired(text, start, end):
+    plain = _plain(text, start, end)
+    if _expired_list(plain):
         return None
-    considered = [(at, s) for at, s in _sentences(_plain(text, start, end))
+    considered = [(at, s) for at, s in _sentences(plain)
                   if not _ELSEWHERE.search(s)
                   and (_EFFECTIVE.search(s) or not _PUBLISHED.search(s))]
     days = [_day(d) for _, s in considered for d in re.findall(_DATE, s, re.IGNORECASE)]
@@ -207,15 +299,29 @@ def end_date(text: str, start: int, end: int) -> tuple[date, int, int] | None:
         return None
     if _PART.search(s) and sum(len(_EFFECTIVE.findall(t)) for _, t in considered) > len(ends):
         return None
+    if _refused(plain, day, at + m.start()):
+        return None
     return day + timedelta(days=1), start + at + begin, start + at + m.end()
+
+
+def _expired_list(text: str) -> bool:
+    """Whether a sentence of `text` that names a list of rules, or one on all of them, says that
+    they have expired."""
+    said = [s for _, s in _sentences(text) if not _OTHERS.search(s)]
+    lists = [s for s in said if _LISTS.search(s) and _RULES.search(s)]
+    return any(_EXPIRED.search(s) for s in lists + [s for s in said if _THEY.match(s)] if lists)
 
 
 def lists_expired(text: str, start: int, end: int) -> bool:
     """Whether the `dates` at `start` to `end` of `text` say that the document only lists rules, and
-    that these have expired: in the sentence that names the list, or in one on all of them."""
-    said = [s for _, s in _sentences(_plain(text, start, end)) if not _OTHERS.search(s)]
-    lists = [s for s in said if _LISTS.search(s) and _RULES.search(s)]
-    return any(_EXPIRED.search(s) for s in lists + [s for s in said if _THEY.match(s)] if lists)
+    that these have expired: in the sentence that names the list, or in one on all of them. Not when
+    any sentence says that something is effective now or will be, or that an entry is added, removed
+    or changed."""
+    plain = _plain(text, start, end)
+    if _ON_NOW.search(plain) or any(_WAS_ON.search(plain[:m.start()][-40:]) is None
+                                    for m in _EFFECTIVE.finditer(plain)):
+        return False
+    return _expired_list(plain)
 
 
 # -- the target of a mistyped reference ------------------------------------------------------------

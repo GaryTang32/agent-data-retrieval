@@ -2,6 +2,7 @@
 command writes."""
 
 import json
+import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -34,8 +35,10 @@ STATED = [
      "in effect through June 3, 2026"),
     ("This rule is effective immediately and until June 3, 2026.",
      "effective immediately and until June 3, 2026"),
-    ("Effective May 1, 2026 to June 3, 2026.", "Effective May 1, 2026 to June 3, 2026"),
-    ("Effective 2026-05-01 through 2026-06-03.", "Effective 2026-05-01 through 2026-06-03"),
+    ("This rule is effective May 1, 2026 to June 3, 2026.",
+     "effective May 1, 2026 to June 3, 2026"),
+    ("This rule is effective 2026-05-01 through 2026-06-03.",
+     "effective 2026-05-01 through 2026-06-03"),
     ("This rule is in force through and including June 3, 2026.",
      "in force through and including June 3, 2026"),
     ("This rule is effective from May 1 through June 3, 2026.",
@@ -53,24 +56,22 @@ STATED = [
      "effective until noon EDT June 3, 2026"),
     ("This rule is effective until June 3, 2026, at 5 p.m.", "effective until June 3, 2026"),
     # expires|will expire on
-    ("This rule is effective on May 1, 2026. It expires on June 3, 2026.",
+    ("This rule is effective on May 1, 2026, and expires on June 3, 2026.",
      "expires on June 3, 2026"),
     ("This temporary rule will expire on June 3, 2026.", "will expire on June 3, 2026"),
-    ("The safety zone will expire at 6 p.m. on June 3, 2026.",
+    ("This safety zone will expire at 6 p.m. on June 3, 2026.",
      "will expire at 6 p.m. on June 3, 2026"),
     # <date> through <date>
-    ("May 1, 2026 through June 3, 2026.", "May 1, 2026 through June 3, 2026"),
-    ("Dates: May 1, 2026, through June 3, 2026", "May 1, 2026, through June 3, 2026"),
+    ("Dates: This deviation applies May 1, 2026, through June 3, 2026",
+     "May 1, 2026, through June 3, 2026"),
     # from <time> on <date> to|until <time> on <date>
-    ("The safety zone applies from 9 a.m. on June 1, 2026 to 4 p.m. on June 3, 2026.",
+    ("This safety zone applies from 9 a.m. on June 1, 2026 to 4 p.m. on June 3, 2026.",
      "from 9 a.m. on June 1, 2026 to 4 p.m. on June 3, 2026"),
-    ("From 9:30 p.m. on June 1, 2026, until 4:15 a.m. on June 3, 2026.",
-     "From 9:30 p.m. on June 1, 2026, until 4:15 a.m. on June 3, 2026"),
+    ("This rule will apply from 9:30 p.m. on June 1, 2026, until 4:15 a.m. on June 3, 2026.",
+     "from 9:30 p.m. on June 1, 2026, until 4:15 a.m. on June 3, 2026"),
     # other dates beside it
-    ("This rule is effective from May 1, 2026 through June 3, 2026. Comments must be received by "
-     "July 15, 2026.", "effective from May 1, 2026 through June 3, 2026"),
-    ("This rule is effective without actual notice from May 4, 2026 through June 3, 2026. For "
-     "enforcement, actual notice will be used from May 1, 2026 until May 4, 2026.",
+    ("This rule is effective without actual notice from May 4, 2026 through June 3, 2026. Before "
+     "that, actual notice will be used from May 1, 2026 until May 4, 2026.",
      "effective without actual notice from May 4, 2026 through June 3, 2026"),
     ("This rule replaces the rule that is effective until April 30, 2026. This rule is effective "
      "from May 1, 2026 through June 3, 2026.",
@@ -79,8 +80,79 @@ STATED = [
      "effective from May 1, 2026 until June 3, 2026"),
     ("This rule is effective until June 3, 2026, unless it is ended sooner.",
      "effective until June 3, 2026"),
-    ("Section 165.T09 is effective from May 1, 2026 through June 3, 2026.",
-     "effective from May 1, 2026 through June 3, 2026"),
+    ("This rule is effective near the St. Mary pier. This temporary final rule is effective from "
+     "May 1, 2026 through June 3, 2026.", "effective from May 1, 2026 through June 3, 2026"),
+]
+_ENDS = "This rule is effective from May 1, 2026 through June 3, 2026"
+# refused since ruling 34: in the first version nearly all of these gave June 3
+REFUSED = [
+    # enforcement in a sentence that holds an end
+    f"{_ENDS}, and is subject to enforcement from June 1, 2026.",
+    "This rule is effective and will be enforced from May 1, 2026 through June 3, 2026.",
+    f"{_ENDS}. For enforcement, actual notice will be used from April 28, 2026 until May 1, 2026.",
+    # words that tell of more than one plain period, anywhere in the text
+    f"{_ENDS}. The Coast Guard may extend this period.",
+    f"{_ENDS}. An extension is possible.",
+    f"{_ENDS}. It amends the schedule of the bridge.",
+    f"{_ENDS}. Compliance is not needed before May 9, 2026.",
+    f"{_ENDS}. Owners must comply from May 9, 2026.",
+    f"{_ENDS}. Comments must be received by May 15, 2026.",
+    f"{_ENDS}. Documents are in the docket.",
+    f"{_ENDS}. Keep the records of this period.",
+    f"{_ENDS}. The vertical clearance is less in this time.",
+    f"{_ENDS}. The information collection was approved on May 1, 2026.",
+    f"{_ENDS}, or until the work ends, whichever is sooner.",
+    f"{_ENDS}, every night.",
+    f"{_ENDS}, from 8 a.m. to 5 p.m. each day.",
+    f"{_ENDS}, daily.",
+    f"{_ENDS}, on Mondays and Fridays.",
+    f"{_ENDS}. The closure of the pier goes on indefinitely.",
+    f"{_ENDS}. The start of the work was delayed.",
+    f"{_ENDS}. Paragraph (b) is stayed.",
+    f"{_ENDS}. The proposal of last year is withdrawn.",
+    # two scopes
+    f"{_ENDS}, for large vessels and for all other vessels from May 9, 2026.",
+    f"{_ENDS}, for barges, but permanently for tugs.",
+    f"{_ENDS}. Paragraph (c) is permanent.",
+    # the rule is not the subject of what ends
+    "Effective May 1, 2026 to June 3, 2026.",
+    "May 1, 2026 through June 3, 2026.",
+    "From 9:30 p.m. on June 1, 2026, until 4:15 a.m. on June 3, 2026.",
+    "This rule is effective on May 1, 2026. It expires on June 3, 2026.",
+    "Section 165.T09 is effective from May 1, 2026 through June 3, 2026.",
+    "The safety zone applies from 9 a.m. on June 1, 2026 to 4 p.m. on June 3, 2026.",
+    "The lease of the pier is effective until June 3, 2026.",
+    "The waiver in this rule is effective until June 3, 2026.",
+    "Under this rule, the detour is in effect until June 3, 2026.",
+    "This rule takes up the permit that is effective until June 3, 2026.",
+    "This rule sets a speed limit, which is in effect until June 3, 2026.",
+    "This rule is effective on May 1, 2026, the speed limit through June 3, 2026.",
+    "This rule is effective on May 1, 2026, with a closed draw until June 3, 2026.",
+    "This rule on the zone that expires on June 3, 2026.",
+    "A person who breaks this rule loses the permit, which expires on June 3, 2026.",
+    # a later date in any form, also in a sentence that is passed over
+    f"{_ENDS}. The meeting is on August 1, 2026.",
+    f"{_ENDS}. The other zone was in effect until August 1, 2026.",
+    f"{_ENDS}. The meeting is on Aug. 1, 2026.",
+    f"{_ENDS}. The meeting is on Sept 1, 2026.",
+    f"{_ENDS}. The work ends on 7/1/2026.",
+    f"{_ENDS}. The work ends on 07/01/26.",
+    f"{_ENDS}. The work ends on 1/7/2026.",
+    f"{_ENDS}. The work ends on 7-1-2026.",
+    f"{_ENDS}. The meeting is on 2026-07-01.",
+    f"{_ENDS}. The work ends on July 1st, 2026.",
+    f"{_ENDS}. The work ends on 1 July 2026.",
+    f"{_ENDS}. The work ends in July 2026.",
+    f"{_ENDS}. The work ends in 2027.",
+    f"{_ENDS}. The meeting is on Aug. 1.",
+    f"{_ENDS}. The meeting is on 13/45/2026.",
+    # an abbreviation ends no sentence
+    "The permit of St. Mary Bridge is effective until June 3, 2026.",
+    "The permit of St. This rule is effective until June 3, 2026.",
+    "A lease of the U.S. This rule is effective until June 3, 2026.",
+    "Pier No. This rule is effective until June 3, 2026.",
+    "A lease signed in Aug. This rule is effective until June 3, 2026.",
+    "The old lease ends at 5 p.m. This rule is effective until June 3, 2026.",
 ]
 NOT_STATED = [
     "",
@@ -162,6 +234,25 @@ EXPIRED = [
     "through June 3, 2026.",
     "This document lists temporary rules of the last quarter. All of them have expired.",
 ]
+STILL_ON = [        # refused since ruling 34
+    f"{EXPIRED[3]} The rule for the west pier is effective.",
+    f"{EXPIRED[3]} Two of the zones are in force.",
+    f"{EXPIRED[3]} The zone at the west pier remains in effect.",
+    f"{EXPIRED[3]} The zone at the west pier takes effect on May 1, 2026.",
+    f"{EXPIRED[3]} The zone at the west pier is still enforced.",
+    f"{EXPIRED[3]} This notice is effective on May 1, 2026.",
+    f"{EXPIRED[3]} The last one will expire on June 3, 2026.",
+    f"{EXPIRED[3]} Some have not expired.",
+    f"{EXPIRED[3]} This document adds two zones to the list.",
+    f"{EXPIRED[3]} The entry for the west pier is removed.",
+    "This document lists temporary rules that have expired and one that is in effect until June 3, "
+    "2026.",
+    "This rule removes the listed safety zones that have expired.",
+    "This rule corrects the list of safety zones that have expired.",
+]
+# such a list gives no end either, also where the rest of the text states one
+LISTS_AND_ENDS = [f"{EXPIRED[3]} {more} This rule is effective until June 3, 2026." for more in (
+    "The rule for the west pier is effective.", "The entry for the west pier is removed.")]
 NOT_EXPIRED = [
     "This document lists temporary rules that will have expired by June 3, 2026.",
     "This document lists temporary rules, some of which have expired.",
@@ -174,7 +265,8 @@ NOT_EXPIRED = [
     "",
 ]
 DATE_CASES = [(text, (JUNE_3, quote)) for text, quote in STATED] + [
-    (text, None) for text in NOT_STATED + EXPIRED + NOT_EXPIRED]
+    (text, None) for text in NOT_STATED + REFUSED + EXPIRED + STILL_ON + LISTS_AND_ENDS
+    + NOT_EXPIRED]
 AROUND = ("effective until July 9, 2025. ", " It expires on August 8, 2030.")
 
 
@@ -193,7 +285,8 @@ def test_end_date(text, want):
 
 def test_end_date_in_the_stored_form_of_a_text():
     """A document's dates are a JSON string in its text: line breaks and quotes are escaped."""
-    dates = 'The "pier" rule is effective from May 1,\n2026,\tuntil 5 p.m. on June\n3, 2026.'
+    dates = ('The "pier" is old.\nThis rule is effective from May 1,\n2026,\tuntil 5 p.m. on '
+             'June\n3, 2026.')
     whole = json.dumps({"dates": dates}, ensure_ascii=False)
     start = whole.index('The \\"pier')
     end_, a, b = cs.end_date(whole, start, len(whole) - 2)
@@ -201,8 +294,18 @@ def test_end_date_in_the_stored_form_of_a_text():
     assert whole[a:b] == "effective from May 1,\\n2026,\\tuntil 5 p.m. on June\\n3, 2026"
 
 
+def test_a_long_text_is_read_in_a_moment():
+    for part in ("on May 1, 2026 ", "from 8 a.m. ", " , ", "and ", "May 1 ", "for x and ",
+                 "This rule is effective "):
+        text = f"This rule is effective {part * 3000}until x until June 3, 2026."
+        start = time.perf_counter()
+        cs.end_date(text, 0, len(text))
+        cs.lists_expired(text, 0, len(text))
+        assert time.perf_counter() - start < 5, part
+
+
 @pytest.mark.parametrize("text,want", [(t, True) for t in EXPIRED] + [
-    (t, False) for t in NOT_EXPIRED + [s for s, _ in STATED]])
+    (t, False) for t in NOT_EXPIRED + STILL_ON + [s for s, _ in STATED]])
 def test_a_list_of_rules_that_have_expired(text, want):
     start = len(AROUND[0])
     assert cs.lists_expired(text.join(AROUND), start, start + len(text)) is want
@@ -272,10 +375,10 @@ def _mistyped(entry):
                 doc.uri)
 
 
-ENDS = cx.temporary_rule("2026-04001", "This \"pier\" rule is effective (\u202ered\u202c) until "
-                                       "June 3, 2026.")
+ENDS = cx.temporary_rule("2026-04001", "The \"pier\" is \u202ered\u202c. This rule is effective "
+                                       "until June 3, 2026.")
 TOO_EARLY = cx.temporary_rule("2026-04002", "This rule is effective until February 3, 2026.")
-A_LIST = cx.temporary_rule("2026-04003", EXPIRED[0])
+A_LIST = cx.temporary_rule("2026-04003", EXPIRED[0].replace("lists", "lists \u202eold\u202c"))
 DOCS = [*cx.AUDIT_DOCS[:2], _mistyped(cx.AUDIT_DOCS[2]), *cx.AUDIT_DOCS[3:], ENDS, TOO_EARLY,
         A_LIST]
 DOC_CITES, DOC_ENDS, DOC_EARLY, DOC_LIST = (d.doc_id for d, _ in (
@@ -352,7 +455,7 @@ def test_every_suggestion_passes_validation(gov_store_copy):
                       if x.provision_id == p.change["resolved_ref"])
             assert [q.quote for q in p.evidence] == [to.text]
         if p.kind == "set_end":
-            assert p.evidence[0].quote == "effective (\u202ered\u202c) until June 3, 2026"
+            assert p.evidence[0].quote == "effective until June 3, 2026"
 
 
 def test_one_that_does_not_hold_is_reported_and_not_written(gov_store_copy, capsys):
