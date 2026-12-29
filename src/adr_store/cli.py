@@ -81,7 +81,8 @@ the gaps that callers reported; it writes nothing), `adr gaps request GAP --stor
 --target JSON [--change JSON] [--evidence DOC:START:END ...] [--answers ID] [--reason TEXT]`,
 `adr curate approve|reject|withdraw ID --note TEXT`, `adr curate list [--status S] [--json]` and
 `adr curate show ID`, each with `--store S [--as USER]` (spec §7: proposals of repairs and the
-decisions of the store's stewards; both need `--as`, and neither changes a build). `adr`
+decisions of the store's stewards; both need `--as`, and neither changes a build), and `adr curate
+suggest --store S [--dry-run] [--json]` (the operator's: proposals that code can work out). `adr`
 is not a security boundary (Phase 2 spec §7.1): whoever can run it
 can read the store directory.
 

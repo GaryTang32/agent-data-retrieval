@@ -1,4 +1,11 @@
-"""Proposals that code can work out from an audit's findings (Phase 6 spec §7).
+"""`adr curate suggest`: proposals that code can work out from an audit's findings (Phase 6 spec
+§7). They are made by `system:suggest`, which is no steward and can never be one; a person decides.
+
+- A dead reference: when one typing error in it explains it, its target (`corrected_target`); else,
+  when its section is there and the paragraph is not, a waiver, since the source is at fault.
+- A temporary rule without an end: the end that its dates state (`end_date`); a waiver when it only
+  lists rules that have expired (`lists_expired`).
+Every other finding is left to a person. What a person has decided is not proposed again.
 
 The rules are fixed and narrow, since a wrong date or target is worse than none: in doubt there is
 no suggestion, and a person reads the source. The patterns were written, and tested on made-up
@@ -25,10 +32,33 @@ A sentence on comments, meetings, publication, actual notice or another rule is 
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterator
-from datetime import date, timedelta
+from collections.abc import Collection, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Literal
 
 from adr_store.applicability import _FIRST_SENTENCE_END
+from adr_store.curation.audit import Caller, audit
+from adr_store.curation.model import Check, Finding, Proposal, Span
+from adr_store.curation.proposals import (
+    Status,
+    all_entries,
+    content_of,
+    propose,
+    timestamp,
+    validate,
+)
+from adr_store.curation.shape import CurationError
+from adr_store.curation.view import View, reading
+from adr_store.store import Store
+from adr_store.units.ecfr import Provision, provisions
+
+PROPOSER = "system:suggest"
+CHECKED: tuple[Check, ...] = ("dead_reference", "open_ended")    # those with suggestions
+OPERATOR = Caller(None, None, True, None)
+_WEIGHT: tuple[Status, ...] = ("rejected", "withdrawn", "approved", "open")
 
 # -- the end of a temporary rule -------------------------------------------------------------------
 
@@ -234,3 +264,132 @@ def corrected_target(ref: str, provisions: Collection[str]) -> str | None:
         return None
     found = {c for c in _one_change(ref) if c in places}
     return found.pop() if len(found) == 1 else None
+
+
+# -- the suggestions -------------------------------------------------------------------------------
+
+def _dead_reference(f: Finding, held: list[Provision], text: str) -> dict | None:
+    ref = f.subject["target_ref"]
+    ids = [p.provision_id for p in held]
+    if (to := corrected_target(ref, ids)) is not None:
+        first = next(p for p in held if p.provision_id == to or p.provision_id.startswith(f"{to}("))
+        return {"kind": "resolve_ref",
+                "target": {k: f.subject[k] for k in ("doc_id", "canonical_ref", "target_ref", "k")},
+                "change": {"resolved_ref": to},
+                "evidence": [Span(doc_id=first.doc_id, start=first.start, end=first.end,
+                                  quote=text[first.start:first.end])],
+                "reason": f"{to} is the only provision that is one typing error away from {ref}"}
+    section = ref.split("(", 1)[0]
+    if section in _places(ids):
+        return _waive(f, "source_fault", f"{section} is in the document, and {ref} is not")
+    return None
+
+
+def _open_ended(f: Finding, text: str) -> dict | None:
+    for s in f.evidence:        # the dates of the document, when they were found in its text
+        if lists_expired(text, s.start, s.end):
+            return _waive(f, "not_a_fault", "the document lists rules that have already expired")
+        if (found := end_date(text, s.start, s.end)) is not None:
+            end, a, b = found
+            return {"kind": "set_end", "target": {"doc_id": s.doc_id},
+                    "change": {"valid_to": end.isoformat()},
+                    "evidence": [Span(doc_id=s.doc_id, start=a, end=b, quote=text[a:b])],
+                    "reason": f"its dates state {end - timedelta(days=1)} as the last day"}
+    return None
+
+
+def _waive(f: Finding, why: str, reason: str) -> dict:
+    return {"kind": "waive", "target": {"finding_id": f.finding_id, "check": f.check},
+            "change": {"reason": why}, "evidence": f.evidence, "reason": reason}
+
+
+def suggestions(store_path: Path, findings: Iterable[Finding], now: datetime) -> list[Proposal]:
+    """The proposals for `findings`, at most one each, by the check and the id of the finding. `now`
+    is the time they are made at and nothing else. They are not validated or written."""
+    store = Store.open(store_path)
+    held: dict[str, list[Provision]] = {}
+    out = []
+    for f in sorted(findings, key=lambda f: (f.check, f.finding_id)):
+        if f.check not in CHECKED:
+            continue
+        doc_id = f.subject["doc_id"]
+        text = store.text(doc_id)
+        if f.check == "open_ended":
+            made = _open_ended(f, text)
+        else:
+            if doc_id not in held:
+                held[doc_id] = provisions(store, doc_id)
+            made = _dead_reference(f, held[doc_id], text)
+        if made is not None:
+            out.append(Proposal(format_version="0.1", answers=f.finding_id, proposer=PROPOSER,
+                                via="suggest", proposed_at=timestamp(now), **made))
+    return out
+
+
+@dataclass(frozen=True)
+class Suggested:
+    """A suggestion and what became of it: `new` (written, or in a dry run would be), `invalid` (not
+    written, for `problem`), or the status of the proposal `pid` of the same content that is there
+    already, whoever made it."""
+
+    proposal: Proposal
+    status: Literal["new", "invalid"] | Status
+    pid: str | None         # None for one that was not written
+    problem: str | None = None
+
+
+@dataclass(frozen=True)
+class Suggestions:
+    suggested: list[Suggested]
+    without: list[Finding]      # findings of `CHECKED` that have no suggestion
+
+
+@contextmanager
+def _told() -> Iterator[None]:
+    """Give the operator the reason of a refusal that `reading` keeps from a proposer: that the
+    store is damaged or cannot be written, which is no verdict on a proposal."""
+    try:
+        yield
+    except CurationError as e:
+        if e.__cause__ is None:
+            raise
+        with reading(OPERATOR):
+            raise e.__cause__ from None
+
+
+def suggest(store_path: Path, now: datetime, *, dry_run: bool = False) -> Suggestions:
+    """Propose what `suggestions` gives for the audit of the store, but for what is proposed or was
+    decided already; with `dry_run` only say what would be proposed. CurationError when the store
+    cannot be read. The audit is of what stays in force, whatever today's date is."""
+    path = Path(store_path)
+    with reading(OPERATOR):
+        # of several of one content the last counts: an open one, else one that is approved
+        known = {content_of(e.proposal): (e.status, e.pid) for e in sorted(
+            all_entries(path), key=lambda e: _WEIGHT.index(e.status))}
+    r = audit(path, docs=None, steward=True, snapshot=None, as_of=date.max, checks=CHECKED)
+    if why := [r.not_run[c] for c in CHECKED if c in r.not_run]:
+        raise CurationError(why[0])
+    found = [f for f in r.findings if f.check in CHECKED]
+    if not found:
+        return Suggestions([], [])
+    me = Caller(PROPOSER, None, False, None)
+    with reading(OPERATOR):
+        view = View(path, me)
+        view.base       # noqa: B018  (read it here, where the operator is told what is damaged)
+        made = suggestions(path, found, now)
+    out = []
+    for p in made:
+        if (there := known.get(content_of(p))) is not None:
+            out.append(Suggested(p, *there))
+            continue
+        with _told():
+            try:
+                validate(path, me, p, view)
+            except CurationError as e:
+                if e.__cause__ is not None:
+                    raise
+                out.append(Suggested(p, "invalid", None, str(e)))
+                continue
+            out.append(Suggested(p, "new", None if dry_run else propose(path, me, p, view)))
+    answered = {p.answers for p in made}
+    return Suggestions(out, [f for f in found if f.finding_id not in answered])

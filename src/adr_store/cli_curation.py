@@ -28,6 +28,7 @@ from adr_store.curation.model import Check, Finding, Kind, Proposal, Span, propo
 from adr_store.curation.proposals import CurationError, Entry, Status, escaped
 from adr_store.curation.shape import one_line
 from adr_store.curation.state import Ids
+from adr_store.curation.suggest import suggest
 from adr_store.curation.transform import Orphan
 from adr_store.curation.view import reading
 
@@ -128,6 +129,18 @@ def _register_curate(subparsers) -> None:
     p.add_argument("--answers", default=None, metavar="FINDING",
                    help="the id of the finding or gap it answers")
     p.add_argument("--reason", default=None, metavar="TEXT", help="why; `retire` needs it")
+    help_ = ("propose, as the operator, the repairs that code can work out: the target of a "
+             "mistyped reference, the end that the dates of a temporary rule state, and waivers "
+             "where the source is at fault or only lists expired rules")
+    p = sub.add_parser("suggest", help=help_, description=f"{help_[0].upper()}{help_[1:]}. Each "
+                       "is a proposal of system:suggest, for a steward to decide on. What was "
+                       "proposed or decided before is not proposed again. The findings without a "
+                       "suggestion are listed too.")
+    p.add_argument("--store", type=Path, required=True, help="store directory")
+    p.add_argument("--dry-run", action="store_true",
+                   help="print what would be proposed, and write nothing")
+    p.add_argument("--json", action="store_true", help="print the suggestions as JSON")
+    p.set_defaults(fn=_suggest)
     for name, what in (("approve", "approve an open proposal"),
                        ("reject", "reject an open proposal"),
                        ("withdraw", "withdraw the approval of a proposal")):
@@ -201,6 +214,36 @@ def _propose(a: argparse.Namespace) -> int:
     pid = proposals.propose(a.store, caller, p)
     print(f"proposed {pid}" if pid == proposal_id(p) else
           f"already proposed, and open: {pid}")
+    return 0
+
+
+def _suggest(a: argparse.Namespace) -> int:
+    r = suggest(a.store, datetime.now(UTC), dry_run=a.dry_run)
+    counts = {s: sum(x.status == s for x in r.suggested)
+              for s in ("new", *get_args(Status), "invalid")} | {"without": len(r.without)}
+    if a.json:
+        # without the time: the same store gives the same output
+        print(json.dumps({"dry_run": a.dry_run, "counts": counts, "suggestions": [
+            {"status": s.status, "id": s.pid, "problem": s.problem,
+             "proposal": s.proposal.model_dump(mode="json", exclude={"proposed_at"})}
+            for s in r.suggested], "without": [f.model_dump(mode="json") for f in r.without]},
+            indent=2))      # ASCII, as in `_list`
+        return 0
+    print(f"{len(r.suggested)} suggestion(s) for {len(r.suggested) + len(r.without)} finding(s): "
+          + ", ".join([f"{counts['new']} {'would be proposed' if a.dry_run else 'proposed'}",
+                       *(f"{counts[s]} already {s}" for s in get_args(Status) if counts[s]),
+                       *([f"{counts['invalid']} not valid"] if counts["invalid"] else [])]))
+    for s in r.suggested:
+        p = s.proposal
+        print(f"{s.pid[:12] if s.pid else '-'}  {s.status}  {p.kind}  answers {p.answers[:12]}")
+        _print_block(_pairs(p.target | p.change | {"why": p.reason}
+                            | ({} if s.problem is None else {"not valid": s.problem})))
+        for q in p.evidence:
+            print(f"  quote of {escaped(q.doc_id)} {q.start}-{q.end}:")
+            _print_block(q.quote)
+    print(f"{len(r.without)} finding(s) without a suggestion")
+    for f in r.without:
+        print(f"  {f.finding_id[:12]}  {f.check}  {escaped(f.detail)}")
     return 0
 
 

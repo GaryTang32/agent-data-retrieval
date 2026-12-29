@@ -47,8 +47,8 @@ from adr_store.curation.view import REFUSED, ProposalFileError, View, open_store
 from adr_store.store import StoreError, _write_once
 
 __all__ = ["CHANGE", "REFUSED", "TARGET", "CurationError", "Entry", "Status", "before_after",
-           "effect_note", "entries", "escaped", "find", "propose", "quote", "timestamp",
-           "validate"]
+           "content_of", "effect_note", "entries", "escaped", "find", "propose", "quote",
+           "timestamp", "validate"]
 
 Status = Literal["open", "approved", "rejected", "withdrawn"]
 LOCK = "decisions.lock"
@@ -201,34 +201,35 @@ def quote(store_path: Path, caller: Caller, doc_id: str, start: int, end: int) -
         return Span(doc_id=found[0], start=start, end=end, quote=text[start:end])
 
 
-def validate(store_path: Path, caller: Caller, p: Proposal) -> None:
-    """CurationError, with one reason, unless `caller` can propose `p`."""
+def validate(store_path: Path, caller: Caller, p: Proposal, view: View | None = None) -> None:
+    """CurationError, with one reason, unless `caller` can propose `p`. `view` is the store as the
+    caller sees it, when it was read already."""
     if caller.name is None:
         raise CurationError("a proposal carries a person's name: give it with --as")
     if p.proposer != caller.name:
         raise CurationError("the proposer is not the caller")
     with reading(caller):
-        view = View(store_path, caller)
+        view = View(store_path, caller) if view is None else view
         if (problem := misshapen(p)) is not None:
             raise CurationError(problem)
         check(view, p, day(p))
         answers(view, p)
 
 
-def _content(p: Proposal) -> str:
+def content_of(p: Proposal) -> str:
     """`content_key`, whatever the order of the quotes."""
     return content_key(p.model_copy(update={"evidence": sorted(
         p.evidence, key=lambda s: (s.doc_id, s.start, s.end))}))
 
 
-def propose(store_path: Path, caller: Caller, p: Proposal) -> str:
+def propose(store_path: Path, caller: Caller, p: Proposal, view: View | None = None) -> str:
     """Write the proposal; its id, or that of an open one of the same content that the caller can
     see. CurationError, with nothing written, when it does not hold (`validate`)."""
-    validate(store_path, caller, p)
+    validate(store_path, caller, p, view)
     path, pid = Path(store_path), proposal_id(p)
     with reading(caller), writing(path, LOCK):
         for e in entries(path, caller):
-            if e.status == "open" and _content(e.proposal) == _content(p):
+            if e.status == "open" and content_of(e.proposal) == content_of(p):
                 return e.pid
             if e.pid == pid:
                 raise CurationError(f"proposal {pid} was already made, and is {e.status}")

@@ -1,6 +1,7 @@
-"""`adr audit` on the real corpora's scratch stores (`.cache/store-p2/<corpus>`; Phase 6 spec §11,
-criteria A3 and T1). The stores are only read: each test checks that no file of one was added,
-removed or written. Skipped where a store is absent."""
+"""`adr audit` and `adr curate suggest --dry-run` on the real corpora's scratch stores
+(`.cache/store-p2/<corpus>`; Phase 6 spec §11, criteria A3 and T1). The stores are only
+read: each test checks that no file of one was added, removed or written. Skipped where a store is
+absent."""
 
 import json
 import os
@@ -11,6 +12,8 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+
+from adr_store.store import Store
 
 pytestmark = pytest.mark.realdata
 
@@ -70,3 +73,26 @@ def test_two_processes_give_the_same_report(corpus, audits):
     assert first == second
     report = json.loads(first)
     assert report["corpus"] == corpus and report["coverage"]["units"] > 0
+
+
+def test_real_suggestions_validate_and_write_nothing():
+    """What is suggested for the gov store is for its stewards: only a dry run, twice."""
+    path = REPO / ".cache" / "store-p2" / "gov"
+    if not (path / "units" / "HEAD").is_file():
+        pytest.skip(f"no scratch store with units at {path}")
+    before = listing(path)
+    first, second = (subprocess.run(
+        [sys.executable, "-m", "adr_store.cli", "curate", "suggest", "--store", str(path),
+         "--dry-run", "--json"], capture_output=True, check=True, cwd=REPO,
+        env={**os.environ, "PYTHONHASHSEED": "random", "HF_HUB_OFFLINE": "1"}).stdout
+        for _ in range(2))
+    assert listing(path) == before
+    assert first == second
+    report, store = json.loads(first), Store.open(path)
+    assert report["dry_run"] and report["suggestions"]
+    assert report["counts"]["invalid"] == 0
+    for s in report["suggestions"]:
+        p = s["proposal"]
+        assert (p["proposer"], p["via"]) == ("system:suggest", "suggest") and p["evidence"]
+        for q in p["evidence"]:
+            assert store.text(q["doc_id"])[q["start"]:q["end"]] == q["quote"]

@@ -2,11 +2,24 @@
 command writes."""
 
 import json
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
+from adr_store import cli
+from adr_store.curation import audit as ca
+from adr_store.curation import model as cm
 from adr_store.curation import suggest as cs
+from adr_store.curation.audit import Caller
+from adr_store.curation.checks import CHECKS, load_audit_ctx
+from adr_store.curation.decide import decide
+from adr_store.curation.proposals import CurationError, all_entries, propose, validate
+from adr_store.store import Store
+from adr_store.units.ecfr import provisions
+from tests.store import curation_fixtures as cx
+from tests.store.tables_fixtures import _doc
+from tests.store.test_curation_audit import STEWARD, put_in_force, set_stewards, waive
 
 # -- the last day of a temporary rule ------------------------------------------------------------
 # (the text, the last day it states or None, the quote). Every sentence is made up. The end is the
@@ -240,3 +253,277 @@ REF_CASES = [
 def test_corrected_target_needs_exactly_one_candidate(ref, known, want):
     assert cs.corrected_target(ref, known) == want
     assert cs.corrected_target(ref, frozenset(known)) == want
+
+
+# -- what is suggested on a store ------------------------------------------------------------------
+
+audited_stores, store_copy = cx.audited_stores, cx.store_copy
+NOW = datetime(2026, 12, 28, 12, 30, tzinfo=UTC)
+ME = Caller("system:suggest", None, False, None)
+BOSS = Caller(STEWARD, None, True, None)
+TYPOS = ", \u00a7 117.31(B), \u00a7 117.40(z) and \u00a7 117.1081(1)(a)"
+
+
+def _mistyped(entry):
+    """The document with three more dead references beside the one to \u00a7 117.999."""
+    doc, raw = entry
+    assert raw.count(b"117.999") == 1
+    return _doc(raw.replace(b"117.999", b"117.999" + TYPOS.encode()), "xml", doc.source_version,
+                doc.uri)
+
+
+ENDS = cx.temporary_rule("2026-04001", "This \"pier\" rule is effective (\u202ered\u202c) until "
+                                       "June 3, 2026.")
+TOO_EARLY = cx.temporary_rule("2026-04002", "This rule is effective until February 3, 2026.")
+A_LIST = cx.temporary_rule("2026-04003", EXPIRED[0])
+DOCS = [*cx.AUDIT_DOCS[:2], _mistyped(cx.AUDIT_DOCS[2]), *cx.AUDIT_DOCS[3:], ENDS, TOO_EARLY,
+        A_LIST]
+DOC_CITES, DOC_ENDS, DOC_EARLY, DOC_LIST = (d.doc_id for d, _ in (
+    DOCS[2], ENDS, TOO_EARLY, A_LIST))
+
+
+@pytest.fixture(scope="module")
+def faulty(tmp_path_factory) -> Path:
+    """The audited gov store with faults that a suggestion can settle; not to be written to."""
+    return cx.make_audited(tmp_path_factory.mktemp("suggest") / "gov", docs=DOCS).path
+
+
+@pytest.fixture
+def gov_store_copy(faulty, tmp_path) -> Path:
+    return cx.scratch_copy(faulty, tmp_path / "gov")
+
+
+def listing(path: Path) -> dict[str, tuple]:
+    """Every file and directory of the store, with what a write would change of it."""
+    return {str(p.relative_to(path)): (p.is_dir(), p.stat().st_mtime_ns, p.stat().st_size,
+                                       b"" if p.is_dir() else p.read_bytes())
+            for p in [path, *path.rglob("*")]}
+
+
+def adr(capsys, path: Path, *args: str) -> tuple[int, str, str]:
+    code = cli.main(["curate", "suggest", "--store", str(path), *args])
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def content(p: cm.Proposal) -> dict:
+    return p.model_dump(mode="json", exclude={"proposed_at"})
+
+
+def findings(path: Path) -> dict[str, cm.Finding]:
+    r = ca.audit(path, docs=None, steward=True, snapshot=None, as_of=date(2026, 12, 28))
+    return {f.finding_id: f for f in r.findings}
+
+
+def test_what_is_suggested(gov_store_copy):
+    path, found = gov_store_copy, findings(gov_store_copy)
+    r = cs.suggest(path, NOW)
+    got = {(p.kind, found[p.answers].subject["target_ref"] if "ref" in found[p.answers].check
+            else p.target.get("doc_id") or found[p.answers].subject["doc_id"],
+            *p.change.values()): s.status for s in r.suggested for p in [s.proposal]}
+    assert got == {
+        ("resolve_ref", "33 CFR 117.31(B)", "33 CFR 117.31(b)"): "new",
+        ("resolve_ref", "33 CFR 117.1081(1)(a)", "33 CFR 117.1081(a)(1)"): "new",
+        ("waive", "33 CFR 117.40(z)", "source_fault"): "new",
+        ("set_end", DOC_ENDS, "2026-06-04"): "new",
+        ("set_end", DOC_EARLY, "2026-02-04"): "invalid",
+        ("waive", DOC_LIST, "not_a_fault"): "new"}
+    # the section is not there; the dates name no day
+    assert {(f.check, f.subject.get("target_ref"), f.subject["doc_id"]) for f in r.without} == {
+        ("dead_reference", "33 CFR 117.999", DOC_CITES), ("open_ended", None, cx.DOC_OPEN)}
+
+
+def test_every_suggestion_passes_validation(gov_store_copy):
+    path, found = gov_store_copy, findings(gov_store_copy)
+    store = Store.open(path)
+    new = [s for s in cs.suggest(path, NOW).suggested if s.status == "new"]
+    assert len(new) == 5 and {e.pid for e in all_entries(path)} == {s.pid for s in new}
+    for s in new:
+        p = s.proposal
+        validate(path, ME, p)
+        assert cm.proposal_id(p) == s.pid and (p.proposer, p.via) == ("system:suggest", "suggest")
+        assert p.evidence and all(store.text(q.doc_id)[q.start:q.end] == q.quote
+                                  for q in p.evidence)
+        f = found[p.answers]
+        if p.kind == "waive":
+            assert p.evidence == f.evidence and p.target["finding_id"] == f.finding_id
+        if p.kind == "resolve_ref":
+            to = next(x for x in provisions(store, DOC_CITES)
+                      if x.provision_id == p.change["resolved_ref"])
+            assert [q.quote for q in p.evidence] == [to.text]
+        if p.kind == "set_end":
+            assert p.evidence[0].quote == "effective (\u202ered\u202c) until June 3, 2026"
+
+
+def test_one_that_does_not_hold_is_reported_and_not_written(gov_store_copy, capsys):
+    path = gov_store_copy
+    code, out, err = adr(capsys, path)
+    assert (code, err) == (0, "")
+    assert "valid_to must be later than 2026-03-01" in out
+    assert not [e for e in all_entries(path) if e.proposal.target.get("doc_id") == DOC_EARLY]
+
+
+def test_running_twice_writes_nothing_new(gov_store_copy, capsys):
+    path = gov_store_copy
+    first = cs.suggest(path, NOW)
+    before = listing(path)
+    again = cs.suggest(path, NOW + timedelta(days=400, seconds=1))
+    assert [s.status for s in first.suggested].count("new") == 5
+    assert [(s.status, s.pid) for s in again.suggested] == [
+        ("open" if s.status == "new" else s.status, s.pid) for s in first.suggested]
+    assert listing(path) == before
+    code, out, _ = adr(capsys, path)
+    assert code == 0 and "5 already open" in out and listing(path) == before
+
+
+@pytest.mark.parametrize("actions,status", [
+    (("reject",), "rejected"), (("approve", "withdraw"), "withdrawn"), (("approve",), "approved")])
+def test_what_a_person_decided_is_not_suggested_again(actions, status, gov_store_copy, capsys):
+    path = gov_store_copy
+    set_stewards(path, STEWARD)
+    cs.suggest(path, NOW)
+    decided = next(e for e in all_entries(path) if e.proposal.kind == "set_end")
+    for action in actions:
+        decide(path, BOSS, decided.pid, action, "no", NOW)
+    before = listing(path)
+    r = cs.suggest(path, NOW + timedelta(days=1))
+    assert [(s.status, s.pid) for s in r.suggested if s.proposal.kind == "set_end"
+            and s.status != "invalid"] == [(status, decided.pid)]
+    code, out, _ = adr(capsys, path)
+    assert code == 0 and f"1 already {status}" in out and listing(path) == before
+    counts = json.loads(adr(capsys, path, "--json")[1])["counts"]
+    assert counts == {"new": 0, "open": 4, "approved": 0, "rejected": 0, "withdrawn": 0,
+                      "invalid": 1, "without": 2} | {status: 1}
+
+
+def test_a_proposal_that_was_rejected_and_made_again_by_a_person_is_open(gov_store_copy):
+    path = gov_store_copy
+    set_stewards(path, STEWARD)
+    cs.suggest(path, NOW)
+    e = next(e for e in all_entries(path) if e.proposal.kind == "set_end")
+    decide(path, BOSS, e.pid, "reject", "no", NOW)
+    again = propose(path, Caller("user:ann", None, False, None), e.proposal.model_copy(
+        update={"proposer": "user:ann", "via": "cli"}))
+    s, = (s for s in cs.suggest(path, NOW).suggested if s.proposal.target.get("doc_id") == DOC_ENDS)
+    assert (s.status, s.pid) == ("open", again)
+
+
+def test_suggest_never_decides(gov_store_copy, capsys):
+    path = gov_store_copy
+    heads = {p: p.read_bytes() for p in path.rglob("HEAD")}
+    assert cs.suggest(path, NOW).suggested
+    assert {p: p.read_bytes() for p in path.rglob("HEAD")} == heads
+    assert {p.name for p in (path / "curation").iterdir()} == {"proposals", "decisions.lock"}
+    assert {e.status for e in all_entries(path)} == {"open"}
+    pid = all_entries(path)[0].pid
+    # nor when the list of stewards or the caller says that it may
+    set_stewards(path, "system:suggest")
+    for action in ("approve", "reject"):
+        for caller in (ME, Caller(ME.name, None, True, None)):
+            with pytest.raises(Exception, match="steward"):
+                decide(path, caller, pid, action, "yes", NOW)
+        assert cli.main(["curate", action, "--store", str(path), "--as", "system:suggest", "--note",
+                         "yes", pid]) == 2
+    capsys.readouterr()
+    assert {e.status for e in all_entries(path)} == {"open"}
+    with pytest.raises(SystemExit):     # the operator's command: it takes no caller
+        adr(capsys, path, "--as", STEWARD)
+
+
+@pytest.mark.parametrize("args", [("--dry-run",), ("--dry-run", "--json")])
+@pytest.mark.parametrize("curated", [False, True])
+def test_a_dry_run_writes_nothing_at_all(args, curated, gov_store_copy, capsys):
+    path = gov_store_copy
+    if curated:
+        cs.suggest(path, NOW)
+        (path / "curation" / "decisions.lock").unlink()
+        for e in all_entries(path)[:2]:
+            (path / "curation" / "proposals" / f"{e.pid}.json").unlink()
+    before = listing(path)
+    code, out, err = adr(capsys, path, *args)
+    assert (code, err) == (0, "") and "2026-06-04" in out
+    assert listing(path) == before
+    dry = cs.suggest(path, NOW, dry_run=True)
+    assert listing(path) == before
+    wet = cs.suggest(path, NOW)
+    assert [(s.status, content(s.proposal)) for s in dry.suggested] == [
+        (s.status, content(s.proposal)) for s in wet.suggested]
+    assert all(s.pid is None for s in dry.suggested if s.status == "new")
+
+
+def test_neither_the_time_nor_the_order_of_findings_changes_a_suggestion(gov_store_copy, capsys):
+    path = gov_store_copy
+    found = list(findings(path).values())
+    first = cs.suggestions(path, found, NOW)
+    assert len(first) == 6
+    later = cs.suggestions(path, found[::-1], datetime(1999, 1, 1, tzinfo=UTC))
+    assert [content(p) for p in later] == [content(p) for p in first]
+    assert {p.proposed_at for p in later} == {"1999-01-01T00:00:00Z"}
+    keys = [(next(f.check for f in found if f.finding_id == p.answers), p.answers) for p in first]
+    assert keys == sorted(keys)
+    outs = [adr(capsys, path, "--dry-run", "--json")[1] for _ in range(2)]
+    assert outs[0] == outs[1] and "proposed_at" not in outs[0]
+
+
+def test_only_dead_references_and_missing_ends_have_suggestions(gov_store_copy):
+    path = gov_store_copy
+    ctx = load_audit_ctx(path, docs=None, as_of=date(2026, 12, 28), include_superseded=True)
+    others = [f for check, fn in CHECKS.items() if check not in ("dead_reference", "open_ended")
+              for f in fn(ctx)]
+    assert others and cs.suggestions(path, others, NOW) == []
+
+
+def test_text_of_documents_is_escaped(gov_store_copy, capsys):
+    path = gov_store_copy
+    for args in (("--dry-run",), ("--dry-run", "--json"), ()):
+        out = adr(capsys, path, *args)[1]
+        assert "June 3, 2026" in out and "\\u202e" in out
+        assert all(ch.isprintable() or ch == "\n" for ch in out)
+
+
+def test_a_waived_finding_gets_no_suggestion(gov_store_copy):
+    path = gov_store_copy
+    f, = (f for f in findings(path).values() if f.subject.get("target_ref") == "33 CFR 117.40(z)")
+    r = cs.suggest(path, NOW, dry_run=True)
+    assert len(r.suggested) == 6 and f.finding_id in {s.proposal.answers for s in r.suggested}
+    put_in_force(path, [waive(f)])
+    r = cs.suggest(path, NOW, dry_run=True)
+    assert len(r.suggested) == 5
+    assert f.finding_id not in {s.proposal.answers for s in r.suggested} | {
+        w.finding_id for w in r.without}
+
+
+def test_a_store_with_nothing_to_suggest_stays_as_it_is(store_copy, capsys):
+    path = store_copy("research")
+    before = listing(path)
+    code, out, err = adr(capsys, path)
+    assert (code, err) == (0, "") and "0 finding(s)" in out
+    assert listing(path) == before
+
+
+@pytest.mark.parametrize("damage", ["units", "log", "no-units"])
+def test_a_store_that_cannot_be_read_is_refused_with_the_reason(damage, gov_store_copy, capsys):
+    path = gov_store_copy
+    if damage == "units":
+        for f in (path / "units").rglob("*rule_card*.jsonl"):
+            f.write_bytes(b"{}\n")
+    elif damage == "no-units":
+        (path / "units" / "HEAD").unlink()
+    else:
+        (path / "curation").mkdir()
+        (path / "curation" / "decisions.jsonl").write_bytes(b"{}\n")
+    before = listing(path)
+    code, out, err = adr(capsys, path)
+    assert (code, out) == (2, "")
+    assert {"units": "rule_card", "no-units": "units/HEAD", "log": "decisions.jsonl:1"}[
+        damage] in err
+    assert "Traceback" not in err and listing(path) == before
+
+
+def test_a_proposal_that_cannot_be_written_is_an_error_not_a_verdict(gov_store_copy, monkeypatch):
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("adr_store.curation.proposals._write_once", full)
+    with pytest.raises(CurationError, match="No space left"):
+        cs.suggest(gov_store_copy, NOW)
