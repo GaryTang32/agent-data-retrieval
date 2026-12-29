@@ -57,7 +57,7 @@ from adr_eval.models import (
     jsonl_lines,
 )
 from adr_store import applicability as ap
-from adr_store.handles import served_overlay
+from adr_store.curation.state import in_force
 from adr_store.store import Store
 from adr_store.tables.contracts import Contract, load_contracts
 from adr_store.tables.engine import QUERY_LIMIT_MAX, ViewDB, run_query
@@ -188,7 +188,8 @@ def fact_rows(store_path: Path, facts: list[Facts], all_units: list[Unit]
     (without it every version would count)."""
     rows = drawbridge_rows(facts, all_units)
     store = Store.open(store_path)
-    overlay = served_overlay(store_path, store.snapshot_id)
+    overlay = ap.load_overlay(store_path, store.snapshot_id,
+                              curation=in_force(store_path, store.snapshot_id))
     if overlay is None:
         raise TablesError(f"{store_path}: no applicability overlay for snapshot "
                           f"{store.snapshot_id[:12]}: the version in force is unknown\nfix: "
