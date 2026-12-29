@@ -12,7 +12,6 @@ import json
 import os
 import re
 import sys
-import unicodedata
 from collections import defaultdict
 from dataclasses import asdict
 from datetime import UTC, date, datetime
@@ -35,6 +34,7 @@ from adr_store.curation.state import Ids
 from adr_store.curation.suggest import Around, suggest
 from adr_store.curation.transform import Orphan
 from adr_store.curation.view import reading
+from adr_store.units.contracts import UNIT_TYPES
 
 FILTERED = "in the store, but not for the date or part asked for"
 AS_HELP = ("run as this user principal (e.g. user:acme-0) with the ACL enforced, as `adr search` "
@@ -49,6 +49,8 @@ BLANKS = 8      # so many spaces are printed as they are; a longer run is counte
 # printable to Python, and nothing on the screen
 _BLANK = str.maketrans({c: f"\\u{ord(c):04x}" for c in "\u115f\u1160\u2800\u3164\uffa0"})
 ID_HELP = "the id of the proposal, or the first 8 or more characters of it"
+# with spaces in it (`units.envelope.unit_id`)
+_UNIT_ID = re.compile(rf"((?:{'|'.join(UNIT_TYPES)})/.{{1,300}}?/[0-9a-f]{{12}}/[0-9a-f]{{16}})")
 
 
 def register(subparsers) -> None:
@@ -183,6 +185,8 @@ def _register_curate(subparsers) -> None:
     p.add_argument("--status", default=None, choices=get_args(Status), help="only these")
     p.add_argument("--json", action="store_true", help="print them as JSON")
     p = command("show", _show, "show a proposal: what it changes, its quotes and its decisions")
+    p.description += (". Long lines are broken to fit the terminal: `adr curate list --json` gives "
+                      "the full values")
     p.add_argument("id", metavar="ID", help=ID_HELP)
 
 
@@ -412,8 +416,15 @@ def _print_block(text: str) -> None:
 
 def print_text(line: str, file: TextIO | None = None) -> None:
     """Print a line that begins with our own words or with `BLOCK` and holds untrusted text:
-    escaped, in rows that fit the terminal, a long run of blanks counted (in a narrower window than
-    was measured they would be what moves the text to the left edge)."""
+    escaped, in rows that fit the terminal, a long run of spaces counted.
+
+    So no row of the terminal begins with the text, but in these cases: the window is narrower than
+    was measured (made so later, or under `NARROWEST` columns, which is not believed), or the output
+    was kept and is shown elsewhere. A row can then wrap; the counted spaces make it harder to
+    choose what comes to the left edge, but other filler can still do it. And a terminal that
+    reorders right-to-left text can show a part of a row left of where it stands, before the
+    mark too. The output of `--json` is for programs: its lines are not broken, and wrap on a
+    terminal."""
     line = re.sub(f" {{{BLANKS + 1},}}", lambda m: f" [{len(m[0])} spaces] ",
                   escaped(line).translate(_BLANK))
     for row in _rows(line, _width()):
@@ -423,7 +434,8 @@ def print_text(line: str, file: TextIO | None = None) -> None:
 def _width() -> int:
     """The columns of the terminal: the fewest that `COLUMNS` or a standard stream names (stdout can
     be a pipe to a pager)."""
-    said = [int(c)] if (c := os.environ.get("COLUMNS", "")).isdecimal() else []
+    c = os.environ.get("COLUMNS", "")
+    said = [int(c)] if re.fullmatch(r"\d{1,6}", c, re.ASCII) else []
     for stream in (sys.__stdin__, sys.__stdout__, sys.__stderr__):
         try:
             said.append(os.get_terminal_size(stream.fileno()).columns)
@@ -433,29 +445,28 @@ def _width() -> int:
 
 
 def _rows(line: str, width: int) -> list[str]:
-    """`line` in rows of at most `width` columns, broken after a space where there is one in the
-    second half of the row."""
+    """`line` in rows of at most `width` columns. An id or a word goes to the next row whole when
+    that can hold it, and is broken when it cannot."""
+    pieces = [p for n, part in enumerate(_UNIT_ID.split(line))
+              for p in ([part] if n % 2 else re.findall(" +|[^ ]+", part))]
     out, row, used = [], "", 0
-    for ch in line:
-        if used + _columns(ch) > width:
-            cut = row.rfind(" ") + 1
-            cut = cut if cut > max(len(row) // 2, len(MORE)) else len(row)
-            out.append(row[:cut])
-            row = MORE + row[cut:]
-            used = sum(map(_columns, row))
-        row, used = row + ch, used + _columns(ch)
+    for piece in pieces:
+        if used + _columns(piece) > width >= len(MORE) + _columns(piece):
+            out.append(row)
+            row, used = MORE, len(MORE)
+        for ch in piece:
+            if used + _columns(ch) > width:
+                out.append(row)
+                row, used = MORE, len(MORE)
+            row, used = row + ch, used + _columns(ch)
     return [*out, row]
 
 
-def _columns(ch: str) -> int:
-    """The most columns that a terminal gives the character: some show an ambiguous one, a regional
-    indicator (U+1F1E6 to U+1F1FF) or what stands before the emoji selector (U+FE0F) wider."""
-    if ch.isascii() or ch == "\ufe0f":
-        return 1
-    if unicodedata.category(ch) in ("Mn", "Me"):
-        return 0
-    wide = unicodedata.east_asian_width(ch) in "WFA" or 0x1F1E6 <= ord(ch) <= 0x1F1FF
-    return 2 if wide else 1
+def _columns(text: str) -> int:
+    """The most columns that a terminal can give the text: two for each character that is not ASCII.
+    Terminals have different tables of them, and newer ones than Python; some give a combining
+    character a column or two of its own. A row can so be shorter than it need be, not longer."""
+    return sum(1 if ch.isascii() else 2 for ch in text)
 
 
 def _date(s: str) -> date:

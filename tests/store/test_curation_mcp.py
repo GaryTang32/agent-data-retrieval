@@ -422,7 +422,9 @@ def test_a_smaller_store_refuses_in_the_same_words(valid, full_copy, references,
         assert mine == theirs and mine
 
 
-def test_the_result_does_not_tell_that_another_proposed_the_same(path, valid, on):
+def test_a_repeat_of_what_another_proposed_is_answered_in_the_same_words(path, valid, on):
+    # not hidden: an id covers the name and the time of its proposal, so an agent can work out that
+    # it is not its own. The spec allows that for a proposal it may see
     p = valid["add_alias"]
     first = ask(path, BOB, "kb_propose", args_of(p))
     again = ask(path, ANN, "kb_propose", args_of(p))

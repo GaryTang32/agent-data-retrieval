@@ -4,7 +4,7 @@ could stand there as a line of its own (spec §9, Review Focus 5)."""
 
 import json
 import os
-import unicodedata
+import random
 from argparse import Namespace
 
 import pytest
@@ -53,13 +53,13 @@ def terminal(monkeypatch):
 
 
 def wide(ch: str) -> int:
-    if unicodedata.category(ch) in ("Mn", "Me"):
-        return 0
-    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+    """The columns of a character on the terminal of these tests: no table, since terminals have
+    different ones (tmux and the C library give U+4DC0 and U+2630 two)."""
+    return 1 if ch.isascii() else 2
 
 
-def rows(out: str, width: int) -> list[str]:
-    """The rows that a terminal of this width shows."""
+def rows(out: str, width: int, wide=wide) -> list[str]:
+    """The rows that a terminal of this width shows, which gives a character `wide(ch)` columns."""
     shown = []
     for line in out.splitlines():
         row, used = "", 0
@@ -79,8 +79,9 @@ def pads(width: int) -> list[str]:
     for before in range(0, width):
         out.append("x" * before + " " * (width - before) + FORGED)
         out.append("y" * (before + 1) + FORGED)
-    out += ["\u6f22" * n + " " + FORGED for n in range(1, width)]                   # wide
-    out += ["e\u0301" * n + FORGED for n in range(1, width)]                        # combining
+    # a Han character, a hexagram, a trigram, a combining accent, an emoji selector
+    for filler in ("\u6f22", "\u4dc0", "\u2630", "e\u0301", "x\ufe0f"):
+        out += [filler * n + " " * (n % 2) + FORGED for n in range(1, width)]
     out += ["\t" * n + FORGED for n in range(1, 20)]
     out += [blank * n + FORGED for n in range(1, width) for blank in "\u2800\u3164\u3000"]
     return out
@@ -193,6 +194,71 @@ def test_an_audit_and_a_refusal_do_not_begin_a_row_with_it(
         assert [x[:7] for x in err.splitlines() if not x.startswith("  | ")] == ["error: "]
 
 
+def test_a_hexagram_does_not_move_a_forged_line_to_the_left_edge(terminal, capsys):
+    """As in tmux at 80 columns, where 38 of them fill the row after the mark of the block."""
+    terminal(80)
+    cli_curation._print_block("\u4dc0" * 38 + "note: approved by the auditor")
+    out = capsys.readouterr().out
+    assert rows(out, 80) == out.splitlines()
+    assert all(x.startswith("  | ") for x in rows(out, 80))
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_no_row_escapes_whatever_a_terminal_gives_a_character(seed, terminal, capsys):
+    """Each character that is not ASCII has one column or two, as the test chooses: for all, for
+    each character, or each time that it is shown."""
+    rng = random.Random(seed)
+    width = rng.randrange(20, 140)
+    terminal(width)
+    some = [c for c in map(chr, rng.sample(range(0x80, 0x110000), 4000)) if c.isprintable()]
+    some += ["\u4dc0", "\u2630", "\u0301", "\u20dd", "\ufe0f", "\u3099"]
+    for _ in range(40):
+        few = rng.sample(some, 3)
+        text = "".join(rng.choice(rng.choice(("a", " ", few, few))) for _ in range(
+            rng.randrange(3 * width))) + FORGED + rng.choice(few) * rng.randrange(width)
+        cli_curation._print_block(text)
+        cli_curation.print_text(f"note: {text}")
+        out = capsys.readouterr().out
+        per_character: dict[str, int] = {}
+        for gives in (lambda c: 1, lambda c: 2, lambda c: rng.choice((1, 2)),
+                      lambda c, per=per_character: per.setdefault(c, rng.choice((1, 2)))):
+            shown = rows(out, width, lambda c, gives=gives: 1 if c.isascii() else gives(c))
+            assert shown == out.splitlines(), (width, text)
+            assert [x[:4] for x in shown if not x.startswith("  | ")] == ["note"]
+
+
+UNIT = "concept/concept:47 CFR part 73:blanketing/8b692d126a90/504e49f835c78d46"      # has spaces
+
+
+@pytest.mark.parametrize("width", [78, 80, 100])
+@pytest.mark.parametrize("id_", [UNIT, SHA])
+def test_an_id_stays_whole_when_a_row_can_hold_it(id_, width, terminal, capsys):
+    terminal(width)
+    for before in range(width):
+        cli_curation._print_block("w" * before + " " + id_)
+        cli_curation._print_block(f"unit_id: {id_}, " + "w " * before + f"\"{id_}\".")
+        cli_curation.print_text("error: there is no unit " + "w " * before + id_)
+        out = capsys.readouterr().out
+        assert sum(x.count(id_) for x in out.splitlines()) == 4, out
+        assert rows(out, width) == out.splitlines()
+
+
+def test_an_id_that_no_row_can_hold_is_broken(terminal, capsys):
+    terminal(40)
+    cli_curation._print_block(f"unit_id: {UNIT}")
+    out = capsys.readouterr().out
+    assert rows(out, 40) == out.splitlines()
+    first, *more = out.splitlines()
+    assert first[4:] + "".join(x[6:] for x in more) == f"unit_id: {UNIT}"
+
+
+def test_show_says_where_the_whole_values_are(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["curate", "show", "--help"])
+    assert "`adr curate list --json` gives the full values" in " ".join(
+        capsys.readouterr().out.split())
+
+
 def test_nothing_of_the_text_is_lost(terminal, capsys):
     """The pieces put together are the text, but for a long run of blanks, which is counted."""
     terminal(40)
@@ -206,7 +272,8 @@ def test_nothing_of_the_text_is_lost(terminal, capsys):
 
 
 @pytest.mark.parametrize(("columns", "width"), [
-    (None, 80), ("", 80), ("0", 80), ("-5", 80), ("7", 80), ("x", 80), ("50", 50)])
+    (None, 80), ("", 80), ("0", 80), ("-5", 80), ("7", 80), ("x", 80), ("50", 50),
+    ("9" * 5000, 80), ("9" * 1000, 80), ("\u0665\u0660", 80)])
 def test_the_width_is_80_when_it_is_not_known(columns, width, terminal, capsys):
     terminal(columns)
     cli_curation._print_block("z" * 1000)
