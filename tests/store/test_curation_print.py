@@ -5,6 +5,7 @@ could stand there as a line of its own (spec §9, Review Focus 5)."""
 import json
 import os
 import random
+import sys
 from argparse import Namespace
 
 import pytest
@@ -286,6 +287,44 @@ def test_the_narrowest_of_what_is_said_counts(terminal, monkeypatch, capsys):
     monkeypatch.setattr(os, "get_terminal_size", lambda fd=1: os.terminal_size((60, 20)))
     cli_curation._print_block("z" * 1000)
     assert len(capsys.readouterr().out.splitlines()[0]) == 60
+
+
+LOCALES = [     # (LC_ALL, LC_CTYPE, LANG), whether a pager reads UTF-8 then
+    (("", "", "en_US.UTF-8"), True), (("", "", "C.utf8"), True), (("de_DE.UTF-8", "", "C"), True),
+    (("", "C.UTF-8", "en_US.UTF-8"), True), (("", "de_DE.UTF-8", ""), True),
+    (("", "", ""), False), (("", "", "C"), False), (("", "", "de_DE.ISO-8859-1"), False),
+    (("", "", "de_DE"), False), (("C", "", "en_US.UTF-8"), False),
+    (("", "de_DE.ISO-8859-15@euro", "en_US.UTF-8"), False),
+    # Python sets LC_CTYPE so when it finds the locale C; a pager beside it does not see that
+    (("", "C.UTF-8", ""), False), (("", "C.UTF-8", "C"), False)]
+
+
+@pytest.mark.parametrize(("named", "utf8"), LOCALES)
+@pytest.mark.parametrize("to_terminal", [True, False])
+def test_a_pager_that_does_not_read_utf_8_gets_escapes(named, utf8, to_terminal, terminal,
+                                                       monkeypatch, capsys):
+    """`less` shows each byte of a character as `<E4>` then, four columns: rows would overflow."""
+    terminal(40)
+    for name, value in zip(("LC_ALL", "LC_CTYPE", "LANG"), named, strict=True):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: to_terminal)
+    cli_curation._print_block("\u6f22\u00e4" * 30 + FORGED)
+    out = capsys.readouterr().out
+    assert out.isascii() == (not utf8 and not to_terminal)
+    assert rows(out, 40) == out.splitlines() and all(
+        x.startswith("  | ") for x in out.splitlines())
+    joined = "".join(x[6:] if n else x[4:] for n, x in enumerate(out.splitlines()))
+    assert joined == ("\\u6f22\\xe4" * 30 if out.isascii() else "\u6f22\u00e4" * 30) + FORGED
+
+
+def test_an_audit_as_json_is_ascii(gov_store, monkeypatch, capsys):
+    """A terminal obeys a bidirectional override, which a document can hold."""
+    said = audit(gov_store.path, docs=None, steward=True, snapshot=None, as_of=ta.DAY).model_copy(
+        update={"findings": [finding("\u202egnp \u6f22 \U0001f600")]})
+    monkeypatch.setattr(cli_curation.audit_mod, "audit", lambda *a, **kw: said)
+    assert cli.main(["audit", "--store", str(gov_store.path), "--json"]) == 0
+    out = capsys.readouterr().out
+    assert out.isascii() and json.loads(out) == said.model_dump(mode="json")
 
 
 def test_the_way_from_the_tools_to_the_steward(path, valid, terminal, capsys):

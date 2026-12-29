@@ -416,19 +416,32 @@ def _print_block(text: str) -> None:
 
 def print_text(line: str, file: TextIO | None = None) -> None:
     """Print a line that begins with our own words or with `BLOCK` and holds untrusted text:
-    escaped, in rows that fit the terminal, a long run of spaces counted.
+    escaped, in rows that fit the terminal, a long run of spaces counted. What does not go to a
+    terminal is ASCII unless the locale is of UTF-8: a pager shows each byte as `<E4>` otherwise.
 
     So no row of the terminal begins with the text, but in these cases: the window is narrower than
-    was measured (made so later, or under `NARROWEST` columns, which is not believed), or the output
-    was kept and is shown elsewhere. A row can then wrap; the counted spaces make it harder to
-    choose what comes to the left edge, but other filler can still do it. And a terminal that
-    reorders right-to-left text can show a part of a row left of where it stands, before the
-    mark too. The output of `--json` is for programs: its lines are not broken, and wrap on a
-    terminal."""
-    line = re.sub(f" {{{BLANKS + 1},}}", lambda m: f" [{len(m[0])} spaces] ",
-                  escaped(line).translate(_BLANK))
+    was measured (made so later, or under `NARROWEST` columns, which is not believed), the output
+    was kept and is shown elsewhere, or the terminal, or the pager against the locale, does not
+    read UTF-8 (also when the locale named is not installed) and gives a character more than two
+    columns. A row can then wrap; the counted spaces make it harder to choose what comes to the
+    left edge, but other filler can still do it. And a terminal that reorders right-to-left text
+    can show a part of a row left of where it stands, before the mark too. The output of `--json`
+    is for programs: its lines are not broken, and wrap on a terminal."""
+    line = escaped(line).translate(_BLANK)
+    if not ((file or sys.stdout).isatty() or _utf8_locale()):
+        line = line.encode("ascii", "backslashreplace").decode("ascii")
+    line = re.sub(f" {{{BLANKS + 1},}}", lambda m: f" [{len(m[0])} spaces] ", line)
     for row in _rows(line, _width()):
         print(row, file=file)
+
+
+def _utf8_locale() -> bool:
+    """Whether the locale that a program beside this one has is of UTF-8, as its name says. Python
+    itself sets LC_CTYPE to one of these three when it finds the locale C (PEP 538), so they count
+    only when LANG says so too."""
+    of_all, own, lang = (os.environ.get(k, "") for k in ("LC_ALL", "LC_CTYPE", "LANG"))
+    name = of_all or (own if own not in ("C.UTF-8", "C.utf8", "UTF-8") else "") or lang
+    return re.search(r"utf-?8", name, re.IGNORECASE) is not None
 
 
 def _width() -> int:
@@ -549,7 +562,7 @@ def _audit(a: argparse.Namespace) -> int:
     if a.save:
         print(f"saved {audit_mod.save_audit(a.store, r)}", file=sys.stderr)
     if a.json:
-        print(json.dumps(r.model_dump(mode="json"), indent=2, ensure_ascii=False))
+        print(json.dumps(r.model_dump(mode="json"), indent=2))      # ASCII, as in `_list`
     else:
         _print_report(r)
     return 0

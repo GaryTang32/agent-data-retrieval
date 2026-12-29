@@ -96,8 +96,9 @@ def _default_unit_tuning(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def _wide_terminal(monkeypatch):
     """A terminal on which no line of the curation commands is broken, so that a test can look for a
-    whole line; `tests/store/test_curation_print.py` sets widths of its own."""
+    whole line, in a UTF-8 locale; `tests/store/test_curation_print.py` sets its own of both."""
     monkeypatch.setenv("COLUMNS", "100000")
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")
 
 
 @pytest.fixture(autouse=True)
