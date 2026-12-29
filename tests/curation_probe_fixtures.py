@@ -4,6 +4,7 @@ lists that hide some documents from each tenant, and gold cases that fit them. N
 called."""
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from adr_eval.golden import graph as graph_golden
 from adr_eval.llm import CachedStubClient
 from adr_eval.models import write_items
 from adr_eval.probes.curation_setup import AS_OF, Options
+from adr_eval.probes.curation_unchanged import code_id
 from adr_store import acl
 from adr_store.curation import config as curation_config
 from adr_store.curation import state
@@ -67,22 +69,57 @@ def probe_stores(tmp_path_factory):
                 drawn = cases(path) if name == "gov" else []
             made[name] = path, Options(
                 n=2, removed=4, leaks=100, callers=4, tuning="lexical", directory=directory,
-                policy=policy, gov_config=uf.UNITS_GOV_CONFIG, gold=_gold(name, path, drawn))
+                policy=policy, gov_config=uf.UNITS_GOV_CONFIG, gold=_gold(name, path, drawn),
+                start=Start(path.with_name(f"{path.name}-llm")),
+                golden=path.with_name("v02.jsonl") if name == "gov" else None,
+                # the code of today stands in for that of before; a change is patched in, and so in
+                # this process only
+                before_src=runner.REPO_ROOT, before_id=code_id(runner.REPO_ROOT))
         return made[name]
 
     return stores
 
 
-def _gold(name: str, path: Path, drawn: list):
+@dataclass(frozen=True)
+class Gold:
+    """The gold arguments of `apply_set` for a fixture store. The processes of R2 get it pickled."""
+
+    items: Path | None      # the golden file, of gov
+    drawn: list
+
+    def __call__(self, copy: Path) -> dict:
+        if self.items is None:
+            return {"unit_cases": [], "unit_hit": None, "graph_cases": [], "retrieval": None}
+        return {"unit_cases": ta.GOV_CASES, "unit_hit": ta.live_hit, "graph_cases": self.drawn,
+                "retrieval": phase6.retrieval_lost(copy, self.items, AS_OF)}
+
+
+def _gold(name: str, path: Path, drawn: list) -> Gold:
     if name != "gov":
-        return lambda copy: {"unit_cases": [], "unit_hit": None, "graph_cases": [],
-                             "retrieval": None}
+        return Gold(None, [])
     items = path.with_name("v02.jsonl")
     write_items(items, [
         ta._dev_item(path, "v02-1", cx.DOC_NEW, "open promptly and fully for",
                      "drawbridges open promptly and fully for the passage of vessels")])
-    return lambda copy: {"unit_cases": ta.GOV_CASES, "unit_hit": ta.live_hit, "graph_cases": drawn,
-                         "retrieval": phase6.retrieval_lost(copy, items, AS_OF)}
+    return Gold(items, drawn)
+
+
+@dataclass(frozen=True)
+class Start:
+    """What `probe_env` patches here, in a process that a probe starts."""
+
+    llm: Path
+
+    def __call__(self) -> None:
+        state.os.fsync = lambda fd: None
+        runner.make_client = lambda *a, **kw: _replayed(self.llm)
+
+
+def _replayed(llm: Path) -> CachedStubClient:
+    def no_call(system, user, repeat):
+        raise AssertionError("a probe made a model call")
+
+    return CachedStubClient("stub", Cache(llm), no_call)
 
 
 @pytest.fixture
@@ -94,12 +131,7 @@ def probe_env(monkeypatch, probe_stores):
 
     def use(name: str) -> tuple[Path, Options]:
         path, opts = probe_stores(name)
-
-        def no_call(system, user, repeat):
-            raise AssertionError("a probe made a model call")
-
-        monkeypatch.setattr(runner, "make_client", lambda *a, **kw: CachedStubClient(
-            "stub", Cache(path.with_name(f"{path.name}-llm")), no_call))
+        monkeypatch.setattr(runner, "make_client", lambda *a, **kw: _replayed(opts.start.llm))
         if name == "gov":
             golden = curation_config.GOLDEN_ROOT / "golden" / "gov" / "v0.2"
             golden.mkdir(parents=True, exist_ok=True)

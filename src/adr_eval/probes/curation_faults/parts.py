@@ -39,6 +39,16 @@ _HIDES = {("tables-snapshot", "units-tables"), ("tables-snapshot", "graph-tables
           ("graph-snapshot", "graph-units"), ("graph-snapshot", "graph-tables")}
 
 
+def stale_kinds(copy: Path) -> list[str]:
+    """The kinds that the copy's parts can have, one at a time."""
+    return [k for k, in _stale_choices(copy, 1, together=False)]
+
+
+def stale_sets(copy: Path) -> list[tuple[str, ...]]:
+    """The sets of kinds that the copy's parts can have at once, each saying something."""
+    return [ks for n in range(1, len(STALE) + 1) for ks in _stale_choices(copy, n, together=True)]
+
+
 def _stale_choices(copy: Path, n: int, *, together: bool) -> list[tuple[str, ...]]:
     """The sets of `n` kinds that the copy's parts can have; with `together`, at once."""
     has = {"tables": tables_overlay.read_head(copy) is not None, "units": True,
@@ -67,9 +77,9 @@ def _other_snapshot(copy: Path, folder: str) -> str:
 def make_stale(store_copy: Path, kinds: Sequence[str], seed: int, *, use: bool = True
                ) -> list[dict]:
     """Make the parts of the scratch copy stale in the ways `kinds` (of `STALE`), each part built
-    on the others as they then are; the key of each: part, the id of what the store has, and the
-    id of what the part is of. Not `use`: the builds are written and no HEAD names them; a key is
-    then the part and what it is of."""
+    on the others as they then are; the key of each: part, what other part it was built from, the id
+    of what the store has, and the id of what the part is of. Not `use`: the builds are written and
+    no HEAD names them; a key is then without what the store has."""
     copy = _scratch(store_copy)
     snapshot, ids = Store.open(copy).snapshot_id, serving(copy)
     other = None
@@ -84,7 +94,8 @@ def make_stale(store_copy: Path, kinds: Sequence[str], seed: int, *, use: bool =
     def named(part: str, of: str, has: str | None) -> None:
         if f"{part}-{of}" in kinds:
             found = other if of == "snapshot" else gone(f"{part}-{of}")
-            out.append({"part": part, "found": found} | ({"expected": has} if use else {}))
+            out.append({"part": part, "of": of, "found": found} | (
+                {"expected": has} if use else {}))
 
     tables_id = tables_overlay.read_head(copy)
     named("tables", "snapshot", snapshot)

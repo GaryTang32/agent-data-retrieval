@@ -1419,14 +1419,17 @@ def _curation(a: argparse.Namespace) -> int:
         rows=tuple((Path(b), Path(c)) for b, c in a.rows), described=a.described,
         units_gold=tuple(a.units_gold) or None, graph_gold=tuple(a.graph_gold) or None,
         golden=a.golden, directory=a.directory, policy=a.policy, generator=a.generator,
-        keep=a.keep)
-    scratch = Path(a.scratch or phase6.SCRATCH_ROOT)
+        keep=a.keep, before_src=a.before_src)
+    scratch, out_root = Path(a.scratch or phase6.SCRATCH_ROOT), Path(a.out or phase6.OUT_ROOT)
     guarded = {s: phase6.fingerprint(s) for s in [*stores, *filter(None, [a.tables_store])]}
     if missing := [str(s) for s, files in guarded.items() if not files]:
         raise runner.RunError(f"there is no store at {', '.join(missing)}")
-    if inside := [str(s) for s in guarded if scratch.resolve().is_relative_to(Path(s).resolve())]:
-        raise runner.RunError(f"--scratch {scratch} is inside the store {inside[0]}")
-    started, results = datetime.now(UTC), []
+    for option, path in (("--scratch", scratch), ("--out", out_root)):
+        if (near := phase6.store_near(path, guarded)) is not None:
+            raise runner.RunError(f"{option} {path} is inside or above the store {near}")
+    started, results, changed = datetime.now(UTC), [], []
+    logged = logging.root.manager.disable
+    logging.disable(logging.WARNING)    # an MCP server prints what libraries log
     try:
         for s in stores:
             t0 = time.perf_counter()
@@ -1438,17 +1441,18 @@ def _curation(a: argparse.Namespace) -> int:
                 print(json.dumps(r.counts, sort_keys=True))
                 if r.counts["failures"] or not r.passed:
                     print(f"  listed in {scratch / f'{r.criterion}-{r.corpus}' / 'failures.json'}")
+        out = runner._new_run_dir(out_root,
+                                  f"curation-{a.criterion}-{started:%Y%m%dT%H%M%S}")
+        print(phase6.write_results(results, out))
     except ProbeError as e:
         raise runner.RunError(str(e)) from e
     finally:
+        logging.disable(logged)
+        # after the last thing that is written
         changed = [str(s) for s, was in guarded.items() if phase6.fingerprint(s) != was]
         if changed:
             print(f"adr-eval: THE STORE CHANGED while it was measured: {', '.join(changed)}",
                   file=sys.stderr)
-    if results:
-        out = runner._new_run_dir(Path(a.out or phase6.OUT_ROOT),
-                                  f"curation-{a.criterion}-{started:%Y%m%dT%H%M%S}")
-        print(phase6.write_results(results, out))
     return 0 if results and all(r.passed is True for r in results) and not changed else 1
 
 
@@ -3285,6 +3289,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--rows", type=Path, nargs=2, action="append", default=[],
                    metavar=("BEFORE", "AFTER"),
                    help="R1: a p4-units or p2-default test run before and after Phase 6; repeat")
+    p.add_argument("--before-src", type=Path, default=None, metavar="DIR",
+                   help="R1: the code from before Phase 6 (`git archive d6e2f68 src config`, "
+                        "unpacked), which is run beside today's; without it R1 is not measured")
     p.add_argument("--described", type=Path, default=None,
                    help="A3: a JSON file {finding id: what was found out} of the other errors")
     p.add_argument("--units-gold", type=Path, action="append", default=[],

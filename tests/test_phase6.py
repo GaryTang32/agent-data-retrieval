@@ -11,7 +11,7 @@ import pytest
 from adr_eval import phase6
 from adr_eval.cli import main
 from adr_eval.phase6 import Result, run_criterion, write_results
-from adr_eval.probes import curation, curation_access, curation_builds
+from adr_eval.probes import curation, curation_fresh, curation_leaks
 from adr_eval.probes import curation_setup as cs
 from adr_eval.probes.curation_setup import Measured, Options, ProbeError
 from adr_store.store import Store
@@ -28,14 +28,16 @@ def judged(name: str, counts: dict, *, failed: int = 0, missing=(), **options):
 
 # -- the bars --------------------------------------------------------------------------------------
 
-def _a1(n=20, found=19):
-    return {"asked": 20, "checks": {"open_ended": {"n": n, "found": found, "copies": 1,
-                                                   "not_run": []}}}
+def _a1(n=20, found=19, wrong=0, ended="as many as asked"):
+    return {"asked": 20, "checks": {"open_ended": {
+        "n": n, "n_below_20": n < 20, "ended": ended, "found": found, "wrong": wrong, "copies": 1,
+        "not_run": []}}}
 
 
 def _a2(flagged=1, unexplained=0, **row):
     return {"asked": 20, "checks": {"open_ended": {
-        "n": 20, "flagged": flagged, "unexplained": unexplained, "faults_beside": 20,
+        "n": 20, "n_below_20": False, "ended": "as many as asked", "flagged": flagged,
+        "unexplained": unexplained, "faults_beside": 20,
         "not_run": []} | row}}
 
 
@@ -45,22 +47,48 @@ def _a5(**changes):
             "provisions_closed": 19} | changes
 
 
-def _s1(**row):
-    return {"families": {"gaps": {"n": 500, "leaks": 0, "with_content": 100, "with_hidden": 100}
-                         | row}}
+def _s1(whole=None, **row):
+    good = {"n": 500, "leaks": 0, "with_content": 100, "with_hidden": 100}
+    return {"families": {"gaps": good | row}, "whole": {"reports": good, "writes": good} | (
+        whole or {})}
+
+
+def _a4(row=None, flips=0, lost=0, **changes):
+    gate = {"cases": 9, "before": 9, "after": 9, "flips": 0, "report_agrees": True}
+    return {"asked": 20, "applied": True, "gates": {"units": gate, "graph": gate | {
+        "flips": flips}}, "retrieval": {"items": 9, "before": 9, "after": 9, "lost": lost,
+                                        "exempt": 0, "report_agrees": True},
+            "checks": {"open_ended": {"planted": 20, "found": 20, "gone": 20, "waived": 0,
+                                      "n_below_20": False} | (row or {})}} | changes
+
+
+def _s2(**changes):
+    return {"conditions": {f"F{k}": {"n": 9, "refused": 9} for k in range(1, 6)}, "content": 0,
+            "written": 0, "controls": 9, "controls_failed": 0} | changes
 
 
 @pytest.mark.parametrize("name,counts,passed", [
     ("A1", _a1(), True), ("A1", _a1(found=18), False), ("A1", _a1(0, 0), None),
-    ("A1", _a1(3, 3), True), ("A1", {"asked": 20, "checks": {}}, None),
+    ("A1", _a1(3, 3), True), ("A1", _a1(3, 2), False), ("A1", _a1(wrong=1), False),
+    ("A1", {"asked": 20, "checks": {}}, None),
     ("A2", _a2(), True), ("A2", _a2(2), False), ("A2", _a2(0, 1), False),
     ("A2", _a2(faults_beside=0), None), ("A2", _a2(not_run=["dead_reference"]), None),
+    ("A4", _a4(), True), ("A4", _a4({"gone": 19}), False), ("A4", _a4(flips=1), False),
+    ("A4", _a4({"found": 19, "gone": 19}), False), ("A4", _a4(lost=1), False),
+    ("A4", _a4(applied=False), False), ("A4", _a4(checks={}), None),
+    ("A4", _a4({"planted": 0, "found": 0, "gone": 0}), None),
     ("A5", _a5(), True), ("A5", _a5(open=37), False), ("A5", _a5(intact_open=1), False),
     ("A5", _a5(terms_closed=18), False), ("A5", _a5(provisions_closed=18), False),
     ("A5", _a5(intact_not_found=1), False),
     ("A5", _a5(removed={"term": 0, "provision": 20}, open=20, terms_closed=0), None),
     ("S1", _s1(), True), ("S1", _s1(leaks=1), False), ("S1", _s1(with_content=99), None),
     ("S1", _s1(with_hidden=99), None), ("S1", _s1(n=499), None),
+    ("S1", _s1({"writes": {"n": 9, "leaks": 1, "with_content": 9, "with_hidden": 9}}), False),
+    ("S1", _s1({"reports": {"n": 9, "leaks": 0, "with_content": 0, "with_hidden": 9}}), None),
+    ("S1", _s1() | {"whole": {}}, None),
+    ("S2", _s2(), True), ("S2", _s2(content=1), False), ("S2", _s2(written=1), False),
+    ("S2", _s2(conditions={"F1": {"n": 9, "refused": 8}}), False),
+    ("S2", _s2(conditions={f"F{k}": {"n": 9, "refused": 9} for k in range(1, 5)}), None),
     ("T1", {"identical": True, "seconds": [59.9, 1.0]}, True),
     ("T1", {"identical": True, "seconds": [60.0, 1.0]}, False),
     ("T1", {"identical": False, "seconds": [1.0, 1.0]}, False)])
@@ -69,8 +97,10 @@ def test_the_bars_are_those_of_the_spec(name, counts, passed):
 
 
 def test_a_corpus_that_holds_fewer_says_how_many():
-    passed, note = judged("A1", _a1(3, 3))
-    assert passed is True and "open_ended 3" in note
+    passed, note = judged("A1", _a1(3, 3, ended="stopped after 40 copies"))
+    assert passed is True
+    assert "open_ended, n below 20: 3 (stopped after 40 copies)" in note
+    assert "n below 20" not in judged("A1", _a1())[1]
 
 
 def test_what_was_not_measured_is_not_passed_and_what_failed_stays_failed():
@@ -156,8 +186,8 @@ def test_leak_probes_gives_the_counts(probe_env, tmp_path):
     path, opts = probe_env("gov")
     counts = curation.leak_probes(path, tmp_path, 10, opts=opts)
     assert {f: r["n"] for f, r in counts["families"].items()} == dict.fromkeys(
-        curation_access.FAMILIES, 2)
-    assert curation.leak_probes is curation_access.leak_probes
+        curation_leaks.FAMILIES, 2)
+    assert curation.leak_probes is curation_leaks.leak_probes
 
 
 # -- the rows of the retrieval runs ----------------------------------------------------------------
@@ -225,16 +255,16 @@ def test_what_looks_like_an_id_is_not_written(tmp_path):
 def test_what_the_pdf_reader_warns_of_is_not_printed(probe_env, tmp_path, monkeypatch, caplog):
     """R2 and A5 read raw documents again; the warnings of the reader quote the file."""
     of = Store.open(probe_env("research")[0])
-    real, log = curation_builds.extract_text, logging.getLogger("pypdf")
+    real, log = curation_fresh.extract_text, logging.getLogger("pypdf")
 
     def warns(data, fmt):
         log.warning("words of the document")
         return real(data, fmt)
 
-    monkeypatch.setattr(curation_builds, "extract_text", warns)
+    monkeypatch.setattr(curation_fresh, "extract_text", warns)
     before = log.level
-    curation_builds.ingest(Store.create(tmp_path / "again"), of, of.doc_ids()[0])
-    assert caplog.records == [] and log.level == before
+    curation_fresh.ingest(Store.create(tmp_path / "again"), of, of.doc_ids()[0])
+    assert [r for r in caplog.records if r.name == "pypdf"] == [] and log.level == before
 
 
 # -- the command -----------------------------------------------------------------------------------
@@ -301,10 +331,113 @@ def test_the_command_refuses_what_it_cannot_measure(command, tmp_path, probe_env
     assert command(store=tmp_path / "none") == 2
     assert "no store" in capsys.readouterr().err
     assert command("T1", "--scratch", str(path / "scratch")) == 2
-    assert "inside the store" in capsys.readouterr().err
+    assert "inside or above the store" in capsys.readouterr().err
     assert not (path / "scratch").exists()
     with pytest.raises(SystemExit):
         main(["curation", "--criterion", "A9"])
+
+
+@pytest.fixture
+def other_store(tmp_path):
+    """A store that nobody asked to measure."""
+    path = tmp_path / "stores" / "other"
+    Store.create(path)
+    (path / "curation").mkdir()
+    return path
+
+
+@pytest.mark.parametrize("option", ["--scratch", "--out"])
+@pytest.mark.parametrize("where", ["the store", "its curation/", "a new directory in it",
+                                   "above it", "through ..", "through a link", "a link inside",
+                                   "a link to its curation/ inside"])
+def test_nothing_is_written_inside_or_above_any_store(option, where, command, other_store,
+                                                      tmp_path, capsys):
+    root = tmp_path / "root"
+    root.mkdir()
+    (tmp_path / "link").symlink_to(other_store)
+    path = {"the store": other_store, "its curation/": other_store / "curation",
+            "a new directory in it": other_store / "a" / "b", "above it": other_store.parent,
+            "through ..": root / ".." / "stores" / "other" / "x",
+            "through a link": tmp_path / "link" / "curation"}.get(where, root)
+    if where == "a link inside":
+        (root / "x").symlink_to(other_store)
+    elif where == "a link to its curation/ inside":
+        (root / "x").symlink_to(other_store / "curation")
+    before = phase6.fingerprint(tmp_path)
+    assert command("T1", option, str(path)) == 2
+    assert f"{option} {path} is inside or above the store {other_store}" in capsys.readouterr().err
+    assert phase6.fingerprint(tmp_path) == before
+
+
+@pytest.mark.parametrize("option", ["--scratch", "--out"])
+def test_nothing_is_written_where_a_link_of_the_measured_store_leads(option, command, probe_env,
+                                                                     tmp_path, capsys):
+    import shutil
+
+    path, away = tmp_path / "store", tmp_path / "elsewhere"
+    shutil.copytree(probe_env("gov")[0], path)
+    away.mkdir()
+    (path / "curation").symlink_to(away)
+    for d in (away, away / "x"):
+        assert command("T1", option, str(d), store=path) == 2
+        assert "is inside or above the store" in capsys.readouterr().err
+    assert not list(away.iterdir())
+
+
+def test_the_copies_of_the_probes_are_no_store_that_is_in_the_way(command, tmp_path, probe_env):
+    """A run beside this one, or one before with --keep, in the same --scratch."""
+    with cs.workspace(tmp_path / "scratch", "A1-gov", True) as work:
+        Store.create(work / "copy")
+        assert command() == 0
+    assert command() == 0
+
+
+def test_a_fingerprint_covers_every_file_through_links(tmp_path):
+    import os
+
+    store, away = tmp_path / "store", tmp_path / "away"
+    for d in (store / "docs", away):
+        d.mkdir(parents=True)
+    (store / "docs" / "a").write_text("a")
+    (away / "b").write_text("b")
+    (store / "link").symlink_to(away)
+    (store / "file").symlink_to(away / "b")
+    (store / "docs" / "loop").symlink_to(store)
+    before = phase6.fingerprint(store)
+    assert {"docs/a", "link/b", "file"} <= before.keys()
+    for file, names in ((store / "docs" / "a", {"docs/a"}), (away / "b", {"link/b", "file"})):
+        st = file.stat()
+        file.write_text("x")        # as long, and with the same time
+        os.utime(file, ns=(st.st_atime_ns, st.st_mtime_ns))
+        after = phase6.fingerprint(store)
+        assert {k for k in before if before[k] != after[k]} == names
+        before = after
+
+
+def test_what_libraries_log_is_not_printed(command, caplog):
+    log = logging.getLogger("some library")
+    assert command(then=lambda: log.warning("words of a document")) == 0
+    assert not caplog.records
+    log.warning("afterwards")
+    assert [r.message for r in caplog.records] == ["afterwards"]
+
+
+def test_a_store_that_the_results_change_is_reported(command, probe_env, tmp_path, monkeypatch,
+                                                     capsys):
+    """The last thing that is compared, after the results are written."""
+    import shutil
+
+    path = tmp_path / "store"
+    shutil.copytree(probe_env("gov")[0], path)
+    real = phase6.write_results
+
+    def writes(results, out):
+        (path / "units" / "x").write_text("")
+        return real(results, out)
+
+    monkeypatch.setattr(phase6, "write_results", writes)
+    assert command(store=path) == 1
+    assert "THE STORE CHANGED" in capsys.readouterr().err
 
 
 def test_the_command_measures_a_criterion(probe_env, tmp_path, capsys):

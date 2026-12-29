@@ -2,29 +2,43 @@
 each criterion passes on the fixture stores, and fails when the code that it is about is broken in
 one place (`MUTANTS`). No model is called."""
 
+import argparse
+import asyncio
 import dataclasses
+import functools
+import json
 import os
 import shutil
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import adr_store
 from adr_eval import agent5, phase6
 from adr_eval.probes import curation as pc
+from adr_eval.probes import curation_access as pa
 from adr_eval.probes import curation_builds as pb
-from adr_store import acl, cli_curation, handles
+from adr_eval.probes import curation_faults as cf
+from adr_eval.probes import curation_leaks as pl
+from adr_eval.probes import curation_repairs as pr
+from adr_eval.probes import curation_setup as cs
+from adr_eval.probes import curation_unchanged as pu
+from adr_store import acl, cli, cli_curation, handles, mcp_server
 from adr_store.curation import agent, audit, decide, gaps, state, transform, view
 from adr_store.curation import apply as ca
-from adr_store.curation.checks import CHECKS
-from adr_store.curation.model import Decision
+from adr_store.curation import config as cc
+from adr_store.curation.checks import CHECKS, conflicts, validity
+from adr_store.curation.model import Decision, DecisionSet, Proposal, Stewards
 from adr_store.curation.shape import CurationError
 from adr_store.graph import gate as graph_gate
 from adr_store.records import canonical_json
 from adr_store.store import Store
+from adr_store.tools import Tools
 from adr_store.units import build as units_build
 from adr_store.units import gate as units_gate
+from adr_store.units.overlay import load_units, load_units_manifest, read_units_head
 from tests.curation_probe_fixtures import listed, probe_env, probe_stores, run_pair
 
 assert probe_env and probe_stores       # fixtures
@@ -36,7 +50,7 @@ def measure(criterion: str, use, tmp_path: Path, name: str = "gov", **changes) -
         changes.setdefault("tables_store", use("drawbridge")[0])
         use("gov")
     if name == "gov" and criterion == "R1":
-        changes.setdefault("rows", tuple(run_pair(tmp_path / "runs", s) for s in pb.ROW_SYSTEMS))
+        changes.setdefault("rows", tuple(run_pair(tmp_path / "runs", s) for s in pu.ROW_SYSTEMS))
     if criterion == "A3":
         changes.setdefault("expected", (1, 1))
     r, = phase6.run_criterion(criterion, path, tmp_path / "scratch",
@@ -104,6 +118,45 @@ def misses_an_end(mp) -> None:
 def does_nothing(name):
     """Applying a kind of decision changes nothing, and nobody is told."""
     return lambda mp: mp.setattr(transform, name, lambda work, good, *a: None)
+
+
+def resolves_to_another_dead_target(mp) -> None:
+    """The reference is written anew, and leads nowhere again."""
+    real = transform._resolve_refs
+
+    def resolve(work, good, store):
+        real(work, good, store)
+        for pid, p in good:
+            for u in [u for u in work.units.values() if u.type == "rule_card" and (
+                    u.doc_id, u.canonical_ref) == (p.target["doc_id"], p.target["canonical_ref"])]:
+                work.body(u.unit_id, [pid], cross_refs=[
+                    {**x, "target_ref": f"{x['target_ref']}(z)", "resolution": "dangling",
+                     "target_unit": None}
+                    if x["target_ref"] == p.target["target_ref"] else x
+                    for x in u.body["cross_refs"]])
+
+    mp.setattr(transform, "_resolve_refs", resolve)
+
+
+def reviews_in_the_past(mp) -> None:
+    """A review is recorded with a next date that is over."""
+    real = transform._review
+    mp.setattr(transform, "_review", lambda work, good: real(work, [
+        (pid, p.model_copy(update={"change": p.change | {"review_due": "2020-01-01"}}))
+        for pid, p in good]))
+
+
+def every_document_has_ended(mp) -> None:
+    """Every item is lost, and each one is exempt."""
+    loses_an_item(mp)
+    real = phase6.retrieval_lost
+
+    def check(store, golden, as_of):
+        evaluate = real(store, golden, as_of)
+        return lambda base, candidate, ended: evaluate(base, candidate, frozenset(
+            Store.open(store).doc_ids()))
+
+    mp.setattr(phase6, "retrieval_lost", check)
 
 
 def flips_a_case(mp) -> None:
@@ -174,15 +227,22 @@ def names_another_handle(mp) -> None:
         update={"applicability": "0" * 64}))
 
 
+def says_there_is_no_curation(mp) -> None:
+    """The handle of a store without decisions names the part all the same."""
+    real = handles.Handle.model_dump
+    mp.setattr(handles.Handle, "model_dump", lambda self, **kw: {
+        "curation": None} | real(self, **kw))
+
+
+def leaves_the_index_out(mp) -> None:
+    real = handles.Handle.model_dump
+    mp.setattr(handles.Handle, "model_dump", lambda self, **kw: {
+        k: v for k, v in real(self, **kw).items() if k != "index"})
+
+
 def changes_a_prompt(mp) -> None:
     real = agent5.tool_list
     mp.setattr(agent5, "tool_list", lambda specs: real(specs) + "\n")
-
-
-def differs_each_time(mp) -> None:
-    """A build that depends on more than the store and the decisions."""
-    real, n = transform._report_of, iter(range(1000))
-    mp.setattr(transform, "_report_of", lambda *a: real(*a) | {"run": next(n)})
 
 
 def does_not_go_back(mp) -> None:
@@ -344,6 +404,30 @@ def counts_leak(mp) -> None:
     mp.setattr(audit, "_coverage", coverage)
 
 
+def ids_leak(mp) -> None:
+    """The audit names the builds in use to everybody."""
+    real = audit.audit
+    mp.setattr(audit, "audit", lambda path, **kw: real(path, **kw).model_copy(update={
+        "ids": dataclasses.asdict(state.serving(path))}))
+
+
+def totals_leak(name: str):
+    """The text of a command ends with how much the whole store holds."""
+    def break_it(mp) -> None:
+        real = getattr(cli_curation, name)
+
+        def broken(a):
+            code = real(a)
+            if not a.json:
+                files = list((a.store / "curation" / "proposals").glob("*.json"))
+                asked = (a.store / "log" / "retrieval.jsonl").read_text().splitlines()
+                print(f"{len(files)} proposal(s) and {len(asked)} lookup(s) in the store")
+            return code
+
+        mp.setattr(cli_curation, name, broken)
+    return break_it
+
+
 def errors_leak(mp) -> None:
     real = view.View.document
 
@@ -382,30 +466,256 @@ def a_refusal_tells(mp) -> None:
     mp.setattr(acl, "resolve", resolve)
 
 
+def a_refusal_quotes(mp) -> None:
+    """A refusal holds the title and the definition of a concept."""
+    real = acl.resolve
+
+    def resolve(path, *a, **kw):
+        try:
+            return real(path, *a, **kw)
+        except acl.AclDenied as e:
+            u = next(u for u in load_units(path, load_units_manifest(path, read_units_head(path)))
+                     if u.type == "concept")
+            raise acl.AclDenied(e.code, f"{e.reason}: {u.title} is {u.body['definition']['text']}",
+                                e.acl_snapshot) from e
+
+    mp.setattr(acl, "resolve", resolve)
+
+
 def old_lists_are_good(mp) -> None:
     real = acl.resolve
     mp.setattr(acl, "resolve", lambda path, name, snapshot, **kw: real(
         path, name, snapshot, clock=lambda: acl.read_head(path)[1].synced_at))
 
 
-# T1 runs `adr` in other processes, which see no patch: a copy of the package is broken for them
+# T1 and R2 run other processes, which see no patch: a copy of the package is broken for them
 
-def in_no_order(mp) -> None:
+def broken_package(mp, name: str, old: str, new: str) -> None:
     broken, whole = Path(os.environ["BROKEN_PACKAGE"]), Path(adr_store.__file__).parent
     root = broken / "src"
     shutil.copytree(whole, root / "adr_store", ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(whole.parents[1] / "config", broken / "config")
-    file = root / "adr_store" / "curation" / "audit.py"
+    file = root / "adr_store" / name
     text = file.read_text()
-    assert text.count("key=lambda f: (f.check, f.finding_id))") == 1
-    file.write_text(text.replace("key=lambda f: (f.check, f.finding_id))",
-                                 "key=lambda f: hash(f.finding_id))"))
+    assert text.count(old) == 1
+    file.write_text(text.replace(old, new))
     mp.setenv("PYTHONPATH", f"{root}{os.pathsep}{os.environ.get('PYTHONPATH', '')}")
+
+
+def in_no_order(mp) -> None:
+    broken_package(mp, "curation/audit.py", "key=lambda f: (f.check, f.finding_id))",
+                   "key=lambda f: hash(f.finding_id))")
+
+
+def differs_each_time(mp) -> None:
+    """A build that depends on more than the store and the decisions."""
+    broken_package(mp, "curation/transform.py", "return base | closure_census(",
+                   'return base | {"run": __import__("os").getpid()} | closure_census(')
+
+
+def reports_in_no_order(mp) -> None:
+    """The report of a curated build lists the documents as a set gives them."""
+    broken_package(mp, "curation/transform.py", "return base | closure_census(",
+                   'return base | {"docs": sorted(docs, key=hash)} | closure_census(')
 
 
 def takes_too_long(mp) -> None:
     clock = iter(range(0, 10000, 61))
     mp.setattr(pb.time, "monotonic", lambda: next(clock))
+
+
+# more of them, two or so for each criterion
+
+def with_severity(check: str, severity: str):
+    return lambda mp: _finds(mp, check, lambda found, ctx: [
+        f.model_copy(update={"severity": severity}) for f in found])
+
+
+def quotes_nothing(mp) -> None:
+    _finds(mp, "dead_reference", lambda found, ctx: [f.model_copy(update={"evidence": [
+        s.model_copy(update={"end": s.start, "quote": ""}) for s in f.evidence]}) for f in found])
+
+
+def versions_that_meet_overlap(mp) -> None:
+    def overlap(ctx, a, b):
+        x, y = ctx.envelopes[a], ctx.envelopes[b]
+        return all((p.valid_from or date.min) <= (q.valid_to or date.max)
+                   for p, q in ((x, y), (y, x)))
+
+    mp.setattr(validity, "overlap", overlap)
+
+
+def forgets_the_scope(mp) -> None:
+    """Two definitions of one term are in conflict wherever each holds."""
+    def groups(ctx, key):
+        units = [u for u in ctx.units if u.type == "concept" and conflicts.audited(ctx, u.doc_id)]
+        by = {}
+        for u in units:
+            by.setdefault(u.body["pref_label"].casefold(), []).append(u)
+        return {key(us[0]): us for us in by.values() if len(us) > 1}
+
+    mp.setattr(conflicts, "_groups", groups)
+
+
+def finds_one_too_many(mp) -> None:
+    _finds(mp, "dead_reference", lambda found, ctx: [*found, *(f.model_copy(update={
+        "finding_id": "1" * 64, "subject": f.subject | {"target_ref": "1 CFR 1.1"}})
+        for f in found[:1])])
+
+
+def a_waiver_hides_the_check(mp) -> None:
+    real = audit._waived
+
+    def waived(findings, waivers, docs):
+        out = real(findings, waivers, docs)
+        checks = {f.check for f in findings if f.finding_id in out}
+        return {f.finding_id for f in findings if f.check in checks}
+
+    mp.setattr(audit, "_waived", waived)
+
+
+def finds_nothing_with_decisions(mp) -> None:
+    real = audit._waived
+    mp.setattr(audit, "_waived", lambda findings, waivers, docs: {
+        f.finding_id for f in findings} if waivers else real(findings, waivers, docs))
+
+
+def misses_no_rule(mp) -> None:
+    real = gaps.miss_key
+    mp.setattr(gaps, "miss_key",
+               lambda e: None if e.get("tool") == "rule_lookup" else real(e))
+
+
+def describes_a_tool_otherwise(mp) -> None:
+    real = mcp_server.build_server
+
+    def build(*a, **kw):
+        server = real(*a, **kw)
+        server._tool_manager._tools["search"].description += " More."
+        return server
+
+    mp.setattr(mcp_server, "build_server", build)
+
+
+def finds_one_hit_less(mp) -> None:
+    real = Tools.search
+
+    @functools.wraps(real)
+    def search(self, *a, **kw):
+        r = real(self, *a, **kw)
+        return dataclasses.replace(r, hits=r.hits[:-1])
+
+    mp.setattr(Tools, "search", search)
+
+
+def leaves_a_directory(mp) -> None:
+    real = ca._withdraw
+
+    def withdraw(path, *a):
+        (path / "curation").mkdir(exist_ok=True)
+        return real(path, *a)
+
+    mp.setattr(ca, "_withdraw", withdraw)
+
+
+def leaves_the_journal(mp) -> None:
+    real = state._put
+    mp.setattr(state, "_put", lambda path, data: None if path.name == "journal.json" else real(
+        path, data))
+
+
+def undoes_all_but_the_base(mp) -> None:
+    real = state.recover
+
+    def recover(path):
+        out = real(path)
+        if out == "undone":
+            (path / "curation" / "base.json").unlink(missing_ok=True)
+        return out
+
+    mp.setattr(state, "recover", recover)
+
+
+def an_agent_is_a_steward(mp) -> None:
+    """Three guards are gone: the access lists, the list of stewards and the decision itself."""
+    real = audit.caller_of
+
+    def caller_of(path, name):
+        if not (name or "").startswith("agent:"):
+            return real(path, name)
+        store = Store.open(path)
+        return audit.Caller(name, frozenset(store.doc_ids()), True, store.snapshot_id)
+
+    mp.setattr(audit, "caller_of", caller_of)
+    rules = Stewards.model_construct(stewards=["agent:helper"], allow_self_approval=False)
+    mp.setattr(decide, "read_stewards", lambda path: rules)
+    mp.setattr(decide, "require_steward", lambda path, caller: rules)
+
+
+def applies_what_is_open(mp) -> None:
+    mp.setattr(ca, "approved_set", lambda path: DecisionSet(format_version="0.1", proposals=[
+        Proposal.model_validate_json(p.read_bytes())
+        for p in sorted((path / "curation" / "proposals").glob("*.json"))]))
+
+
+def the_server_approves(mp) -> None:
+    also(mcp_server, "build_server")(mp)
+
+
+def waivers_leak(mp) -> None:
+    """The report names what waivers settle that the caller cannot see."""
+    real = audit._waived
+    mp.setattr(audit, "_waived", lambda findings, waivers, docs: real(
+        findings, waivers, docs) | {p.target["finding_id"] for p in waivers})
+
+
+def an_answer_counts_the_gaps_of_all(mp) -> None:
+    real = agent.report
+
+    def report(path, *a):
+        real(path, *a)
+        raise CurationError(f"kept, as one of {len(gaps._records(path))}")
+
+    mp.setattr(agent, "report", report)
+
+
+def refuses_with_another_code(mp) -> None:
+    mp.setattr(cli, "EXIT_LOAD_OR_STORE", 1)
+
+
+def lists_of_the_future_are_good(mp) -> None:
+    real = acl.resolve
+
+    def resolve(path, *a, **kw):
+        try:
+            return real(path, *a, **kw)
+        except acl.AclDenied as e:
+            if "in the future" not in str(e):
+                raise
+            return real(path, *a, **kw | {"clock": lambda: acl.read_head(path)[1].synced_at})
+
+    mp.setattr(acl, "resolve", resolve)
+
+
+def prints_before_it_refuses(mp) -> None:
+    real = audit.caller_of
+
+    def caller_of(path, name):
+        store = Store.open(path)
+        print(store.source(store.doc_ids()[0]).title)
+        return real(path, name)
+
+    mp.setattr(audit, "caller_of", caller_of)
+
+
+def holds_the_time(mp) -> None:
+    broken_package(mp, "curation/audit.py", 'format_version="0.1", corpus=got.ctx.corpus',
+                   'format_version="0.1", corpus=str(__import__("time").time())')
+
+
+def names_its_path(mp) -> None:
+    broken_package(mp, "curation/transform.py", "return base | closure_census(",
+                   'return base | {"at": __import__("sys").argv[-1]} | closure_census(')
 
 
 MUTANTS = [
@@ -422,13 +732,19 @@ MUTANTS = [
     ("A4", flips_a_case, {"only": ("review_overdue",)}),
     ("A4", hides_a_flip, {"only": ("review_overdue",)}),
     ("A4", loses_an_item, {"only": ("open_ended",)}),
+    ("A4", resolves_to_another_dead_target, {"only": ("dead_reference",)}),
+    ("A4", reviews_in_the_past, {"only": ("review_overdue",)}),
+    ("A4", every_document_has_ended, {"only": ("open_ended",)}),
     ("A5", reports_no_gap, {}), ("A5", every_gap_is("open"), {}),
     ("A5", every_gap_is("closed"), {}), ("A5", finds_nothing_that_was_there, {}),
     ("R1", writes_when_nothing_is_approved, {"only": ("empty",)}),
     ("R1", builds_units_otherwise, {"only": ("builds",)}),
     ("R1", names_another_handle, {"only": ("handle",)}),
+    ("R1", says_there_is_no_curation, {"only": ("handle",)}),
+    ("R1", leaves_the_index_out, {"only": ("handle",)}),
     ("R1", changes_a_prompt, {"only": ("prompts",)}),
     ("R2", differs_each_time, {}), ("R2", does_not_go_back, {}),
+    ("R2", reports_in_no_order, {}),
     *(pytest.param("R3", recovers_all_but(k), {}, id=f"R3-step-{k}") for k in range(7)),
     ("R3", readers_see_the_files, {}), ("R3", undoes_nothing, {}),
     ("N1", also(cli_curation.proposals, "propose"), {"only": ("propose",)}),
@@ -447,10 +763,36 @@ MUTANTS = [
     ("S1", gaps_leak, {"only": ("gaps",)}), ("S1", requests_leak, {"only": ("gaps",)}),
     ("S1", answers_leak, {"only": ("gaps",)}), ("S1", proposals_leak, {"only": ("proposals",)}),
     ("S1", counts_leak, {"only": ("counts",)}), ("S1", errors_leak, {"only": ("errors",)}),
+    ("S1", ids_leak, {"only": ("reports",)}),
+    ("S1", totals_leak("_list"), {"only": ("reports",)}),
+    ("S1", totals_leak("_gaps"), {"only": ("reports",)}),
+    ("S2", a_refusal_quotes, {"only": ("curate list",)}),
     ("S2", everyone_may_read, {"only": ("audit --json",)}),
     ("S2", a_refusal_tells, {"only": ("curate list",)}),
     ("S2", old_lists_are_good, {"only": ("report_gap",)}),
-    ("T1", in_no_order, {}), ("T1", takes_too_long, {})]
+    ("T1", in_no_order, {}), ("T1", takes_too_long, {}),
+    ("A1", with_severity("dead_reference", "warning"), {"only": ("dead_reference",)}),
+    ("A1", quotes_nothing, {"only": ("dead_reference",)}),
+    ("A2", versions_that_meet_overlap, {"only": ("version_overlap",)}),
+    ("A2", forgets_the_scope, {"only": ("definition_conflict",)}),
+    ("A3", with_severity("open_ended", "warning"), {}), ("A3", finds_one_too_many, {}),
+    ("A4", a_waiver_hides_the_check, {"only": ("stale_golden",)}),
+    ("A4", finds_nothing_with_decisions, {"only": ("stale_golden",)}),
+    ("A5", misses_no_rule, {}),
+    ("R1", describes_a_tool_otherwise, {"only": ("before",)}),
+    ("R1", finds_one_hit_less, {"only": ("before",)}),
+    ("R1", leaves_a_directory, {"only": ("empty",)}),
+    ("R2", names_its_path, {}),
+    ("R3", leaves_the_journal, {}), ("R3", undoes_all_but_the_base, {}),
+    ("N1", an_agent_is_a_steward, {"only": ("approve",)}),
+    ("N1", applies_what_is_open, {"only": ("gates",)}),
+    ("N1", the_server_approves, {"only": ("kb_propose over MCP",)}),
+    ("S1", waivers_leak, {"only": ("reports",)}),
+    ("S1", an_answer_counts_the_gaps_of_all, {"only": ("writes",)}),
+    ("S2", refuses_with_another_code, {"only": ("curate show",)}),
+    ("S2", lists_of_the_future_are_good, {"only": ("curate show",)}),
+    ("S2", prints_before_it_refuses, {"only": ("gaps",)}),
+    ("T1", holds_the_time, {})]
 
 
 @pytest.mark.parametrize("criterion,break_it,changes", MUTANTS)
@@ -468,3 +810,127 @@ def test_criterion_fails_when_the_code_is_broken(criterion, break_it, changes, p
     # by what it measured, not because the probe itself broke down
     assert "stopped" not in r.note, listed(tmp_path / "scratch", criterion, "gov")
     assert path.is_dir()
+
+
+# -- what is asked, and what is said of it ---------------------------------------------------------
+
+def _subcommands(p: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+    return {k: v for a in p._actions if isinstance(a, argparse._SubParsersAction)
+            for k, v in a.choices.items()}
+
+
+def test_every_command_is_asked():
+    """A command that is added to the parser has to be added to N1, S2 and, if it reads, S1."""
+    top = _subcommands(cli._parser())
+    for file in (cli_curation,):        # what `register` adds, and nothing else
+        added = argparse.ArgumentParser().add_subparsers()
+        file.register(added)
+    assert set(added.choices) == {"audit", "gaps", "curate"}
+    curate = set(_subcommands(top["curate"]))
+    parsed = {"audit", "gaps", *(f"gaps {x}" for x in _subcommands(top["gaps"])),
+              *(f"curate {x}" for x in curate)}
+
+    def whole(name: str) -> str:
+        return f"curate {name}" if name.split(" ")[0] in curate else name
+
+    def commands(names) -> set[str]:
+        return {whole(n).split(" --")[0] for n in names if n.split(" ")[0] not in cs.AGENT_TOOLS}
+
+    own = {f"curate {x}" for x in pa.OF_THE_OPERATOR}
+    assert commands(pa.WRITES) | set(pa.READS) | own == parsed | {"audit"}
+    assert commands(pa.CLOSED) == parsed - own
+    assert {" ".join(a[:2]) if a[0] == "curate" else a[0] for a in pl.REPORTS} == set(
+        pa.READS) - {"curate show"}         # which the family "proposals" asks of each
+
+
+def test_every_new_tool_is_asked(probe_env, monkeypatch):
+    path, _ = probe_env("gov")
+
+    def served(**on) -> set[str]:
+        with monkeypatch.context() as mp:
+            c = cc.curation_config().model_copy(update=on)
+            mp.setattr(cc, "curation_config", lambda *a: c)
+            server = mcp_server.build_server(path, cs.READER, all_layers=True)
+            return {t.name for t in asyncio.run(server.list_tools())}
+
+    off = dict.fromkeys(cs.AGENT_TOOLS, False)
+    assert served(**dict.fromkeys(cs.AGENT_TOOLS, True)) - served(**off) == set(cs.AGENT_TOOLS)
+    # and no other part of the settings switches a tool on
+    assert {k for k, v in cc.curation_config() if isinstance(v, bool)} == set(cs.AGENT_TOOLS)
+
+
+def test_one_fault_counts_once(probe_env, tmp_path):
+    """The parts that can be stale are few: planted again in the next copy they are the same."""
+    r = measure("A1", probe_env, tmp_path, "bench", n=20, only=("stale_part",))
+    row = r.counts["checks"]["stale_part"]
+    assert row["n"] == row["found"] <= 7 and row["n_below_20"] and row["copies"] > 1
+    assert row["ended"] != "as many as asked" and f"n below 20: {row['n']}" in r.note
+
+
+def test_what_a_planted_version_explains_of_the_versions_between():
+    """Only its own provision and texts, and nothing of another planted fault."""
+    p = cf.Planted("version_overlap", {"canonical_ref": "1 CFR 2", "texts": ["a", "b"]}, False)
+
+    def found(check: str, **subject) -> SimpleNamespace:
+        return SimpleNamespace(check=check, subject=subject)
+
+    def twice(text: str, *refs: str) -> SimpleNamespace:
+        return found("duplicate_unit", type="rule_card", text_sha256=text, unit_ids=[
+            f"rule_card/{ref}/{text}/{k}" for k, ref in enumerate(refs)])
+
+    def overlap(ref: str, *texts: str) -> SimpleNamespace:
+        return found("version_overlap", canonical_ref=ref, texts=list(texts))
+
+    assert pc._between_versions(overlap("1 CFR 2", "a", "b", "c"), p)
+    assert pc._between_versions(twice("a", "1 CFR 2", "1 CFR 2"), p)
+    assert pc._between_versions(twice("a", "1 CFR 2", "1 CFR 3"), p)
+    for other in (overlap("1 CFR 2", "a", "c"), overlap("1 CFR 3", "a", "b", "c"),
+                  twice("c", "1 CFR 2"), twice("a", "1 CFR 3", "1 CFR 4"),
+                  found("open_ended", doc_id="x")):
+        assert not pc._between_versions(other, p)
+    ends = cf.Planted("open_ended", {"doc_id": "x"}, False)
+    assert not pc._between_versions(twice("a", "1 CFR 2"), ends)
+
+
+def test_a_limit_of_copies_is_not_called_what_the_corpus_holds(probe_env, tmp_path, monkeypatch):
+    monkeypatch.setattr(pc, "COPIES", 1)
+    r = measure("A1", probe_env, tmp_path, "gov", n=20, only=("stale_golden",))
+    row = r.counts["checks"]["stale_golden"]
+    assert row["ended"] == "stopped after 1 copies" and row["n_below_20"]
+
+
+def test_a_fault_that_was_not_found_before_its_repair_fails(probe_env, tmp_path, monkeypatch):
+    finds_nothing("review_overdue")(monkeypatch)
+    r = measure("A4", probe_env, tmp_path, only=("review_overdue",))
+    row = r.counts["checks"]["review_overdue"]
+    assert r.passed is False and (row["planted"], row["found"], row["gone"]) == (2, 0, 0)
+
+
+def test_a_gate_without_a_golden_set_is_not_measured(probe_env, tmp_path, monkeypatch):
+    monkeypatch.setattr(pr, "UNITS_GOLD", {})
+    r = measure("A4", probe_env, tmp_path)
+    assert r.passed is None and "there is no golden set of units for gov" in r.note
+
+
+@pytest.mark.parametrize("changes,said", [
+    ({"before_src": None}, "the code from before Phase 6"),
+    ({"before_id": "0" * 64}, "holds another than")])
+def test_without_the_code_from_before_r1_is_not_measured(changes, said, probe_env, tmp_path):
+    r = measure("R1", probe_env, tmp_path, only=("before",), **changes)
+    assert r.passed is None and said in r.note
+
+
+def test_an_error_has_content_only_where_something_was_looked_up():
+    assert pl._looked_up([2, "", "error: there is no proposal 12"])
+    assert not pl._looked_up([2, "", "error: user:a is not a steward of this store"])
+    assert not pl._looked_up([0, "there is no such thing", ""])
+
+
+def test_what_the_old_code_replays_is_what_was_asked():
+    """A prompt that only one of the two codes gives is an error, and no model is asked."""
+    from adr_eval.llm import ModelError
+    from adr_eval.probes.curation_before import Replies
+
+    r = Replies(json.loads("{}"), name="stub", model="m")
+    with pytest.raises(ModelError, match="does not give"):
+        r.complete("s", "u", max_tokens=1)

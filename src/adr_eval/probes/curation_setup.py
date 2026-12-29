@@ -10,6 +10,7 @@ refused) with three users more, who see everything: `STEWARD` and `SECOND` are i
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import json
@@ -17,7 +18,7 @@ import os
 import shutil
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -61,6 +62,8 @@ FRESH = timedelta(minutes=30)
 UNITS_GOLD = {"gov": ("golden/gov-rules/v0.1", "golden/gov-procedures/v0.1"),
               "bench": ("golden/bench-procedures/v0.1",)}
 GRAPH_GOLD = {"gov": ("gov-graph",), "research": ("research-graph",)}
+BEFORE = "d6e2f68"          # the last commit before Phase 6
+BEFORE_ID = "8d2142ef5428b53de998edd0c7abc8acce35d0e158c73756b4a5882e56ab54bf"
 GOLDEN = {"gov": "golden/gov/v0.2/items.jsonl"}
 
 
@@ -81,12 +84,15 @@ class Options:
     tuning: str = "committed"   # the unit-index tuning: committed, lexical or a file
     tables_store: Path | None = None        # a store that holds the drawbridge tables
     rows: tuple[tuple[Path, Path], ...] = ()    # R1: runs before and after
+    before_src: Path | None = None  # R1: a `git archive` of the code before Phase 6
+    before_id: str = BEFORE_ID      # R1: what that code must be (`curation_unchanged.code_id`)
     described: Path | None = None   # A3: what was found out of the other errors, by finding id
     expected: tuple[int, int] = (15, 11)    # A3: dead references, missing end dates
     units_gold: tuple[Path, ...] | None = None      # None: those of the corpus, as for the next two
     graph_gold: tuple[str, ...] | None = None
     golden: Path | None = None
     gold: Callable[[Path], dict] | None = None      # the gold arguments of `apply_set` themselves
+    start: Callable[[], None] | None = None     # R2: called first in each process of a fresh build
     directory: Path = acl.DIRECTORY_PATH
     policy: Path = acl.POLICY_PATH
     gov_config: dict | None = None  # what validity dates are derived under (None: the repository's)
@@ -136,6 +142,14 @@ class Copy:
 
 # -- directories -----------------------------------------------------------------------------------
 
+def is_workspace(d: Path) -> bool:
+    """Whether the directory was made by `workspace`."""
+    try:
+        return json.loads((d / WORK).read_bytes()) == {"path": str(d.resolve())}
+    except (OSError, ValueError):
+        return False
+
+
 @contextmanager
 def workspace(scratch: Path, name: str, keep: bool) -> Iterator[Path]:
     """The directory of one criterion and store under `scratch`, made anew: one that an earlier run
@@ -143,7 +157,7 @@ def workspace(scratch: Path, name: str, keep: bool) -> Iterator[Path]:
     removed at the end; the lists of failures stay."""
     work = Path(scratch) / name
     if work.exists():
-        if not (work / WORK).is_file():
+        if not is_workspace(work):
             raise ProbeError(f"{work} exists and was not made by these probes; remove it, or give "
                              f"another --scratch")
         shutil.rmtree(work)
@@ -348,14 +362,16 @@ def forget_builds(path: Path) -> None:
 
 # -- the audit -------------------------------------------------------------------------------------
 
-def audited(path: Path, as_of: date = AS_OF) -> tuple[list[Finding], dict[str, str]]:
-    """The findings of a whole audit of the copy, with those of the golden items planted in it; and
-    why a check did not run."""
-    r = audit(path, docs=None, steward=True, snapshot=None, as_of=as_of)
+def audited(path: Path, as_of: date = AS_OF, *, wide: bool = False
+            ) -> tuple[list[Finding], dict[str, str]]:
+    """The findings of a whole audit of the copy, `wide` with superseded documents, and with those
+    of the golden items planted in it; and why a check did not run."""
+    r = audit(path, docs=None, steward=True, snapshot=None, as_of=as_of, include_superseded=wide)
     found, not_run = list(r.findings), dict(r.not_run)
     planted = Path(path) / cf.GOLDEN
     if planted.is_file():
-        ctx = load_audit_ctx(path, docs=None, as_of=as_of, golden=planted)
+        ctx = load_audit_ctx(path, docs=None, as_of=as_of, golden=planted,
+                             include_superseded=wide)
         found += CHECKS["stale_golden"](ctx)
         not_run.pop("stale_golden", None)
     return found, not_run
@@ -418,7 +434,7 @@ def put_in_force(path: Path, s: DecisionSet) -> list[Orphan]:
     return orphans
 
 
-def _gold_files(corpus: str, opts: Options) -> tuple[list[Path], list[str], Path | None]:
+def gold_files(corpus: str, opts: Options) -> tuple[list[Path], list[str], Path | None]:
     from adr_eval.runner import REPO_ROOT
 
     units = opts.units_gold if opts.units_gold is not None else [
@@ -435,7 +451,7 @@ def gold_arguments(copy: Copy, opts: Options) -> dict:
 
     if opts.gold is not None:
         return opts.gold(copy.path)
-    return apply_gold(copy.path, copy.corpus, *_gold_files(copy.corpus, opts), AS_OF)
+    return apply_gold(copy.path, copy.corpus, *gold_files(copy.corpus, opts), AS_OF)
 
 
 def apply(copy: Copy, opts: Options, gold: dict | None = None) -> curation_apply.ApplyResult:
@@ -461,6 +477,44 @@ def command(*argv: object) -> tuple[int, str, str]:
     return code, out.getvalue(), err.getvalue()
 
 
+AGENT_TOOLS = ("report_gap", "kb_propose")
+
+
+def tool(path: Path, caller: str | None, name: str, args: dict) -> tuple[int, str, str]:
+    """A call of a tool, given as a command is: 0 and the result, or 2 and the refusal."""
+    try:
+        r = getattr(tools.Tools(scratch_only(path), acl=True, caller=caller), name)(**args)
+    except tools.ToolError as e:
+        return 2, "", str(e)
+    return 0, json.dumps(asdict(r)), ""
+
+
+def over_mcp(path: Path, caller: str, name: str, args: dict) -> tuple[int, str, str]:
+    """The same call as an agent makes it: over the MCP server of the caller, which has both tools
+    for agents switched on. Whatever it returns is in the answer."""
+    from mcp import Client
+
+    from adr_store import mcp_server
+
+    real = curation_config.curation_config
+    curation_config.curation_config = lambda *a: real(*a).model_copy(
+        update=dict.fromkeys(AGENT_TOOLS, True))
+    try:
+        server = mcp_server.build_server(scratch_only(path), caller)
+
+        async def run():
+            async with Client(server) as client:
+                return await client.call_tool(name, args)
+
+        r = asyncio.run(run())
+    finally:
+        curation_config.curation_config = real
+    text = "\n".join(c.text for c in r.content)
+    if r.is_error:
+        return 2, "" if r.structured_content is None else json.dumps(r.structured_content), text
+    return 0, json.dumps([text, r.structured_content]), ""
+
+
 @contextmanager
 def gold_given(copy: Copy, opts: Options) -> Iterator[None]:
     """`adr curate apply` gets the gold of the options, whatever golden sets it is given."""
@@ -468,7 +522,7 @@ def gold_given(copy: Copy, opts: Options) -> Iterator[None]:
 
     real = cli.apply_gold
     cli.apply_gold = lambda *a: gold_arguments(copy, opts) if opts.gold is not None else real(
-        copy.path, copy.corpus, *_gold_files(copy.corpus, opts), AS_OF)
+        copy.path, copy.corpus, *gold_files(copy.corpus, opts), AS_OF)
     try:
         yield
     finally:

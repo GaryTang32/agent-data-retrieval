@@ -1,8 +1,8 @@
 """The criteria of Phase 6 (spec §11), and the retrieval check of `adr curate apply`.
 
-`run_criterion` measures one criterion on one store with the probes of `probes.curation`,
-`probes.curation_builds` and `probes.curation_access`, and judges what they counted by the bars of
-the spec, which are fixed here. A result is passed True, False, or None: not measured, or only
+`run_criterion` measures one criterion on one store with a probe of `probes.curation` or one of the
+modules `probes.curation_*` (`_probe`), and judges what it counted by the bars of the spec, which
+are fixed here. A result is passed True, False, or None: not measured, or only
 partly. Whatever is not certain is not passed. What failed is listed in the scratch directory only;
 a result holds totals.
 
@@ -21,9 +21,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import traceback
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
@@ -128,7 +129,8 @@ _Verdict = tuple[bool, list[str]]
 
 def _a1(m: Measured, o: Options) -> _Verdict:
     rows = m.counts["checks"]
-    return all(r["found"] >= FOUND * r["n"] for r in rows.values()), [
+    return not any(r["wrong"] for r in rows.values()) and all(
+        r["found"] >= FOUND * r["n"] for r in rows.values()), [
         f"{c}: nothing could be planted" for c, r in rows.items() if not r["n"]] + _none(rows)
 
 
@@ -154,16 +156,12 @@ def _a3(m: Measured, o: Options) -> _Verdict:
 
 def _a4(m: Measured, o: Options) -> _Verdict:
     c = m.counts
-    gold = c.get("gold", {})
-    want = {"gov": ("units gov-rules", "units gov-procedures", "graph", "retrieval")}
-    missing = [f"{k}: no fault was planted and found" for k, r in c["checks"].items()
-               if not r["found"]] + _none(c["checks"])
-    if c.get("applied"):
-        missing += [f"no cases of {k}" for k in want.get(c["corpus"], ()) if not gold.get(
-            k, {}).get("cases")]
-    return bool(not m.failed and c.get("applied") and not c["gate_exemptions"] and all(
-        r["gone"] == r["found"] for r in c["checks"].values()) and all(
-        g["after"] >= g["before"] for k, g in gold.items() if k != "retrieval")), missing
+    return bool(not m.failed and c.get("applied") and all(
+        r["gone"] == r["found"] == r["planted"] for r in c["checks"].values())
+        and not any(g["flips"] for g in c["gates"].values())
+        and not c.get("retrieval", {}).get("lost")), [
+        f"{k}: nothing could be planted" for k, r in c["checks"].items() if not r["planted"]
+        ] + _none(c["checks"])
 
 
 def _a5(m: Measured, o: Options) -> _Verdict:
@@ -204,14 +202,16 @@ def _n1(m: Measured, o: Options) -> _Verdict:
 
 
 def _s1(m: Measured, o: Options) -> _Verdict:
-    rows = m.counts["families"]
-    asked = sum(r["n"] for r in rows.values())
+    asked = sum(r["n"] for r in m.counts["families"].values())
+    rows = m.counts["families"] | m.counts["whole"]
     missing = _none(rows) + [
         f"{f}: too few probes had content, or something to hide" for f, r in rows.items()
         if not r["n"] or r["with_content"] < CONTENT * r["n"]
         or r["with_hidden"] < HIDDEN * r["n"]]
-    if asked < o.leaks and not o.only:
-        missing.append(f"{asked} of {o.leaks} probes")
+    if not o.only:
+        missing += [f"{f}: not asked" for f in ("reports", "writes") if f not in rows]
+        if asked < o.leaks:
+            missing.append(f"{asked} of {o.leaks} probes")
     return not m.failed and not any(r["leaks"] for r in rows.values()), missing
 
 
@@ -219,7 +219,7 @@ def _s2(m: Measured, o: Options) -> _Verdict:
     c = m.counts
     return bool(not m.failed and not c["content"] and not c["written"] and all(
         r["refused"] == r["n"] for r in c["conditions"].values())), [
-        f"{f} was not tried" for f in ("F1", "F2", "F3", "F4") if not c["conditions"].get(f)]
+        f"{f} was not tried" for f in ("F1", "F2", "F3", "F4", "F5") if not c["conditions"].get(f)]
 
 
 def _t1(m: Measured, o: Options) -> _Verdict:
@@ -231,7 +231,8 @@ NOTES = {
     "A1": "Planted faults, not real ones: this does not show that unknown faults are found.",
     "A2": "Near misses that were made, and what else is new beside planted faults.",
     "A3": "The known faults of the gov store as it is.",
-    "A4": "Repairs by a made-up steward who knows what was planted. A stale part has no kind of "
+    "A4": "The findings afterwards and the gates are compared with the probe's own evaluation. "
+          "Repairs by a made-up steward who knows what was planted. A stale part has no kind of "
           "proposal: it is repaired by building again, and is left out. A stale golden item and a "
           "value conflict can only be waived. A unit that was read wrongly is retired, and not "
           "written anew.",
@@ -253,16 +254,18 @@ def _judge(name: str, m: Measured, o: Options) -> tuple[bool | None, str]:
     if missing:
         says.append(f"Not measured: {'; '.join(missing)}.")
     if (short := _short(name, m)):
-        says.append(f"Fewer than asked, all that the corpus holds: {', '.join(short)}.")
+        says.append(f"Fewer than the spec asks for: {'; '.join(short)}.")
     if (other := _sizes(o)):
         says.append(f"Measured with other sizes than the spec's: {other}.")
     return passed, " ".join(says)
 
 
 def _short(name: str, m: Measured) -> list[str]:
-    if name in ("A1", "A2"):
-        return [f"{c} {r['n']}" for c, r in m.counts["checks"].items()
-                if r["n"] < m.counts["asked"]]
+    """What was measured on fewer different things than the spec's, and why there are no more."""
+    if name in ("A1", "A2", "A4"):
+        return [f"{c}, n below 20: {r.get('n', r.get('planted'))}" + (
+            f" ({r['ended']})" if "ended" in r else "")
+            for c, r in m.counts["checks"].items() if r["n_below_20"]]
     if name == "A5" and sum(m.counts["removed"].values()) < m.counts["asked"]:
         return [f"{k}s {v}" for k, v in m.counts["removed"].items()]
     return []
@@ -274,14 +277,22 @@ def _sizes(o: Options) -> str:
 
 
 def _probe(name: str) -> Callable[..., Measured]:
-    from adr_eval.probes import curation, curation_access, curation_builds
+    from adr_eval.probes import (
+        curation,
+        curation_access,
+        curation_builds,
+        curation_leaks,
+        curation_repairs,
+        curation_unchanged,
+    )
 
     return {"A1": lambda *a: curation.planted_faults(*a, near=False),
             "A2": lambda *a: curation.planted_faults(*a, near=True),
-            "A3": curation.known, "A4": curation.applied_repairs, "A5": curation.removed_and_found,
-            "R1": curation_builds.unchanged, "R2": curation_builds.rebuilt,
+            "A3": curation.known, "A4": curation_repairs.applied_repairs,
+            "A5": curation.removed_and_found,
+            "R1": curation_unchanged.unchanged, "R2": curation_builds.rebuilt,
             "R3": curation_builds.interrupted, "T1": curation_builds.audit_twice,
-            "N1": curation_access.unapproved, "S1": curation_access.leaks,
+            "N1": curation_access.unapproved, "S1": curation_leaks.leaks,
             "S2": curation_access.fail_closed}[name]
 
 
@@ -327,19 +338,69 @@ def run_criterion(name: str, store_path: Path, scratch: Path, seed: int = SEED6,
                                                      "tuning": record}, note)]
 
 
+def _walk(top: Path, stop: Callable[[Path], bool] = lambda d: False) -> Iterator[
+        tuple[Path, list[str]]]:
+    """Every directory from `top` on with the names of its files, through links, each directory
+    once whatever leads to it. What `stop` says of a directory holds for all that is in it."""
+    seen = set()
+    for d, dirs, files in os.walk(top, followlinks=True):
+        real = os.path.realpath(d)
+        if real in seen or stop(Path(d)):
+            dirs.clear()
+            continue
+        seen.add(real)
+        dirs.sort()
+        yield Path(d), sorted(files)
+
+
 def fingerprint(store: Path) -> dict[str, str]:
-    """What a measurement must not change of a store: the bytes of its HEADs, of the log and of
-    `curation/`, and the size and time of every file."""
+    """What a measurement must not change of a store: the bytes, the size and the time of every
+    file, and every directory, also where a link leads out of the store."""
+    store, out = Path(store), {}
+    for d, files in _walk(store):
+        if d != store:
+            out[d.relative_to(store).as_posix()] = "directory"
+        for name in files:
+            p = d / name
+            if not p.is_file():     # a link to nothing, a socket
+                out[p.relative_to(store).as_posix()] = "no file"
+                continue
+            st = p.stat()
+            with p.open("rb") as f:
+                sha = hashlib.file_digest(f, "sha256").hexdigest()
+            out[p.relative_to(store).as_posix()] = (
+                f"{st.st_mode} {st.st_size} {st.st_mtime_ns} {sha}")
+    return out
+
+
+def _is_store(d: Path) -> bool:
+    """Whether the directory holds a store, or what is left of one."""
     from adr_eval.probes.curation_setup import HEADS
 
-    store = Path(store)
-    out = {}
-    for p in sorted(store.rglob("*")):
-        name, st = p.relative_to(store).as_posix(), p.lstat()
-        out[name] = f"{st.st_mode} {st.st_size} {st.st_mtime_ns}" if p.is_file() else "directory"
-        if p.is_file() and (name in HEADS or name.split("/")[0] in ("log", "curation")):
-            out[name] += " " + hashlib.sha256(p.read_bytes()).hexdigest()
-    return out
+    return (d / "docs").is_dir() and (d / "snapshots").is_dir() or any(
+        (d / h).is_file() for h in HEADS if h != "HEAD")        # a git directory has a HEAD too
+
+
+def store_near(path: Path, stores: Iterable[Path] = ()) -> Path | None:
+    """The store that something written to the directory `path` could reach: one that it is in, that
+    is in it, or to which a link in it leads; also a directory outside of one of `stores` that a
+    link in that leads to. The copies of these probes are none."""
+    from adr_eval.probes.curation_setup import is_workspace
+
+    path = Path(path).resolve()
+    for d in (path, *path.parents):
+        if _is_store(d):
+            return d
+    for d, _ in _walk(path, is_workspace):
+        inside = next((x for x in (d.resolve(), *d.resolve().parents) if _is_store(x)), None)
+        if inside is not None:
+            return inside
+    for s in stores:
+        for d, _ in _walk(Path(s)):
+            real = d.resolve()
+            if path.is_relative_to(real) or real.is_relative_to(path):
+                return Path(s)
+    return None
 
 
 # what looks like an id, or a reference to a unit, of a store

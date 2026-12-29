@@ -87,14 +87,16 @@ def _older(c: _Copy, rng: random.Random, n: int, what: str, key: Callable[[Unit]
     return list(out.values())
 
 
-def _older_texts(c: _Copy, rng: random.Random, n: int) -> list[tuple[Unit, Unit]]:
+def _older_texts(c: _Copy, rng: random.Random, n: int, *, last: bool = False
+                 ) -> list[tuple[Unit, Unit]]:
     """`_older` cards of provisions whose text has changed. Left out: a text that an in-force card
-    also has."""
+    also has; with `last`, one that is not of the version just before the one in force."""
     texts = {u.hashes["text"] for u in c.units
              if u.type == "rule_card" and _in_force(c, u.doc_id)}
     return _older(c, rng, n, "provisions with an older text",
                   lambda u: u.canonical_ref if u.type == "rule_card" else None,
-                  lambda old, new: old.hashes["text"] not in texts)
+                  lambda old, new: old.hashes["text"] not in texts and (
+                      not last or c.envelopes[old.doc_id].superseded_by == new.doc_id))
 
 
 def _overlap_key(old: Unit, new: Unit) -> dict:
@@ -170,13 +172,13 @@ def _rows_without(copy: Path, docs: set[str]) -> dict[str, list[RowRecord]]:
 
 
 def _near_version_overlap(c: _Copy, rng: random.Random, n: int) -> list[dict]:
-    """Two texts whose validity meets: the older document, no longer marked superseded, ends on
-    the audit date, on which the newer one begins."""
-    pairs = _older_texts(c, rng, n)
-    envelopes = _unlinked(c.envelopes, {old.doc_id for old, _ in pairs}, AS_OF)
-    for d in sorted({new.doc_id for _, new in pairs}):
-        envelopes[d] = _changed(envelopes[d], valid_from=AS_OF)
-        if (older := envelopes[d].supersedes) is not None:
-            envelopes[older] = _changed(envelopes[older], valid_to=AS_OF)
+    """Two texts whose validity meets: the older document ends on the audit date, on which the
+    newer one begins. It stays superseded: only so an audit reads both, one that includes what is
+    superseded, and none reads a document that has ended and is not."""
+    pairs = _older_texts(c, rng, n, last=True)
+    envelopes = dict(c.envelopes)
+    for old, new in pairs:
+        envelopes[old.doc_id] = _changed(envelopes[old.doc_id], valid_to=AS_OF)
+        envelopes[new.doc_id] = _changed(envelopes[new.doc_id], valid_from=AS_OF)
     repoint(c.path, units=_relinked(c.units, c, envelopes), envelopes=envelopes)
     return [_overlap_key(*p) for p in pairs]

@@ -70,6 +70,8 @@ from adr_eval.probes.curation_faults.parts import (
     _near_stale_part,
     _plant_stale_part,
     make_stale,
+    stale_kinds,
+    stale_sets,
 )
 from adr_eval.probes.curation_faults.references import _near_dead_reference, _plant_dead_reference
 from adr_eval.probes.curation_faults.validity import (
@@ -81,7 +83,8 @@ from adr_eval.probes.curation_faults.validity import (
 from adr_store.curation.model import Check
 
 __all__ = ["AS_OF", "GOLDEN", "MARKER", "STALE", "Planted", "can_hold", "make_stale", "near_misses",
-           "plant", "repoint", "scratch_copy"]
+           "plant", "repoint", "scratch_copy", "stale_kinds",
+           "stale_sets"]
 
 _CORPORA: dict[Check, tuple[str, ...]] = {
     "dead_reference": ("gov",),

@@ -22,14 +22,12 @@ from pathlib import Path
 from typing import get_args
 
 from adr_eval.probes import curation_faults as cf
-from adr_eval.probes.curation_access import leak_probes
-from adr_eval.probes.curation_builds import ingest
-from adr_eval.probes.curation_decisions import span
 from adr_eval.probes.curation_faults.validity import _without
+from adr_eval.probes.curation_fresh import ingest
+from adr_eval.probes.curation_leaks import leak_probes
 from adr_eval.probes.curation_setup import (
     AS_OF,
     READER,
-    SECOND,
     STEWARD,
     Copy,
     Measured,
@@ -43,7 +41,6 @@ from adr_eval.probes.curation_setup import (
     drop,
     file_proposal,
     forget_builds,
-    golden_file,
     names,
     prepare,
     recipe,
@@ -55,60 +52,120 @@ from adr_store.curation.audit import audit
 from adr_store.curation.checks import AuditCtx, load_audit_ctx
 from adr_store.curation.config import curation_config
 from adr_store.curation.gaps import gap_report
-from adr_store.curation.model import Check, Finding, Proposal, Span
+from adr_store.curation.model import Check, Finding, Span
 from adr_store.curation.shape import CurationError
-from adr_store.curation.view import View
 from adr_store.store import Store, StoreError
 from adr_store.tables import overlay as tables_overlay
 from adr_store.tables.parse import base_key
 from adr_store.tools import ToolError, Tools
-from adr_store.units.ecfr import provisions
 from adr_store.units.envelope import Unit
 
-__all__ = ["applied_repairs", "known", "leak_probes", "planted_faults",
+__all__ = ["known", "leak_probes", "planted_faults",
            "remove_terms_and_provisions", "removed_and_found"]
 
 CHECKS: tuple[Check, ...] = get_args(Check)
-COPIES = 12         # at most, for the faults of one check
-QUOTE = 300
+SIZE = 20           # different faults, and near misses, of each check (spec §11)
+COPIES = 40         # at most, for one check
+IDLE = 4            # so many copies in a row without a new one end the search for more
+SETTLED = 2         # as many are enough where the copies say how many there are to draw from
+# spec §5, written out again: the checks are not asked how grave their findings are
+SEVERITY = {
+    "dead_reference": "error", "open_ended": "error", "version_overlap": "error",
+    "definition_conflict": "error", "value_conflict": "error", "stale_part": "error",
+    "unverified_field": "warning", "review_overdue": "warning", "stale_golden": "warning",
+    "duplicate_unit": "info"}
 
 
 # -- A1 and A2: planted faults ---------------------------------------------------------------------
 
-def _up_to(make: Callable, copy: Path, check: Check, n: int, seed: int) -> list[cf.Planted]:
-    """`n` faults or near misses, or as many as the copy holds."""
+def up_to(make: Callable, copy: Path, check: Check, n: int, seed: int
+          ) -> tuple[list[cf.Planted], int | None]:
+    """`n` faults or near misses, or as many as the copy holds; and how many it said it holds, when
+    those are fewer."""
+    most = None
     while n > 0:
         try:
-            return make(copy, check, n, seed)
+            return make(copy, check, n, seed), most
         except ValueError as e:
             holds = re.search(r"\bholds (\d+)\b", str(e))
             if holds is None or int(holds[1]) >= n:
                 raise
-            n = int(holds[1])
-    return []
+            n = most = int(holds[1])
+    return [], most
 
 
-def _holds_tables(path: Path) -> bool:
+def holds_tables(path: Path) -> bool:
     """Whether the store has the tables whose values `value_conflict` compares."""
     head = tables_overlay.read_head(path)
     return head is not None and bool(set(curation_config().value_columns) & {
         t.table for t in tables_overlay.load_manifest(path, head).tables})
 
 
-def _key(p: cf.Planted) -> str:
-    return json.dumps(p.key, sort_keys=True)
+def _items(path: Path) -> dict[str, dict]:
+    file = Path(path) / cf.GOLDEN
+    return {x["id"]: x for x in _json_lines(file)} if file.is_file() else {}
+
+
+def content(p: cf.Planted, copy: Path) -> str:
+    """What makes a fault or a near miss another one than the last, without what the draw made up:
+    of a stale part, the part and what it is of; of a golden item, its evidence and its date, where
+    all documents that are not there are one; of a review, the unit and not the day."""
+    if p.check == "stale_part":
+        said: object = [p.key["part"], p.key["of"]]
+    elif p.check == "stale_golden":
+        held, x = set(Store.open(copy).doc_ids()), _items(copy)[p.key["item_id"]]
+        said = [x["as_of"], sorted([e["doc_id"], e["char_start"], e["char_end"]] if e[
+            "doc_id"] in held else ["absent"] for e in x["evidence"])]
+    else:
+        said = {k: v for k, v in p.key.items() if k != "review_due"}
+    return json.dumps(said, sort_keys=True, default=str)
+
+
+def unsound(f: Finding, p: cf.Planted, copy: Path) -> str | None:
+    """What is wrong with the finding that names a planted fault: another severity than the spec's,
+    no quote, or a quote that is not the text at its place or not of the document at fault. A stale
+    part has nothing to quote, nor has a table row that was rejected, nor a golden item whose
+    document is not there."""
+    if f.severity != SEVERITY[p.check]:
+        return f"the severity is {f.severity}"
+    store = Store.open(copy)
+    held = set(store.doc_ids())
+    for s in f.evidence:
+        if not s.quote.strip():
+            return "a quote is empty"
+        if s.doc_id not in held or store.text(s.doc_id)[s.start:s.end] != s.quote:
+            return "a quote is not the text at its place"
+    docs = {s.doc_id for s in f.evidence}
+    if p.key.get("doc_id") is not None:
+        needs = {p.key["doc_id"]}
+    elif p.check == "stale_golden":
+        named = {e["doc_id"] for e in _items(copy)[p.key["item_id"]]["evidence"]}
+        needs = named if named <= held else set()
+    else:
+        needs = set()
+        if not docs and p.check != "stale_part" and not (
+                p.check == "value_conflict" and p.key.get("column") is None):
+            return "there is no quote"
+    return None if needs <= docs else "the document at fault is not quoted"
 
 
 def planted_faults(store: Path, work: Path, opts: Options, seed: int, *, near: bool) -> Measured:
     """A1, and with `near` A2: per check that the corpus can hold, faults planted in fresh copies
-    until there are `opts.n` different ones, or a copy adds none. With `near` as many near misses on
-    copies that hold faults too, and every finding there that the copy did not have before planting
-    and no planted fault explains."""
+    until there are `opts.n` different ones (`content`), or no more are to be had. With `near` as
+    many near misses on copies that hold faults too, and every finding there that the copy did not
+    have before planting and no planted fault explains."""
     m = Measured({"asked": opts.n, "checks": {}})
-    first = prepare(store, work, "plain", opts, stewards=False)
-    before = {f.finding_id for f in audited(first.path)[0]}
-    corpus, tables = first.corpus, _holds_tables(first.path)
-    drop(first.path, opts)
+    wide = near and opts.wants("version_overlap")
+
+    def plain(source: Path, name: str) -> tuple[str, bool, dict[bool, set[str]]]:
+        c = prepare(source, work, name, opts, stewards=False)
+        found = {w: {f.finding_id for f in audited(c.path, wide=w)[0]}
+                 for w in ((False, True) if wide else (False,))}
+        tables = holds_tables(c.path)
+        drop(c.path, opts)
+        return c.corpus, tables, found
+
+    corpus, tables, before = plain(store, "plain")
     for check in CHECKS:
         if not cf.can_hold(corpus, check) or not opts.wants(check):
             continue
@@ -118,51 +175,120 @@ def planted_faults(store: Path, work: Path, opts: Options, seed: int, *, near: b
                 m.missing.append("value_conflict: the store has no drawbridge tables, and no store "
                                  "that has them is given (--tables-store)")
                 continue
-            source, plain = opts.tables_store, prepare(opts.tables_store, work, "tables", opts,
-                                                       stewards=False)
-            known = {f.finding_id for f in audited(plain.path)[0]}
-            drop(plain.path, opts)
-        _measure_check(source, work, opts, seed, check, near, known, m)
+            source, known = opts.tables_store, plain(opts.tables_store, "tables")[2]
+        _Check(source, work, opts, seed, check, near, known, m).measure()
     return m
 
 
-def _measure_check(store: Path, work: Path, opts: Options, seed: int, check: Check, near: bool,
-                   before: set[str], m: Measured) -> None:
-    seen: set[str] = set()
-    n = copies = hits = unexplained = faults = 0
-    not_run: set[str] = set()
-    while len(seen) < opts.n and copies < COPIES:
-        c = prepare(store, work, f"{check}-{copies}", opts, stewards=False)
-        planted = _up_to(cf.plant, c.path, check, opts.n if near else opts.n - len(seen),
-                         seed + copies)
-        drawn = _up_to(cf.near_misses, c.path, check, opts.n - len(seen), seed + copies
-                       ) if near else planted
-        new = [p for p in drawn if _key(p) not in seen]
-        found, why = audited(c.path)
-        drop(c.path, opts)
-        copies += 1
-        faults += len(planted)
-        not_run |= set(why)
-        for p in new:
-            seen.add(_key(p))
-            n += 1
-            hit = any(names(f, check, p.key) for f in found)
-            hits += hit
-            if hit is near:
-                m.fail("a near miss is flagged" if near else "a planted fault is not found",
-                       check=check, key=p.key, copy=copies)
-        if near:
-            for f in found:
-                if f.finding_id not in before and not any(
-                        names(f, p.check, p.key) for p in planted):
-                    unexplained += 1
-                    m.fail("a finding that no planted fault explains", planted=check,
-                           check=f.check, subject=f.subject, copy=copies)
-        if not new:
-            break
-    m.counts["checks"][check] = {"n": n, "copies": copies, "not_run": sorted(not_run)} | (
-        {"flagged": hits, "faults_beside": faults, "unexplained": unexplained} if near
-        else {"found": hits})
+def _between_versions(f: Finding, p: cf.Planted) -> bool:
+    """Whether the planted overlap explains the finding in an audit that reads what is superseded.
+    An old version that never ended is in force beside every version since: those of another text
+    are named with it, and one of the same text, of whatever provision, is its duplicate."""
+    if p.check != "version_overlap":
+        return False
+    ref, texts = p.key["canonical_ref"], set(p.key["texts"])
+    if f.check == "version_overlap":
+        return f.subject["canonical_ref"] == ref and set(f.subject["texts"]) > texts
+    return (f.check == "duplicate_unit" and f.subject["text_sha256"] in texts
+            and any(i.startswith(f"rule_card/{ref}/") for i in f.subject["unit_ids"]))
+
+
+class _Check:
+    """The faults or the near misses of one check, over as many copies as it takes."""
+
+    def __init__(self, store: Path, work: Path, opts: Options, seed: int, check: Check, near: bool,
+                 before: dict[bool, set[str]], m: Measured):
+        self.store, self.work, self.opts, self.seed = store, work, opts, seed
+        self.check, self.near, self.before, self.m = check, near, before, m
+        self.seen: set[str] = set()
+        self.faults: set[str] = set()
+        self.not_run: set[str] = set()
+        self.hits = self.wrong = self.unexplained = self.copies = 0
+
+    def measure(self) -> None:
+        idle, ended = 0, None
+        while ended is None:
+            had = len(self.seen)
+            holds, all_kinds = self.one_copy()
+            idle = idle + 1 if len(self.seen) == had else 0
+            n = len(self.seen)
+            if n >= self.opts.n:
+                ended = "as many as asked"
+            elif n == all_kinds or idle >= SETTLED and holds is not None and n >= holds:
+                ended = "all that the corpus holds"
+            elif idle >= IDLE:
+                ended = f"{IDLE} copies in a row held no other"
+            elif self.copies >= COPIES:
+                ended = f"stopped after {COPIES} copies"
+        n = len(self.seen)
+        self.m.counts["checks"][self.check] = {
+            "n": n, "n_below_20": n < SIZE, "ended": ended, "copies": self.copies,
+            "not_run": sorted(self.not_run)} | (
+            {"flagged": self.hits, "faults_beside": len(self.faults),
+             "unexplained": self.unexplained} if self.near
+            else {"found": self.hits, "wrong": self.wrong})
+
+    def one_copy(self) -> tuple[int | None, int | None]:
+        """Plant, audit and compare; how many the copy says it holds, and how many different ones
+        there can be at all, where that is known."""
+        c = prepare(self.store, self.work, f"{self.check}-{self.copies}", self.opts, stewards=False)
+        seed = self.seed + self.copies
+        self.copies += 1
+        if self.check == "stale_part":
+            planted, holds = self.stale_parts(c.path, seed), None
+        else:
+            planted, holds = up_to(cf.plant, c.path, self.check, self.opts.n, seed)
+        drawn = planted
+        if self.near:
+            most = self.opts.n if self.check != "stale_part" else min(
+                self.opts.n, len(cf.stale_kinds(c.path)))
+            drawn, holds = up_to(cf.near_misses, c.path, self.check, most, seed)
+        # a whole audit; and where versions meet, one that reads what has ended as well
+        reports = {wide: audited(c.path, wide=wide) for wide in (
+            (False, True) if self.near and self.check == "version_overlap" else (False,))}
+        self.faults |= {content(p, c.path) for p in planted}
+        for p in drawn:
+            if (what := content(p, c.path)) not in self.seen:
+                self.seen.add(what)
+                self.compare(p, [f for found, _ in reports.values() for f in found], c.path)
+        for wide, (found, why) in reports.items():
+            self.not_run |= set(why)
+            if self.near:
+                self.explain(found, planted, self.before[wide], wide)
+        kinds = len(cf.stale_kinds(c.path)) if self.check == "stale_part" else None
+        drop(c.path, self.opts)
+        return holds, kinds
+
+    def stale_parts(self, copy: Path, seed: int) -> list[cf.Planted]:
+        """Parts of the copy made stale, those that no copy before had if there are any. A few fit
+        in one copy, and a draw among so few kinds would give the same ones again."""
+        def new(kinds: tuple[str, ...]) -> int:
+            return sum(json.dumps(k.split("-")) not in self.faults for k in kinds)
+
+        sets = [ks for ks in cf.stale_sets(copy) if len(ks) <= self.opts.n]
+        sets = random.Random(f"{seed}:stale").sample(sets, len(sets))
+        kinds = max(sets, key=lambda ks: (new(ks), len(ks)))
+        return [cf.Planted("stale_part", key, False) for key in cf.make_stale(copy, kinds, seed)]
+
+    def compare(self, p: cf.Planted, found: list[Finding], copy: Path) -> None:
+        named = [f for f in found if names(f, self.check, p.key)]
+        self.hits += bool(named)
+        if bool(named) is self.near:
+            self.m.fail("a near miss is flagged" if self.near else "a planted fault is not found",
+                        check=self.check, key=p.key, copy=self.copies)
+        if not self.near and (why := [w for f in named if (w := unsound(f, p, copy))]):
+            self.wrong += 1
+            self.m.fail("a planted fault is found, and the finding is wrong", check=self.check,
+                        key=p.key, why=why)
+
+    def explain(self, found: list[Finding], planted: list[cf.Planted], before: set[str],
+                wide: bool) -> None:
+        for f in found:
+            if f.finding_id not in before and not any(
+                    names(f, p.check, p.key) or wide and _between_versions(f, p) for p in planted):
+                self.unexplained += 1
+                self.m.fail("a finding that no planted fault explains", planted=self.check,
+                            check=f.check, subject=f.subject, copy=self.copies)
 
 
 # -- A3: the known faults of the real store --------------------------------------------------------
@@ -221,7 +347,11 @@ def known(store: Path, work: Path, opts: Options, seed: int) -> Measured:
         m.fail("the audit and the store's files differ on a dead reference", reference=x)
     for x in ((ours - open_) + (open_ - ours)).elements():
         m.fail("the audit and the store's files differ on a missing end", document=x)
-    others = [f for f in r.findings if f.severity == "error"
+    for f in r.findings:
+        if f.severity != SEVERITY[f.check]:
+            m.fail("the severity of a finding is not the spec's", check=f.check, id=f.finding_id,
+                   severity=f.severity)
+    others = [f for f in r.findings if SEVERITY[f.check] == "error"
               and f.check not in ("dead_reference", "open_ended")]
     said = {} if opts.described is None else json.loads(Path(opts.described).read_bytes())
     lacks = [f for f in others if not str(said.get(f.finding_id, "")).strip()]
@@ -233,187 +363,6 @@ def known(store: Path, work: Path, opts: Options, seed: int) -> Measured:
         m.missing.append(f"{len(lacks)} other error finding(s) are not described yet (--described)")
     m.missing += [f"{c} did not run" for c in sorted(r.not_run)]
     return m
-
-
-# -- A4: repairs -----------------------------------------------------------------------------------
-
-# `stale_golden` last: what it plants cites superseded documents, and others put these in force
-REPAIRED: tuple[Check, ...] = (
-    "dead_reference", "open_ended", "unverified_field", "review_overdue", "version_overlap",
-    "definition_conflict", "duplicate_unit", "value_conflict", "stale_golden")
-
-
-class _Repairs:
-    """A repair of each planted fault that rests on the store as it was before (`was`); a waiver
-    where a proposal can do nothing else. A unit that planting read wrongly is retired, and not
-    written anew: a label that only it had is lost to the search with it, which the gates see."""
-
-    def __init__(self, was: AuditCtx, now: AuditCtx):
-        self.was, self.now = was, now
-        self.was_units = {u.unit_id: u for u in was.units}
-        self.units = {u.unit_id: u for u in now.units}
-        self.done: set[str] = set()         # units retired, and documents ended
-
-    def of(self, f: Finding) -> list[Proposal]:
-        """An answer is left out where the proposal does not name every document of the finding,
-        which is refused."""
-        docs = {s.doc_id for s in f.evidence} | {
-            self.units[i].doc_id for i in f.subject.get("unit_ids", ()) if i in self.units}
-        return [p.model_copy(update={
-            "answers": None if p.kind == "retire" and len(docs) > 1 else f.finding_id})
-            for p in getattr(self, f"_{f.check}")(f)]
-
-    def _dead_reference(self, f: Finding) -> list[Proposal]:
-        s, to = f.subject, f.subject["target_ref"]
-        there = [p for p in provisions(self.now.store, s["doc_id"])
-                 if p.provision_id == to or p.provision_id.startswith(f"{to}(")]
-        return [draft("resolve_ref", {k: s[k] for k in (
-            "doc_id", "canonical_ref", "target_ref", "k")}, {"resolved_ref": to}, [span(
-                self.now, p.doc_id, p.start, min(p.end, p.start + QUOTE)) for p in there[:1]])]
-
-    def _open_ended(self, f: Finding) -> list[Proposal]:
-        was = self.was.envelopes[f.subject["doc_id"]]
-        at = next((p for p in was.provenance if p.field == "valid_to"), None)
-        quote = f.evidence if at is None or at.char_start is None else [
-            span(self.now, was.doc_id, at.char_start, at.char_end)]
-        return [draft("set_end", {"doc_id": was.doc_id}, {"valid_to": was.valid_to.isoformat()},
-                      quote)]
-
-    def _version_overlap(self, f: Finding) -> list[Proposal]:
-        out = []
-        for u in self._planted(f):
-            was = self.was.envelopes[u.doc_id]
-            if u.doc_id in self.done or was.superseded_by is None:
-                continue
-            self.done.add(u.doc_id)
-            end = was.valid_to or self.was.envelopes[was.superseded_by].valid_from
-            r = u.source_refs[0]
-            out.append(draft("set_end", {"doc_id": u.doc_id}, {"valid_to": end.isoformat()}, [
-                span(self.now, u.doc_id, r.start, min(r.end, r.start + QUOTE))]))
-        return out
-
-    def _planted(self, f: Finding) -> list[Unit]:
-        """The units of the finding that planting put in force again or changed: all but one, when
-        it is all of them."""
-        units = [self.units[i] for i in f.subject["unit_ids"]]
-
-        def rank(u: Unit) -> tuple:
-            was = self.was_units.get(u.unit_id)
-            return (self.was.envelopes[u.doc_id].superseded_by is None,
-                    was is not None and was.hashes["text"] == u.hashes["text"], u.unit_id)
-
-        units.sort(key=rank)
-        return [u for u in units if not all(rank(u)[:2])][:len(units) - 1]
-
-    def _definition_conflict(self, f: Finding) -> list[Proposal]:
-        out = []
-        for u in self._planted(f):
-            if u.unit_id not in self.done and u.doc_id not in self.done:
-                self.done.add(u.unit_id)
-                out.append(draft("retire", {"unit_id": u.unit_id}, {}, reason="misread"))
-        return out
-
-    _duplicate_unit = _definition_conflict
-
-    def _unverified_field(self, f: Finding) -> list[Proposal]:
-        name = f.subject["field"]
-        return [draft("confirm_field", {"unit_id": i, "field": name}, {"verdict": "verified"}, [
-            span(self.now, self.units[i].doc_id, *q) for q in sorted(
-                {tuple(q["span"]) for q in self.units[i].body[name]["quotes"]})])
-            for i in f.subject["unit_ids"] if i not in self.done]
-
-    def _review_overdue(self, f: Finding) -> list[Proposal]:
-        return [draft("review", {"unit_id": i}, {
-            "owner": None, "reviewed_at": AS_OF.isoformat(), "review_due": "2027-12-28"})
-            for i in f.subject["unit_ids"] if i not in self.done]
-
-    def _waived(self, f: Finding) -> list[Proposal]:
-        # `stale_golden` is shown to stewards only, so another steward than the one who decides
-        return [draft("waive", {"finding_id": f.finding_id, "check": f.check},
-                      {"reason": "accepted"}, f.evidence,
-                      by=SECOND if f.check == "stale_golden" else READER)]
-
-    _stale_golden = _value_conflict = _waived
-
-
-def applied_repairs(store: Path, work: Path, opts: Options, seed: int) -> Measured:
-    """A4: faults of every check that a proposal can settle, planted in one copy, and repaired by
-    proposals, a made-up steward's approvals and one `apply_set` with the golden sets."""
-    m = Measured({"asked": opts.n, "checks": {}, "proposals": {}, "refused_proposals": 0})
-    c = prepare(store, work, "repaired", opts)
-    path, corpus = c.path, c.corpus
-    was = load_audit_ctx(path, docs=None, as_of=AS_OF, read_golden=False)
-    planted: list[cf.Planted] = []
-    for check in REPAIRED:
-        if cf.can_hold(corpus, check) and opts.wants(check) and (
-                check != "value_conflict" or _holds_tables(path)):
-            planted += _up_to(cf.plant, path, check, opts.n, seed)
-    found, _ = audited(path)
-    faults: dict[str, tuple[Finding, str]] = {}
-    for p in planted:
-        hit = next((f for f in found if names(f, p.check, p.key)), None)
-        row = m.counts["checks"].setdefault(p.check, {"planted": 0, "found": 0, "gone": 0,
-                                                      "waived": 0})
-        row["planted"] += 1
-        if hit is not None:
-            row["found"] += 1
-            faults[hit.finding_id] = hit, p.check
-    golden = path / cf.GOLDEN
-    if not golden.is_file():
-        golden.write_bytes(b"")
-    with golden_file(corpus, golden):
-        _propose_repairs(c, was, [f for f, _ in faults.values()], m)
-        try:
-            r = apply(c, opts)
-        except StoreError as e:
-            m.counts["applied"] = False
-            m.fail("the repairs could not be applied", why=str(e))
-            return m
-        after = audit(path, docs=None, steward=True, snapshot=None, as_of=AS_OF)
-    left = {f.finding_id for f in after.findings}
-    for id_, (f, check) in faults.items():
-        m.counts["checks"][check]["gone"] += id_ not in left
-        m.counts["checks"][check]["waived"] += id_ in after.waived
-        if id_ in left:
-            m.fail("a repaired fault is still found", check=check, subject=f.subject)
-    had = {f.finding_id for f in found}
-    new = [f for f in after.findings if f.finding_id not in had]
-    gates = [x for x in r.checks if x.name != "retrieval"]
-    m.counts |= {
-        "applied": r.moved, "unit_flips": len(r.unit_flips), "graph_flips": len(
-            r.graph_flips) + len(r.base_graph_flips),
-        "gate_exemptions": sum(x.exempt for x in gates), "retrieval_lost": len(r.retrieval_lost),
-        "retrieval_exempt": sum(x.exempt for x in r.checks if x.name == "retrieval"),
-        "orphans": len(r.orphans), "new_findings": len(new),
-        "gold": {x.name: {"cases": x.cases, "before": x.base_hits, "after": x.candidate_hits}
-                 for x in r.checks}}
-    for what, ids in (("a flip of the units", r.unit_flips), (
-            "a flip of the graph", r.graph_flips), ("a flip of the base graph", r.base_graph_flips),
-                      ("a dev item lost its evidence", r.retrieval_lost),
-                      ("a decision could not be applied", [o.pid for o in r.orphans])):
-        for i in ids:
-            m.fail(what, id=i)
-    for f in new:       # not a bar of the criterion: reported
-        m.tell("a finding that was not there before the repairs", check=f.check, subject=f.subject)
-    return m
-
-
-def _propose_repairs(c: Copy, was: AuditCtx, faults: list[Finding], m: Measured) -> None:
-    now = load_audit_ctx(c.path, docs=None, as_of=AS_OF, read_golden=False)
-    repairs = _Repairs(was, now)
-    order = {check: k for k, check in enumerate((
-        "version_overlap", "definition_conflict", "duplicate_unit"))}      # they end and retire
-    views = {who: View(c.path, c.caller(who)) for who in (READER, SECOND)}
-    kinds: Counter = Counter()
-    for f in sorted(faults, key=lambda f: (order.get(f.check, len(order)), f.check, f.finding_id)):
-        for p in repairs.of(f):
-            try:
-                decided(c, file_proposal(c, p, views[p.proposer]))
-                kinds[p.kind] += 1
-            except CurationError as e:
-                m.counts["refused_proposals"] += 1
-                m.fail("a repair was refused", check=f.check, kind=p.kind, why=str(e))
-    m.counts["proposals"] = dict(sorted(kinds.items()))
 
 
 # -- A5: gaps --------------------------------------------------------------------------------------
