@@ -1636,6 +1636,13 @@ def _graph_promote(a: argparse.Namespace) -> int:
     return 0 if r.promoted else EXIT_CONFORMANCE
 
 
+# a loss in a new base stays when the decisions that hide it are withdrawn, so no gate lets it by
+_ACCEPT_LOSS = ("to accept this loss, withdraw the decisions first (adr curate withdraw, adr "
+                "curate apply), promote, then propose and approve them again")
+_NEW_BASE_HELP = ("; with curation decisions in force, a loss in the new base of the candidate "
+                  f"(its build without them) refuses whatever --max-flips says: {_ACCEPT_LOSS}")
+
+
 def _print_new_base(r) -> None:
     """The line of a gate on the base that a build with decisions brings, if it brings one."""
     b = getattr(r, "new_base", None)
@@ -1647,6 +1654,8 @@ def _print_new_base(r) -> None:
     else:
         print(f"{line}{len(b.flips)} flip(s) of {b.n} case(s) (none is allowed)"
               + (f": {', '.join(b.flips)}" if b.flips else ""))
+        if b.flips:
+            print(f"  {_ACCEPT_LOSS}")
 
 
 def _graph_stats(a: argparse.Namespace) -> int:
@@ -2599,7 +2608,7 @@ def _parser() -> argparse.ArgumentParser:
                           "items evaluated as user:auditor; without one only a first "
                           "promotion (no units/HEAD) can pass")
     ung.add_argument("--max-flips", type=_non_negative, required=True,
-                     help="cases HEAD hits that the candidate may miss")
+                     help=f"cases HEAD hits that the candidate may miss{_NEW_BASE_HELP}")
     ung.add_argument("--json", action="store_true", help="print the result as JSON")
     ung.set_defaults(fn=_units_gate)
     unp = un_sub.add_parser("pin", help="pin the unit-index tuning in force for units/HEAD "
@@ -2693,7 +2702,7 @@ def _parser() -> argparse.ArgumentParser:
                                "(before the golden set is phrased)")
     grm.add_argument("--max-flips", type=_non_negative, default=0,
                      help="dev items exact on HEAD that the candidate may answer otherwise "
-                          "(default 0)")
+                          f"(default 0){_NEW_BASE_HELP}")
     grm.add_argument("--json", action="store_true", help="print the result as JSON")
     grm.set_defaults(fn=_graph_promote)
     grs = gr_sub.add_parser("stats", help="nodes per kind and edges per predicate of a graph "

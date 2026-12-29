@@ -1039,6 +1039,52 @@ def test_the_gate_commands_name_the_flips_of_the_base(masked, gold_args, capsys,
     assert json.loads(out)["new_base"]["flips"] == ["gov-rules-001"]
 
 
+ACCEPT = ("to accept this loss, withdraw the decisions first (adr curate withdraw, adr curate "
+          "apply), promote, then propose and approve them again")
+
+
+def test_the_way_to_accept_a_loss_of_the_base_is_said_and_works(masked, gold_args, capsys, applied,
+                                                               valid):
+    path, old, units = masked
+    base = load_units_manifest(path, units).curation.base
+    gate = ("units", "gate", "--store", path, "--gold", gold_args[1], "--max-flips", "5",
+            "--candidate")
+    code, out, _ = adr(capsys, *gate, units)
+    assert code == cli.EXIT_CONFORMANCE and ACCEPT in out
+    withdraw(path, *(p for p, s in tp.statuses(path).items() if s == "approved"))
+    assert applied(path).after == old
+    code, out, _ = adr(capsys, *gate, base)
+    assert code == 0 and ACCEPT not in out and serving(path).units == base
+    graph = adr(capsys, "graph", "build", "--store", path)[1].split()[0]
+    code, out, _ = adr(capsys, "graph", "promote", "--store", path, "--gold", gold_args[3],
+                       "--max-flips", "9", "--candidate", graph)
+    assert code == 0 and serving(path) == Ids(None, base, graph)
+    approve(path, valid["add_alias"])       # decisions can be put in force on it again
+    r = applied(path)
+    assert r.moved and read_base(path).units == base
+
+
+def test_a_graph_gate_says_how_to_accept_a_loss_of_the_base(
+        gov_graph_store, applied, valid, gold_args, capsys):
+    path = gov_graph_store
+    approve(path, valid["add_alias"])
+    graph = _on_base(path, applied(path).after.graph, without_cites(path))
+    args = ("graph", "promote", "--store", path, "--gold", gold_args[3], "--max-flips", "9",
+            "--candidate")
+    code, out, _ = adr(capsys, *args, graph)
+    assert code == cli.EXIT_CONFORMANCE and ACCEPT in out
+    code, out, _ = adr(capsys, *args, serving(path).graph)
+    assert code == 0 and ACCEPT not in out
+
+
+@pytest.mark.parametrize("command", [("units", "gate"), ("graph", "promote")])
+def test_the_help_of_a_gate_says_what_max_flips_does_not_allow(command, capsys):
+    with pytest.raises(SystemExit):
+        cli.main([*command, "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "whatever --max-flips says" in text and ACCEPT in text
+
+
 def test_what_has_no_gold_records_a_new_base_and_says_so(store_copy, applied, tmp_path):
     path = store_copy("research")
     sync(path)
