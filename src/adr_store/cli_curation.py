@@ -27,6 +27,7 @@ from adr_store.curation.proposals import CurationError, Entry, Status, escaped
 from adr_store.curation.shape import one_line
 from adr_store.curation.view import reading
 
+FILTERED = "in the store, but not for the date or part asked for"
 AS_HELP = ("run as this user principal (e.g. user:acme-0) with the ACL enforced, as `adr search` "
            "does: on the caller's documents only, and refused when the ACL snapshot is missing, "
            "stale, for another content snapshot or does not know the caller (F1-F5). Without it "
@@ -65,6 +66,7 @@ def _register_gaps(subparsers) -> None:
         description="List the lookups that found nothing, from the store's log, with whether they "
                     "do now, and the gaps that callers reported. A caller sees their own; a "
                     "steward or the operator those of everybody, with the text of their questions. "
+                    "A lookup that would succeed without its date or part is shown apart. "
                     "Nothing is written. Exit 0 whatever is found; 2 when refused.")
     p.add_argument("--store", type=Path, default=None, help="store directory (required)")
     p.add_argument("--as", dest="as_user", default=None, metavar="USER", help=AS_HELP)
@@ -259,9 +261,7 @@ def _gaps(a: argparse.Namespace) -> int:
     if a.json:
         data = asdict(r)
         if r.malformed is None:     # what only a steward is told is not named to others
-            del data["malformed"], data["failed"]
-            for g in data["lookups"]:
-                del g["section"]
+            del data["malformed"], data["failed"], data["refused"]
         print(json.dumps(data, indent=2))       # ASCII, as in `_list`
     else:
         _print_gaps(r)
@@ -281,15 +281,20 @@ def _print_gaps(r: GapReport) -> None:
     if r.malformed:
         print(f"skipped: {r.malformed} malformed line(s) of the log")
     if r.failed:
-        print(f"unknown: {r.failed} could not be checked again, and count as open: a part of the "
+        print(f"unknown: {r.failed} could not be checked again, and stay open: a part of the "
               f"store is damaged or not in use (`adr audit`), or its access lists are out of date "
               f"(`adr acl sync`)")
+    if r.refused:
+        print(f"unknown: {r.refused} could not be checked by the old query, which is refused now "
+              f"for another reason, and stay open")
     missing = [g for g in r.lookups if g.section == "missing"]
     access = [g for g in r.lookups if g.section == "access"]
+    filtered = [g for g in r.lookups if g.section == "filtered"]
     for title, found in (
             ("missing: {}", [g for g in missing if g.tool != "query_table"]),
             ("schema suggestions: {} (a table or a field that callers asked for)",
              [g for g in missing if g.tool == "query_table"]),
+            (f"filtered: {{}} ({FILTERED}; not in the rate)", filtered),
             ("access: {} (found in documents that the caller does not see; not in the rate)",
              access)):
         if found:
@@ -302,13 +307,14 @@ def _print_gaps(r: GapReport) -> None:
     if r.reported:
         print(f"reported gaps: {len(r.reported)}")
     for g in r.reported:
-        print(f"  {g.gap_id[:12]}  {g.state}  by {escaped(g.caller)} on {g.at}")
+        print(f"  {g.gap_id[:12]}  {g.state}  by {escaped(g.caller)} on {escaped(g.at)}")
         _print_block(_pairs({"question": g.question} | {
             f"tried {n}": t for n, t in enumerate(g.tried, 1)}))
     if r.requests:
         print(f"source requests: {len(r.requests)}")
     for q in r.requests:
-        print(f"  {q.gap_id[:12]}  {q.state}  on {q.at}")
+        why = f": {FILTERED}" if q.section == "filtered" else ""
+        print(f"  {q.gap_id[:12]}  {q.state}{why}  on {escaped(q.at)}")
         _print_block(_pairs({"tool": q.tool, "key": q.key, "note": q.note}))
 
 

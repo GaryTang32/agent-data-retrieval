@@ -7,11 +7,17 @@
 
 **A lookup that found nothing** (`miss_key`) is a line of the log. Lines of one tool and one
 normalised term, id or field are one gap. The log only grows, so whether a gap is open is found by
-running its last lookup again, with its arguments but without its handle, as the caller who made
-it and with their access (`QuietTools`, which writes nothing). It is closed when that succeeds. A
-caller that the access lists no longer know finds nothing. A lookup that cannot be run (a part of
-the store is damaged or not in use, the access lists are stale) leaves its gap open and is counted
-in `failed`.
+running lookups again: the last one of each caller who made it, with its arguments but without its
+handle, as that caller and with their access (`QuietTools`, which writes nothing). It is closed
+when all succeed. Callers that the access lists no longer know do not count; when none is known,
+the lookup is a miss. A lookup leaves its gap open, and is counted, when it cannot be run
+(`failed`: a part of the store is damaged or not in use, the access lists are stale) or is refused
+now for another reason than the one it missed for (`refused`: its limit is no longer allowed, or a
+second field of the query is unknown).
+
+**Filtered.** A lookup that misses with an `as_of` or a `part` is run once more without them, as
+the same caller. When it then succeeds, the term or id is in the store and no repair would close
+the gap: its section is `filtered`, it stays open, and it is not in the rate.
 
 **Who sees what.** A caller sees the gaps of their own lookups and their own reported gaps. A
 lookup that reaches only documents hidden from them is an ordinary miss, and nothing in their
@@ -19,7 +25,7 @@ report says otherwise. A steward sees those of everybody; for them a lookup that
 more over all documents, and when that succeeds the gap is one of access and not of the store
 (`section`). That it succeeds is all they are told: the role shows them no document. What would
 tell a caller of others is left out of their report:
-- `malformed` and `failed`, which count over the whole log and store;
+- `malformed`, `failed` and `refused`, which count over the whole log and store;
 - a source request made before their own first miss of the same key, since somebody else had
   missed it then;
 - that a proposal which they cannot see answers their reported gap: for them it stays open.
@@ -28,7 +34,7 @@ The id of a lookup's gap is the hash of its tool and key, so anybody can work it
 `add_request` takes one, and it refuses who is no steward before it looks at the id.
 
 `--since` and `--until` are days in UTC, both included, and choose the lookups, reported gaps and
-requests by when they were made. They do not change which lookup is run again.
+requests by when they were made. They do not change which lookups are run again.
 
 What is typed by a caller is untrusted: it is bounded when it is stored, a long key or argument is
 cut when it is shown, and `cli_curation` prints it escaped."""
@@ -39,6 +45,7 @@ import ast
 import json
 import os
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from functools import cached_property
@@ -69,7 +76,7 @@ from adr_store.embedding import EmbeddingCache
 from adr_store.records import _HEX64
 from adr_store.store import StoreError
 from adr_store.tables.parse import base_key
-from adr_store.tools import UNKNOWN_PROCEDURE, UNKNOWN_RULE, ToolError, Tools
+from adr_store.tools import NO_OVERLAY, UNKNOWN_PROCEDURE, UNKNOWN_RULE, ToolError, Tools
 from adr_store.units.ecfr import normalise_rule_id
 
 REFUSED = ("the gaps of this store cannot be worked out for you now; the operator is told why")
@@ -85,7 +92,10 @@ _ARGS = {
     "query_table": ("table", "filters", "op", "fields", "order", "limit", "applicability"),
 }
 
+FILTERS = ("as_of", "part")     # the arguments that can keep a term or an id from being found
+
 State = Literal["open", "closed"]
+Section = Literal["missing", "access", "filtered"]
 Key = tuple[str, str]       # (tool, normalised term, id or field)
 
 
@@ -93,9 +103,35 @@ class QuietTools(Tools):
     """The tools, writing nothing: what would be the log line of the last call is `last`. Made for
     many calls on one state of the store, so it keeps its embedding cache; and `define` suggests
     no labels, which nobody reads here: the time that takes grows with the term, and a caller can
-    have asked for one of any length."""
+    have asked for one of any length. `unusable` says that the last call was refused for the state
+    of the store or of its access lists, and not for its arguments."""
 
     last: dict | None = None
+    unusable = False
+
+    @contextmanager
+    def _reading(self) -> Iterator[None]:
+        try:
+            yield
+        except Exception:
+            self.unusable = True
+            raise
+
+    def _enter(self, *args):
+        with self._reading():
+            return super()._enter(*args)
+
+    def _units(self, fields: dict):
+        with self._reading():
+            return super()._units(fields)
+
+    def _tables(self, fields: dict):
+        with self._reading():
+            return super()._tables(fields)
+
+    def _applicability(self):
+        with self._reading():
+            return super()._applicability()
 
     def _nearest(self, key: str, concepts: list) -> list[str]:
         return []
@@ -114,7 +150,8 @@ class QuietTools(Tools):
 @dataclass(frozen=True)
 class Gap:
     """The lookups of one key that found nothing. The counts, the times and the `example` (the
-    arguments of the last one) are of the days asked for; the state is that of now."""
+    arguments of the last one) are of the days asked for; the state is that of now. A gap of
+    `access` or `filtered` is open."""
 
     gap_id: str
     tool: str
@@ -125,7 +162,7 @@ class Gap:
     last: str
     example: dict
     state: State
-    section: Literal["missing", "access"]
+    section: Section
 
 
 @dataclass(frozen=True)
@@ -143,8 +180,8 @@ class ReportedGap:
 
 @dataclass(frozen=True)
 class SourceRequest:
-    """A steward's note that a document is missing, on the gap of a lookup; its state is that of
-    the gap. It is open when the log no longer holds the lookup."""
+    """A steward's note that a document is missing, on the gap of a lookup; its state and section
+    are those of the gap. It is open when the log no longer holds the lookup."""
 
     gap_id: str
     tool: str
@@ -152,13 +189,15 @@ class SourceRequest:
     note: str
     at: str
     state: State
+    section: Section
 
 
 @dataclass(frozen=True)
 class GapReport:
     """`open` of `total` counts the lookups under `missing` and the reported gaps. `malformed` is
-    the lines of the log that could not be read, `failed` the lookups and reported gaps whose state
-    could not be found out, which count as open; both None for who is no steward."""
+    the lines of the log that could not be read. `failed` is the gaps and reported gaps that could
+    not be checked for the state of the store, `refused` the gaps of which a lookup is refused now
+    for another reason; they stay open. All three are None for who is no steward."""
 
     lookups: list[Gap]
     reported: list[ReportedGap]
@@ -167,6 +206,7 @@ class GapReport:
     total: int
     malformed: int | None = None
     failed: int | None = None
+    refused: int | None = None
 
 
 # -- what is a miss --------------------------------------------------------------------------------
@@ -221,13 +261,11 @@ def _gap_id(key: Key) -> str:
 
 @dataclass
 class _Miss:
-    """The lookups of one key: the first and the last of the log, and those of the days asked
-    for."""
+    """The lookups of one key: when the first of the log was made, the last of each caller (its
+    time and arguments), and those of the days asked for."""
 
     began: datetime
-    made: datetime
-    caller: str | None
-    args: dict
+    made: dict[str | None, tuple[datetime, dict]] = field(default_factory=dict)
     count: int = 0
     callers: set[str | None] = field(default_factory=set)
     first: datetime | None = None
@@ -263,7 +301,7 @@ def _entry(line: bytes) -> tuple[datetime, dict] | None:
             and isinstance(entry.get("args"), dict) and isinstance(entry.get("time"), str)
             and isinstance(entry.get("caller"), str | None)):
         return None
-    if "\\ud" in text and not is_text(json.dumps(entry, ensure_ascii=False)):
+    if ("\\ud" in text or "\\uD" in text) and not is_text(json.dumps(entry, ensure_ascii=False)):
         return None     # half of a surrogate pair
     at = utc_time(entry["time"])
     return None if at is None else (at, entry)
@@ -285,10 +323,10 @@ def _misses(store_path: Path, caller: Caller, since: date | None, until: date | 
         if not caller.steward and who != caller.name or (key := miss_key(entry)) is None:
             continue
         args = {k: v for k, v in entry["args"].items() if k in _ARGS[key[0]]}
-        m = found.setdefault(key, _Miss(at, at, who, args))
+        m = found.setdefault(key, _Miss(at))
         m.began = min(m.began, at)
-        if at >= m.made:        # of two at one time, the later line
-            m.made, m.caller, m.args = at, who, args
+        if who not in m.made or at >= m.made[who][0]:       # of two at one time, the later line
+            m.made[who] = at, args
         if _within(at, since, until):
             if m.last is None or at >= m.last:
                 m.last, m.example = at, args
@@ -300,46 +338,82 @@ def _misses(store_path: Path, caller: Caller, since: date | None, until: date | 
 
 # -- running a lookup again ------------------------------------------------------------------------
 
-Outcome = Literal["found", "elsewhere", "missed", "failed"]
+# of one lookup; "gone" when the access lists do not know who made it
+Outcome = Literal["found", "filtered", "elsewhere", "missed", "gone", "refused", "failed"]
 
 
-def _run(tools: QuietTools, tool: str, args: dict) -> Outcome:
-    """What the lookup gives now, read from the log line it would have left."""
-    tools.last = None
+def _run(tools: QuietTools, key: Key, args: dict) -> Outcome:
+    """What the lookup of `key` gives now, read from the log line it would have left."""
+    tools.last, tools.unusable, error = None, False, None
     try:
-        getattr(tools, tool)(**args)
-    except Exception:       # whatever stops one lookup, the others are run
-        pass
+        getattr(tools, key[0])(**args)
+    except Exception as e:      # whatever stops one lookup, the others are run
+        error = e
     entry = tools.last
     if entry is None:
         return "failed"
-    if miss_key(entry) is not None or entry.get("acl_decision") in ("denied:F4", "denied:F5"):
+    if miss_key(entry) == key:
         return "missed"
-    return "found" if entry.get("error") is None else "failed"
+    if entry.get("error") is None:
+        return "found"
+    if entry.get("acl_decision") in ("denied:F4", "denied:F5"):
+        return "gone"
+    if (isinstance(error, ToolError) and not isinstance(error.__cause__, StoreError)
+            and not tools.unusable and str(error) != NO_OVERLAY):
+        return "refused"
+    return "failed"
 
 
-def _run_again(store_path: Path, caller: Caller, misses: dict[Key, _Miss]) -> dict[Key, Outcome]:
-    """The last lookup of each key, run as who made it. For a steward, one that misses is run over
-    all documents too, and is "elsewhere" when that succeeds."""
-    out: dict[Key, Outcome] = {}
+def _run_as(tools: QuietTools, key: Key, args: dict) -> Outcome:
+    """What the lookup gives now to its caller: "filtered" when only its date or part keeps it
+    from succeeding."""
+    out = _run(tools, key, args)
+    if out != "missed" or all(args.get(k) is None for k in FILTERS):
+        return out
+    wider = _run(tools, key, {k: v for k, v in args.items() if k not in FILTERS})
+    return {"found": "filtered", "failed": "failed"}.get(wider, "missed")
 
-    def who(key: Key) -> tuple[bool, str]:
-        name = misses[key].caller
-        return name is not None, name or ""
 
+def _run_again(store_path: Path, caller: Caller, misses: dict[Key, _Miss]
+               ) -> dict[Key, set[Outcome]]:
+    """What the last lookup of each caller of each key gives now, without those of callers who are
+    gone unless all are. For a steward, one that misses is run over all documents too, and is
+    "elsewhere" when that succeeds: once for the same arguments, whoever gave them."""
+    out: dict[Key, dict[str | None, Outcome]] = {key: {} for key in misses}
+    pairs = sorted(((who is not None, who or "", key) for key, m in misses.items()
+                    for who in m.made))
     try:
         everything = QuietTools(store_path)
-        for (named, name), keys in groupby(sorted(misses, key=lambda k: (who(k), k)), key=who):
+        for (named, name), group in groupby(pairs, key=lambda p: p[:2]):
+            who = name if named else None
             own = QuietTools(store_path, acl=True, caller=name) if named else everything
-            for key in keys:
-                args = misses[key].args
-                out[key] = _run(own, key[0], args)
-                if out[key] == "missed" and named and caller.steward and (
-                        _run(everything, key[0], args) == "found"):
-                    out[key] = "elsewhere"
+            for *_, key in group:
+                out[key][who] = _run_as(own, key, misses[key].made[who][1])
+        for key, by in out.items():
+            if set(by.values()) != {"gone"}:
+                by = out[key] = {who: o for who, o in by.items() if o != "gone"}
+            missed = [who for who, o in by.items() if o in ("missed", "gone")]
+            over_all: dict[str, Outcome] = {}
+            for who in missed if caller.steward else ():
+                args = misses[key].made[who][1]
+                text = json.dumps(args, sort_keys=True)
+                if who is not None and text not in over_all:
+                    over_all[text] = _run(everything, key, args)
+                if over_all.get(text) == "found":
+                    by[who] = "elsewhere"
     except ToolError as e:
         raise StoreError(str(e)) from e
-    return out
+    return {key: set(by.values()) for key, by in out.items()}
+
+
+def _verdict(outcomes: set[Outcome]) -> tuple[State, Section]:
+    """The state and the section of a gap from what its lookups give; none when the log no longer
+    holds them."""
+    if outcomes == {"found"}:
+        return "closed", "missing"
+    if "elsewhere" in outcomes:
+        return "open", "access"
+    return "open", "filtered" if outcomes and outcomes <= {"found", "filtered"} else "missing"
 
 
 # -- the file --------------------------------------------------------------------------------------
@@ -378,7 +452,8 @@ def _records(store_path: Path) -> list[_Reported | _Requested]:
     for n, line in enumerate(lines, 1):
         try:
             r = _LINE.validate_json(line)
-            if canonical(r) != line + b"\n" or utc_time(r.at) is None:
+            at = utc_time(r.at)
+            if canonical(r) != line + b"\n" or at is None or timestamp(at) != r.at:
                 raise ValueError("not as it is written")
         except ValueError as e:     # also pydantic's, which quotes the line
             raise StoreError(f"{path}:{n}: not a reported gap or a source request") from e
@@ -470,9 +545,12 @@ def _theirs(misses: dict[Key, _Miss], r: _Requested) -> bool:
 
 
 def _example(args: dict) -> dict:
+    """The arguments as valid JSON can hold them: a long one is cut, and a number that is none or
+    is infinite is its name."""
     out = {}
     for k, v in args.items():
         text = json.dumps(v)
+        v = json.loads(text, parse_constant=str)
         out[k] = v if len(text) <= EXAMPLE_MAX else f"{text[:EXAMPLE_MAX]}\u2026"
     return out
 
@@ -519,24 +597,25 @@ def gap_report(store_path: Path, caller: Caller, *, since: date | None, until: d
             raise CurationError(f"the store changed during each of {TRIES} readings; run the "
                                 f"command again")
 
-    def state_of(key: Key) -> State:
-        return "closed" if outcomes.get(key) == "found" else "open"
+    def verdict(key: Key) -> tuple[State, Section]:
+        return _verdict(outcomes.get(key, set()))
 
     lookups = [Gap(
         gap_id=_gap_id(k), tool=k[0], key=k[1], count=m.count, callers=len(m.callers),
         first=timestamp(m.first), last=timestamp(m.last), example=_example(m.example),
-        state=state_of(k), section="access" if outcomes[k] == "elsewhere" else "missing")
+        state=verdict(k)[0], section=verdict(k)[1])
         for k, m in sorted(wanted.items(), key=lambda x: (-x[1].count, x[0])) if m.count]
     out = [ReportedGap(_reported_id(r), r.caller, r.question, r.tried, r.at,
                        "closed" if _reported_id(r) in (answered or ()) else "open")
            for r in reported]
     rate = [g.state for g in lookups if g.section == "missing"] + [g.state for g in out]
-    failed = sum(o == "failed" for o in outcomes.values()) + (
+    failed = sum("failed" in o for o in outcomes.values()) + (
         len(reported) if answered is None else 0)
+    refused = sum("refused" in o for o in outcomes.values())
     return GapReport(
         lookups=lookups, reported=sorted(out, key=lambda g: (g.at, g.gap_id)),
-        requests=[SourceRequest(r.gap_id, r.tool, r.key, r.note, r.at, state_of((r.tool, r.key)))
+        requests=[SourceRequest(r.gap_id, r.tool, r.key, r.note, r.at, *verdict((r.tool, r.key)))
                   for r in sorted(requests, key=lambda r: (r.at, r.gap_id, r.note))],
         open=rate.count("open"), total=len(rate),
         malformed=malformed if caller.steward else None,
-        failed=failed if caller.steward else None)
+        failed=failed if caller.steward else None, refused=refused if caller.steward else None)

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from adr_eval.probes import curation_faults as cf
-from adr_store import acl, cli
+from adr_store import acl, cli, cli_curation
 from adr_store import applicability as ap
 from adr_store.curation import gaps as cg
 from adr_store.curation import model as cm
@@ -31,7 +31,7 @@ from adr_store.curation.gaps import (
 )
 from adr_store.curation.shape import CurationError, escaped
 from adr_store.curation.state import Base, Ids, move, serving
-from adr_store.store import Store
+from adr_store.store import Store, StoreError
 from adr_store.tools import UNKNOWN_PROCEDURE, UNKNOWN_RULE, ToolError, Tools
 from adr_store.units import tools_units
 from tests.store import curation_fixtures as cx
@@ -150,7 +150,7 @@ def test_misses_of_each_tool_are_grouped_by_normalised_key(path):
         ("procedure_lookup", "IRM 99.9"): (1, 1), ("query_table", "no_table"): (1, 1),
         ("query_table", "fr_documents.colour"): (2, 2)}
     assert {(g.state, g.section) for g in r.lookups} == {("open", "missing")}
-    assert (r.open, r.total, r.malformed, r.failed) == (7, 7, 0, 0)
+    assert (r.open, r.total, r.malformed, r.failed, r.refused) == (7, 7, 0, 0, 0)
     times = [json.loads(x)["time"] for x in log_of(path).read_bytes().splitlines()]
     tide = found["define", "tide gate"]
     assert [datetime.fromisoformat(t) for t in (tide.first, tide.last)] == [
@@ -276,20 +276,119 @@ def test_running_the_report_appends_no_log_line(hiding, capsys):
     assert listing(path) == before
 
 
-def test_the_lookup_is_run_as_who_last_made_it_and_without_its_handle(hiding):
-    path = hiding
-    put_log(path)
-    ask(path, None, "define", "Blanketing", as_of="1999-01-01")     # before it was in force
-    assert states(report(path)) == {"blanketing": ("open", "missing")}
-    ask(path, ANN, "define", "Blanketing", as_of="1999-01-01")
-    ask(path, ANN, "define", "blanketing")
-    assert states(report(path)) == {"blanketing": ("open", "access")}
+def test_the_lookup_is_run_without_its_handle_and_what_the_tool_does_not_know(path):
     handle = {"snapshot": "0" * 64}
     put_log(path, line("Blanketing", None, handle=handle, args={
         "term": "Blanketing", "handle": handle, "unknown": 1}))
     r = report(path)
     assert states(r) == {"blanketing": ("closed", "missing")}
     assert r.lookups[0].example == {"term": "Blanketing"}
+
+
+DATED = {"as_of": "1999-01-01"}         # before anything was in force
+FILTERED = {
+    "define": (("Blanketing",), DATED, "blanketing"),
+    "rule_lookup": ((), {"rule_id": CARD, "part": "33 CFR 118"}, CARD),
+    "procedure_lookup": ((), {"id": IRM} | DATED, IRM)}
+
+
+@pytest.mark.parametrize("tool", FILTERED)
+@pytest.mark.parametrize("who", [None, ANN])
+def test_a_miss_for_its_date_or_part_alone_is_no_gap_of_the_store(who, tool, path, capsys):
+    put_log(path)
+    args, kw, key = FILTERED[tool]
+    ask(path, who, tool, *args, **kw)
+    ask(path, who, "define", "weir", **DATED)       # not there at any date
+    ask(path, who, "rule_lookup", rule_id="33 CFR 117.7777", part="33 CFR 118")
+    want = {key: ("open", "filtered"), "weir": ("open", "missing"),
+            "33 CFR 117.7777": ("open", "missing")}
+    gap = by_key(report(path))[tool, key].gap_id
+    add_request(path, caller_of(path, STEWARD), gap, "an older one", datetime.now(UTC))
+    for reader in {None, STEWARD, who}:
+        r = report(path, reader)
+        assert states(r) == want and (r.open, r.total) == (2, 2)
+        assert [(q.state, q.section) for q in r.requests] == [("open", "filtered")]
+        as_ = () if reader is None else ("--as", reader)
+        out = gaps(capsys, path, *as_)[1]
+        head, rest = out.split("\nfiltered: 1 (in the store, but not for the date or part asked "
+                               "for; not in the rate)\n")
+        assert key not in head and key in rest and "2 of 2" in head
+        assert "open: in the store, but not for the date or part asked for" in rest.split(
+            "source requests: 1")[1]
+        data = json.loads(gaps(capsys, path, *as_, "--json")[1])
+        assert {g["key"]: g["section"] for g in data["lookups"]} == {
+            k: section for k, (_, section) in want.items()}
+        assert [q["section"] for q in data["requests"]] == ["filtered"]
+
+
+def test_a_miss_of_one_caller_outweighs_the_date_of_another(hiding):
+    put_log(hiding, line("Blanketing", STEWARD, args={"term": "Blanketing"} | DATED))
+    assert states(report(hiding, STEWARD)) == {"blanketing": ("open", "filtered")}
+    put_log(hiding, log_of(hiding).read_bytes(), line(args={"term": "Blanketing"} | DATED))
+    assert states(report(hiding, STEWARD)) == {"blanketing": ("open", "missing")}
+
+
+def test_a_hidden_document_makes_no_miss_a_filtered_one(hiding):
+    """The run without the date is with the access of the caller alone, for a steward too."""
+    put_log(hiding)
+    ask(hiding, ANN, "define", "Blanketing", **DATED)
+    for reader in (ANN, STEWARD):
+        assert states(report(hiding, reader)) == {"blanketing": ("open", "missing")}
+
+
+def _refuse_to(monkeypatch, *names: str) -> None:
+    """Make `define` fail for these callers, as an unexpected error."""
+    real = Tools._units
+    monkeypatch.setattr(Tools, "_units", lambda self, fields: 1 / 0 if self.caller in names
+                        else real(self, fields))
+
+
+GONE, GONE_TOO = "user:gone", "user:gone-too"
+MANY = {        # who made the lookup, in which order; the state, the section and `failed`
+    "all find it": ([STEWARD, None], "closed", "missing", 0),
+    "the last finds it": ([ANN, STEWARD], "open", "access", 0),
+    "the first finds it": ([STEWARD, ANN], "open", "access", 0),
+    "the operator finds it": ([ANN, None], "open", "access", 0),
+    "the last is gone": ([STEWARD, GONE], "closed", "missing", 0),
+    "the first is gone": ([GONE, STEWARD], "closed", "missing", 0),
+    "one is gone, one misses": ([GONE, ANN], "open", "access", 0),
+    "all are gone": ([GONE, GONE_TOO], "open", "access", 0),
+    "one cannot be run": ([BOB, STEWARD], "open", "missing", 1),
+    "one cannot be run, one misses": ([BOB, ANN], "open", "access", 1),
+    "one cannot be run, one is gone": ([GONE, BOB], "open", "missing", 1)}
+
+
+@pytest.mark.parametrize("case", MANY)
+def test_a_gap_closes_when_each_caller_who_resolves_finds_it(case, hiding, monkeypatch):
+    callers, state, section, failed = MANY[case]
+    put_log(hiding, *(line(f"Blanketing{'.' * k}", who, at=f"2026-12-0{k}T10:00:00+00:00")
+                      for k, who in enumerate(callers, 1)))
+    _refuse_to(monkeypatch, BOB)
+    r = report(hiding, STEWARD)
+    assert states(r) == {"blanketing": (state, section)} and r.failed == failed
+    assert (r.lookups[0].count, r.lookups[0].callers) == (2, 2)
+    assert r.lookups[0].example["term"] == "Blanketing.."
+    assert (r.open, r.total) == ((0 if state == "closed" else 1, 1) if section == "missing"
+                                 else (0, 0))
+
+
+def test_the_last_lookup_of_each_caller_counts(path):
+    old = {"args": {"term": "Blanketing"} | DATED}
+    first, last = "2026-12-01T10:00:00+00:00", "2026-12-02T10:00:00+00:00"
+    put_log(path, line(at=first, **old), line("Blanketing", at=last), line("Blanketing", BOB))
+    assert states(report(path)) == {"blanketing": ("closed", "missing")}
+    # found by one, and by the other but for the date
+    put_log(path, line("Blanketing", at=first), line(at=last, **old), line("Blanketing", BOB))
+    assert states(report(path)) == {"blanketing": ("open", "filtered")}
+
+
+def test_one_lookup_of_many_callers_is_run_once_over_all_documents(hiding, monkeypatch):
+    put_log(hiding, *(line("Blanketing", who) for who in (ANN, BOB) for _ in range(5)))
+    real, calls = Tools.define, []
+    monkeypatch.setattr(Tools, "define", lambda self, *a, **kw: (
+        calls.append(self.caller), real(self, *a, **kw))[1])
+    assert states(report(hiding, STEWARD)) == {"blanketing": ("open", "access")}
+    assert calls == [ANN, BOB, None]
 
 
 def test_running_a_lookup_again_looks_for_no_label_like_it(path, monkeypatch):
@@ -313,11 +412,11 @@ def test_caller_sees_only_their_own_and_a_hidden_hit_as_an_ordinary_miss(hiding,
     assert {k: (g.state, g.section, g.count, g.callers) for k, g in by_key(r).items()} == {
         k: ("open", "missing", 1, 1) for k in (
             ("define", "blanketing"), ("define", "tide gate"), ("procedure_lookup", IRM))}
-    assert (r.open, r.total, r.malformed, r.failed) == (3, 3, None, None)
+    assert (r.open, r.total, r.malformed, r.failed, r.refused) == (3, 3, None, None, None)
     for args in ((), ("--json",)):
         code, out, err = gaps(capsys, path, "--as", ANN, *args)
         assert (code, err) == (0, "") and "blanketing" in out
-        assert not re.search("access|hidden|section|malformed|failed|lock gate|weir", out)
+        assert not re.search("access|hidden|malformed|failed|refused|lock gate|weir", out)
 
 
 def _stamp(path: Path) -> None:
@@ -336,8 +435,10 @@ def _made_by_ann(path: Path) -> str:
     of the reported gap."""
     for term in ("Blanketing", "Daytime", "tide gate", "Blanketing", "Waterway"):
         ask(path, ANN, "define", term)
-    for rule in (CARD, "47 CFR 73.14", "33 CFR 117.7777"):
+    for rule in (CARD, "33 CFR 117.7777"):
         ask(path, ANN, "rule_lookup", rule_id=rule)
+    for rule in ("47 CFR 73.14", "33 CFR 117.5"):       # the first is hidden from her
+        assert not ask(path, ANN, "rule_lookup", rule_id=rule, **DATED)
     for id_ in (IRM, "IRM 99.9"):
         assert not ask(path, ANN, "procedure_lookup", id=id_)
     ask(path, ANN, "query_table", "fr_documents", {"colour": 1})
@@ -380,9 +481,10 @@ def test_callers_report_equals_that_of_a_store_of_only_their_documents(
         assert got[0] == got[1] and got[0][0] == 0 and got[0][1]
     r = report(path, ANN)
     assert r == report(ref, ANN)
-    assert (r.open, r.total) == (10, 11) and len(r.lookups) == 10
+    assert (r.open, r.total) == (10, 11) and len(r.lookups) == 11
+    assert [g.key for g in r.lookups if g.section == "filtered"] == ["33 CFR 117.5"]
     assert [g.state for g in r.reported] == ["open"]
-    assert len(r.requests) == (10 if stewards == "a steward asks" else 0)
+    assert len(r.requests) == (11 if stewards == "a steward asks" else 0)
     assert [g.state for g in report(path, STEWARD).reported if g.gap_id == mine] == ["closed"]
 
 
@@ -453,12 +555,54 @@ def test_a_lookup_that_cannot_be_run_again_stays_open(fault, path, monkeypatch, 
     assert set(states(r).values()) == {("open", "missing")} and len(r.lookups) == 2
     assert [(g.gap_id, g.state) for g in r.reported] == [(gap, "open")]
     failed = 3 if fault == "damaged curation" else 2
-    assert (r.open, r.total, r.failed) == (3, 3, failed)
+    assert (r.open, r.total, r.failed, r.refused) == (3, 3, failed, 0)
     assert f"{failed} could not be checked" in gaps(capsys, path)[1]
     if fault != "stale access":
         mine = report(path, ANN)
         assert (mine.open, mine.total, mine.failed) == (3, 3, None)
         assert "could not" not in gaps(capsys, path, "--as", ANN)[1]
+
+
+@pytest.mark.parametrize("fault", ["no applicability", "a damaged document"])
+def test_a_part_of_the_store_that_fails_later_is_no_fault_of_the_query(fault, path, monkeypatch):
+    dated = DATED if fault == "no applicability" else {}
+    put_log(path, line(tool="rule_lookup", args={"rule_id": CARD} | dated, error=UNKNOWN_RULE))
+    if dated:
+        monkeypatch.setattr(Tools, "_applicability", lambda self: None)
+    else:
+        def damaged(*args):
+            raise StoreError("damaged")
+        monkeypatch.setattr(Tools, "_rule_cards", damaged)
+    r = report(path)
+    assert (r.open, r.total, r.failed, r.refused) == (1, 1, 1, 0)
+
+
+FAULTY = {      # what is unknown in the line's error, and the arguments: it is there by now
+    "another field is unknown": ("title", {"filters": {"title": "x", "shade": 1}}),
+    "an operator": ("title", {"filters": {"title__is": "x"}}),
+    "a bad date": ("title", {"filters": {"title": "x"}, "applicability": {"as_of": "soon"}}),
+    "the limit": (None, {"rule_id": CARD, "limit": 0}),
+    "the part": (None, {"rule_id": CARD, "part": "x"})}
+
+
+@pytest.mark.parametrize("case", FAULTY)
+def test_a_lookup_whose_query_is_now_refused_for_another_reason(case, path, capsys):
+    """Nothing is wrong with the store, and the field or the rule may be there: not said."""
+    column, args = FAULTY[case]
+    if column is None:
+        put_log(path, line(tool="rule_lookup", args=args, error=UNKNOWN_RULE))
+    else:
+        put_log(path, line(tool="query_table", args={"table": "fr_documents"} | args,
+                           error=f"unknown column {column!r} in table fr_documents"))
+    r = report(path, STEWARD)
+    assert set(states(r).values()) == {("open", "missing")}
+    assert (r.open, r.total, r.failed, r.refused) == (1, 1, 0, 1)
+    out = gaps(capsys, path, "--as", STEWARD)[1]
+    assert "1 could not be checked by the old query" in out
+    assert not re.search("damaged|out of date|adr acl sync", out)
+    mine = report(path, ANN)
+    assert (mine.open, mine.failed, mine.refused) == (1, None, None)
+    assert not re.search("could not|refused", gaps(capsys, path, "--as", ANN)[1])
 
 
 # -- the log ---------------------------------------------------------------------------------------
@@ -468,7 +612,8 @@ def test_malformed_and_truncated_lines_are_skipped_and_counted(path, capsys):
     bad = [b"\n", b"{not json\n", b"[]\n", b"5\n", b"\xff\xfe\n", b"\x00\n",
            b"[" * 10**5 + b"\n", line(at="yesterday"), line(at="2026-12-01T10:00:00"),
            line(at=None), line(at=5), line(args=None), line(tool=["define"]), line(who=5),
-           line("\ud800")]
+           line("\ud800"), line("@").replace(b"@", b"\\uD800"),
+           line("@").replace(b"@", b"\\uDBFF x")]
     put_log(path, good, *bad, good, good[:-1])
     r = report(path, STEWARD)
     assert r.malformed == len(bad) + 1
@@ -484,12 +629,34 @@ def test_malformed_and_truncated_lines_are_skipped_and_counted(path, capsys):
     assert report(path, ANN).lookups == []
 
 
+def test_the_json_is_valid_whatever_numbers_a_line_holds(path, capsys):
+    put_log(path, line("weir").replace(b'"context": null', b'"context": [NaN, {"a": -1e999}]')
+            .replace(b'"as_of": null', b'"as_of": Infinity'))
+
+    def refuse(name: str):
+        raise ValueError(name)
+
+    example = json.loads(gaps(capsys, path, "--json")[1], parse_constant=refuse)[
+        "lookups"][0]["example"]
+    assert (example["context"], example["as_of"]) == (["NaN", {"a": "-Infinity"}], "Infinity")
+    assert report(path) == report(path)
+    assert '["NaN"' in gaps(capsys, path)[1]
+
+
+def test_a_line_as_deep_as_can_be_read_is_reported(path, capsys):
+    for depth in (100, 900, 5000, 50000):
+        put_log(path, line("weir").replace(b'"context": null',
+                                           b'"context": ' + b"[" * depth + b"]" * depth))
+        for args in ((), ("--json",)):
+            assert gaps(capsys, path, *args)[0] == 0
+
+
 @pytest.mark.parametrize("make", ["missing", "empty"])
 def test_a_store_without_a_log_has_no_gaps(make, path, capsys):
     put_log(path)
     if make == "missing":
         log_of(path).unlink()
-    assert report(path) == GapReport([], [], [], 0, 0, 0, 0)
+    assert report(path) == GapReport([], [], [], 0, 0, 0, 0, 0)
     assert "0 of 0" in gaps(capsys, path)[1]
 
 
@@ -716,7 +883,8 @@ def test_a_torn_last_line_is_passed_over_and_cut_off(path):
 
 
 @pytest.mark.parametrize("damage", [b"{}\n", b"\n", b"secret\n", b"\xff\n", b'{"kind":"x"}\n',
-                                    "a time", "a space", "a directory"])
+                                    "a time", "a time of another form", "a time on two lines",
+                                    "a space", "a directory"])
 def test_a_damaged_file_of_gaps_is_refused_in_fixed_words(damage, path, capsys):
     put_log(path, line("weir"))
     add_reported(path, ANN, "One?", [], NOW)
@@ -728,6 +896,8 @@ def test_a_damaged_file_of_gaps_is_refused_in_fixed_words(damage, path, capsys):
     else:
         gaps_path(path).write_bytes(whole + {
             "a time": whole.replace(b"2026-12-28T12:30:00Z", b"today"),
+            "a time of another form": whole.replace(b"12:30:00Z", b"12:30:00+00:00"),
+            "a time on two lines": whole.replace(b"T12:30:00Z", b"\\n12:30:00Z"),
             "a space": whole.replace(b'{"at":', b'{"at": ')}.get(damage, damage))
     before = tree(path)
     for who in (None, STEWARD):
@@ -779,7 +949,7 @@ def test_source_request_closes_when_the_document_is_ingested(tmp_path, capsys):
 
 
 def test_a_request_and_its_gap_have_one_state_whatever_the_days(path):
-    """The lookup that is run is the last one of the log, also when the days leave it out."""
+    """The lookup that is run is the caller's last of the log, also when the days leave it out."""
     without(path, "Daytime")
     put_log(path, line("Blanketing", None, args={"term": "Blanketing", "as_of": "1999-01-01"}),
             line("Blanketing", None, at="2026-12-05T10:00:00+00:00"))
@@ -867,11 +1037,12 @@ def test_the_report_shows_the_rate_and_each_section(hiding, capsys):
     assert "fr_documents.colour" in schema and "no_table" in schema
     assert "ask the desk" in out.split("source requests")[1] and weir[:12] in out
     data = json.loads(gaps(capsys, path, "--as", STEWARD, "--json")[1])
-    assert set(data) == {"lookups", "reported", "requests", "open", "total", "malformed", "failed"}
+    assert set(data) == {"lookups", "reported", "requests", "open", "total", "malformed", "failed",
+                         "refused"}
     assert {g["section"] for g in data["lookups"]} == {"missing", "access"}
     mine = json.loads(gaps(capsys, path, "--as", ANN, "--json")[1])
     assert set(mine) == {"lookups", "reported", "requests", "open", "total"}
-    assert set(mine["lookups"][0]) == set(data["lookups"][0]) - {"section"}
+    assert {g["section"] for g in mine["lookups"]} == {"missing"}
 
 
 def test_untrusted_text_is_shown_escaped_and_forges_no_line(path, capsys):
@@ -899,6 +1070,15 @@ def test_untrusted_text_is_shown_escaped_and_forges_no_line(path, capsys):
     with pytest.raises(CurationError) as e:
         add_request(path, caller_of(path, STEWARD), CONTROL, "x", NOW)
     assert str(e.value) == escaped(str(e.value))
+
+
+def test_times_are_printed_escaped(capsys):
+    id_ = "0" * 64
+    cli_curation._print_gaps(GapReport(
+        [], [cg.ReportedGap(id_, ANN, "Why?", [], CONTROL, "open")],
+        [cg.SourceRequest(id_, "define", "weir", "x", CONTROL, "open", "missing")], 1, 1))
+    out = capsys.readouterr().out
+    assert all(ch.isprintable() or ch == "\n" for ch in out) and "\nmissing: 0" not in out
 
 
 @pytest.mark.parametrize("fault", FAULTS)
