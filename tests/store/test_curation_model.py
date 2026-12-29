@@ -61,7 +61,7 @@ def test_canonical_bytes_are_sorted_utf8_with_one_newline():
 
 def test_both_canonical_writers_give_equal_bytes():
     p = proposal(target={"z": [1, 2.5, None, True], "a": {"é": "\u2028\n\"", "B": ""}})
-    assert cm._json(p.model_dump(mode="json")) == cm.canonical(p)
+    assert cm.json_bytes(p.model_dump(mode="json")) == cm.canonical(p)
 
 
 def test_proposal_id_is_the_hash_of_its_bytes_and_covers_every_field():

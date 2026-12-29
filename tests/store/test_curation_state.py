@@ -410,22 +410,22 @@ def test_journal_is_durable_before_a_head_moves_and_is_deleted_last(case, monkey
 
     synced: list[int] = []
     monkeypatch.setattr(st.os, "fsync", synced.append)
-    for f in ("write_atomic", "_sync", "_remove"):
+    for f in ("write_atomic", "sync_path", "_remove"):
         monkeypatch.setattr(st, f, log(f, getattr(st, f)))
     move(case.s, case.new, case.base)
     # the journal's bytes are on disk before it gets its name, and its name before any HEAD moves
     assert events[:8] == [("write_atomic", "curation/journal.json.part"),
-                          ("_sync", "curation/journal.json.part"), ("_sync", "curation"),
-                          ("_sync", "."), ("write_atomic", "curation/MOVE"),
-                          ("_sync", "curation/MOVE"), ("_sync", "curation"),
+                          ("sync_path", "curation/journal.json.part"), ("sync_path", "curation"),
+                          ("sync_path", "."), ("write_atomic", "curation/MOVE"),
+                          ("sync_path", "curation/MOVE"), ("sync_path", "curation"),
                           ("write_atomic", "curation/HEAD")]
     gone = events.index(("_remove", "curation/journal.json"))
     for rel in ("curation/HEAD", "units/HEAD", "graph/HEAD", "curation/base.json"):
         at = events.index(("write_atomic", rel))
-        assert at < events.index(("_sync", rel)) < gone
-        assert ("_sync", rel.rsplit("/", 1)[0]) in events[at:gone]
-    assert events[gone:] == [("_remove", "curation/journal.json"), ("_sync", "curation")]
-    assert len(synced) == sum(e[0] == "_sync" for e in events)
+        assert at < events.index(("sync_path", rel)) < gone
+        assert ("sync_path", rel.rsplit("/", 1)[0]) in events[at:gone]
+    assert events[gone:] == [("_remove", "curation/journal.json"), ("sync_path", "curation")]
+    assert len(synced) == sum(e[0] == "sync_path" for e in events)
 
 
 # A reading that no move disturbs opens 13 files: 0 journal, 1 token, 2-5 files (the three HEADs
@@ -435,30 +435,30 @@ READS = 13
 
 def read_during(case, plan) -> tuple[Ids, Base | None]:
     """`read_state`, with each (n, action) of `plan` done just before it opens file number n."""
-    real, opened = st._bytes, 0
+    real, opened = st.read_bytes, 0
 
     def read(path):
         nonlocal opened
         n, opened = opened, opened + 1
-        st._bytes = real                # the actions' own reads are not counted
+        st.read_bytes = real                # the actions' own reads are not counted
         try:
             for at, action in plan:
                 if at == n:
                     action()
         finally:
-            st._bytes = read
+            st.read_bytes = read
         return real(path)
 
-    st._bytes = read
+    st.read_bytes = read
     try:
         return st.read_state(case.s)
     finally:
-        st._bytes = real
+        st.read_bytes = real
 
 
 def test_undisturbed_reading_opens_the_files_the_plans_count_on(case, monkeypatch):
-    opened, real = [], st._bytes
-    monkeypatch.setattr(st, "_bytes", lambda p: opened.append(p.name) or real(p))
+    opened, real = [], st.read_bytes
+    monkeypatch.setattr(st, "read_bytes", lambda p: opened.append(p.name) or real(p))
     serving(case.s)
     files = ["HEAD", "HEAD", "HEAD", "base.json"]
     assert opened == ["journal.json", "MOVE", *files, "journal.json", *files, "MOVE",

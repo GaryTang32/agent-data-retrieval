@@ -55,7 +55,7 @@ from adr_store.tables import overlay as tables_overlay
 
 REFUSED = ("this store cannot be audited for you now, or there is none here; a steward's or the "
            "operator's audit says why")
-_TRIES = 3
+TRIES = 3
 
 
 class AuditRefused(StoreError):
@@ -154,7 +154,7 @@ def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, snaps
     as of `as_of`. `snapshot` is the content snapshot `docs` were worked out for, None only for
     the operator: AclDenied F2 when the store is at another by now, as for a tool call.
     AuditRefused for a check of `STEWARD_ONLY`, or a store that cannot be read (module docstring),
-    unless `steward`; for anyone when the store changes during each of `_TRIES` readings.
+    unless `steward`; for anyone when the store changes during each of `TRIES` readings.
     StoreError for a path without a store."""
     # one spelling of the path: the reasons leave it out, and must not take "." for it
     store_path = Path(store_path).resolve()
@@ -162,8 +162,8 @@ def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, snaps
               and (checks is None or c in checks)]
     if checks is not None and (hidden := sorted(set(checks) - set(wanted))):
         raise AuditRefused(f"shown to stewards only: {', '.join(hidden)}")
-    for _ in range(_TRIES):
-        state = _state(store_path)
+    for _ in range(TRIES):
+        state = state_of_store(store_path)
         stale = parts.stale_parts(store_path) if steward else []
         got: _Loaded | Exception
         try:
@@ -171,10 +171,10 @@ def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, snaps
                         "stale_golden" in wanted)
         except UNREADABLE as e:
             got = e
-        if _state(store_path) == state:
+        if state_of_store(store_path) == state:
             break
     else:
-        raise AuditRefused(f"the store changed during each of {_TRIES} readings; run the audit "
+        raise AuditRefused(f"the store changed during each of {TRIES} readings; run the audit "
                            f"again")
     if snapshot is not None and snapshot != (
             got.snapshot if isinstance(got, _Loaded) else state[0]):
@@ -214,7 +214,7 @@ def audit(store_path: Path, *, docs: frozenset[str] | None, steward: bool, snaps
         waived=sorted(waived), orphaned=orphaned, not_run=not_run)
 
 
-def _state(store_path: Path) -> tuple:
+def state_of_store(store_path: Path) -> tuple:
     """What differs once a HEAD that an audit reads has moved. The token of the last move is in it:
     two moves can leave the HEADs as they were."""
     named = [parts.head_text(store_path / p) for p in ("HEAD", "tables/HEAD", "curation/MOVE")]

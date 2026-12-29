@@ -48,15 +48,22 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, TypeAdapter
 
-from adr_store.curation.audit import _TRIES, Caller, _state
+from adr_store.curation.audit import TRIES, Caller, state_of_store
 from adr_store.curation.checks.common import DAMAGED, is_text
 from adr_store.curation.checks.parts import head_text
 from adr_store.curation.config import curation_config
-from adr_store.curation.decide import _append, _role
-from adr_store.curation.model import _json, _Record, _sha256, canonical
-from adr_store.curation.proposals import _prefix, timestamp
+from adr_store.curation.decide import append_line, require_steward
+from adr_store.curation.model import Record, canonical, json_bytes, sha256_hex
+from adr_store.curation.proposals import id_prefix, timestamp
 from adr_store.curation.shape import CurationError, is_line, utc_time
-from adr_store.curation.state import CURATION_DIR, _bytes, _sync, in_force, load_set, writing
+from adr_store.curation.state import (
+    CURATION_DIR,
+    in_force,
+    load_set,
+    read_bytes,
+    sync_path,
+    writing,
+)
 from adr_store.curation.view import View, open_store, reading
 from adr_store.embedding import EmbeddingCache
 from adr_store.records import _HEX64
@@ -187,7 +194,7 @@ def miss_key(entry: dict) -> Key | None:
     if not key:
         return None
     return tool, key if len(key) <= KEY_MAX else (
-        f"{key[:KEY_MAX]}\u2026 (SHA-256 {_sha256(key.encode())})")
+        f"{key[:KEY_MAX]}\u2026 (SHA-256 {sha256_hex(key.encode())})")
 
 
 def _table_key(table: Any, error: str) -> str | None:
@@ -207,7 +214,7 @@ def _table_key(table: Any, error: str) -> str | None:
 
 
 def _gap_id(key: Key) -> str:
-    return _sha256(_json(["lookup", *key]))
+    return sha256_hex(json_bytes(["lookup", *key]))
 
 
 # -- the log ---------------------------------------------------------------------------------------
@@ -337,7 +344,7 @@ def _run_again(store_path: Path, caller: Caller, misses: dict[Key, _Miss]) -> di
 
 # -- the file --------------------------------------------------------------------------------------
 
-class _Reported(_Record):
+class _Reported(Record):
     kind: Literal["reported"]
     caller: str
     question: str
@@ -345,7 +352,7 @@ class _Reported(_Record):
     at: str
 
 
-class _Requested(_Record):
+class _Requested(Record):
     kind: Literal["request"]
     gap_id: str = Field(pattern=_HEX64)
     tool: str
@@ -366,7 +373,7 @@ def _records(store_path: Path) -> list[_Reported | _Requested]:
     """The lines of the file. A last line without its newline is what a stop left: it is none, and
     the next writer cuts it off. Any other line that is no record is refused with its number."""
     path = gaps_path(store_path)
-    *lines, _torn = (_bytes(path) or b"").split(b"\n")
+    *lines, _torn = (read_bytes(path) or b"").split(b"\n")
     out = []
     for n, line in enumerate(lines, 1):
         try:
@@ -381,12 +388,12 @@ def _records(store_path: Path) -> list[_Reported | _Requested]:
 
 def _write(store_path: Path, r: _Reported | _Requested) -> None:
     path = gaps_path(store_path)
-    _append(path, canonical(r), "the gap" if r.kind == "reported" else "the source request")
-    _sync(path.parent.parent)       # `curation/` itself may be new
+    append_line(path, canonical(r), "the gap" if r.kind == "reported" else "the source request")
+    sync_path(path.parent.parent)       # `curation/` itself may be new
 
 
 def _reported_id(r: _Reported) -> str:
-    return _sha256(canonical(r))
+    return sha256_hex(canonical(r))
 
 
 def _bounded(what: str, *texts: str) -> None:
@@ -425,7 +432,7 @@ def add_request(store_path: Path, caller: Caller, gap_id: str, note: str, now: d
     path = Path(store_path)
     if caller.name is None:
         raise CurationError("a source request carries a person's name: give it with --as")
-    _role(path, caller)
+    require_steward(path, caller)
     if not is_text(note) or not note.strip():
         raise CurationError("the note is not a text, or is blank")
     _bounded("note", note)
@@ -433,7 +440,7 @@ def add_request(store_path: Path, caller: Caller, gap_id: str, note: str, now: d
         open_store(path, caller)
         key = _find(_misses(path, caller, None, None)[0], gap_id)
         with writing(path, LOCK):
-            _role(path, caller)         # as it is now, after waiting for the lock
+            require_steward(path, caller)         # as it is now, after waiting for the lock
             _records(path)              # a line is not added to a damaged file
             open_store(path, caller)
             id_ = _gap_id(key)
@@ -443,7 +450,7 @@ def add_request(store_path: Path, caller: Caller, gap_id: str, note: str, now: d
 
 
 def _find(misses: dict[Key, _Miss], id_: str) -> Key:
-    found = [k for k in misses if _gap_id(k).startswith(_prefix(id_, "gap"))]
+    found = [k for k in misses if _gap_id(k).startswith(id_prefix(id_, "gap"))]
     if len(found) == 1:
         return found[0]
     raise CurationError(f"{id_} begins the ids of {len(found)} gaps: give more of it" if found
@@ -453,7 +460,7 @@ def _find(misses: dict[Key, _Miss], id_: str) -> Key:
 # -- the report ------------------------------------------------------------------------------------
 
 def _state_of(store_path: Path) -> tuple:
-    return *_state(store_path), head_text(store_path / "acl" / "HEAD")
+    return *state_of_store(store_path), head_text(store_path / "acl" / "HEAD")
 
 
 def _theirs(misses: dict[Key, _Miss], r: _Requested) -> bool:
@@ -490,7 +497,7 @@ def gap_report(store_path: Path, caller: Caller, *, since: date | None, until: d
     """The gaps that `caller` sees, of the days from `since` to `until`. AclDenied F2 when the
     store is no longer at the snapshot their access was worked out for; CurationError when the log
     or the file of gaps cannot be read, in fixed words for who is no steward, or when the store
-    changes during each of `_TRIES` runs of the lookups."""
+    changes during each of `TRIES` runs of the lookups."""
     path = Path(store_path)
     with reading(caller, REFUSED):
         misses, malformed = _misses(path, caller, since, until)
@@ -501,7 +508,7 @@ def gap_report(store_path: Path, caller: Caller, *, since: date | None, until: d
                     and (caller.steward or _theirs(misses, r))]
         asked = {(r.tool, r.key) for r in requests}
         wanted = {k: m for k, m in misses.items() if m.count or k in asked}
-        for _ in range(_TRIES):
+        for _ in range(TRIES):
             state = _state_of(path)
             open_store(path, caller)
             outcomes = _run_again(path, caller, wanted)
@@ -509,7 +516,7 @@ def gap_report(store_path: Path, caller: Caller, *, since: date | None, until: d
             if _state_of(path) == state:
                 break
         else:
-            raise CurationError(f"the store changed during each of {_TRIES} readings; run the "
+            raise CurationError(f"the store changed during each of {TRIES} readings; run the "
                                 f"command again")
 
     def state_of(key: Key) -> State:

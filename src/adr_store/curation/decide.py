@@ -42,7 +42,7 @@ from adr_store.curation.proposals import (
 )
 from adr_store.curation.rules import check, label_key
 from adr_store.curation.shape import CurationError
-from adr_store.curation.state import _bytes, _sync, writing
+from adr_store.curation.state import read_bytes, sync_path, writing
 from adr_store.curation.view import View, open_store, reading
 
 
@@ -55,13 +55,13 @@ def decide(store_path: Path, caller: Caller, pid: str,
     path = Path(store_path)
     if caller.name is None:
         raise CurationError("a decision carries a person's name: give it with --as")
-    _role(path, caller)
+    require_steward(path, caller)
     if not is_text(note):
         raise CurationError("the note is not a text")
     with reading(caller):
         find(entries(path, caller), pid)    # an unknown id writes nothing, not even the lock
         with writing(path, LOCK):
-            rules = _role(path, caller)     # as it is now, after waiting for the lock
+            rules = require_steward(path, caller)     # as it is now, after waiting for the lock
             visible = entries(path, caller)
             e = find(visible, pid)
             if (e.status, action) not in NEXT:
@@ -76,11 +76,11 @@ def decide(store_path: Path, caller: Caller, pid: str,
             open_store(path, caller)        # still at the snapshot of the caller's documents
             d = Decision(proposal_id=e.pid, action=action, steward=caller.name, note=note,
                          decided_at=timestamp(now), self_approved=own)
-            _append(log_path(path), canonical(d), "the decision")
+            append_line(log_path(path), canonical(d), "the decision")
     return d
 
 
-def _role(store_path: Path, caller: Caller) -> Stewards:
+def require_steward(store_path: Path, caller: Caller) -> Stewards:
     """The store's rules on stewards; CurationError when `caller` is none of them."""
     rules = read_stewards(store_path) if caller.steward else None
     if rules is None or caller.name is None or USER.fullmatch(caller.name) is None or (
@@ -121,10 +121,10 @@ def _no_conflict(e: Entry, visible: list[Entry]) -> None:
                                 f"({q.kind}) changes: withdraw that one first")
 
 
-def _append(path: Path, line: bytes, what: str) -> None:
+def append_line(path: Path, line: bytes, what: str) -> None:
     """Append the line, which holds `what`, in one write, on disk when this returns, after cutting
     off a torn last line; nothing of it stays when it cannot be written."""
-    whole = (_bytes(path) or b"").rfind(b"\n") + 1
+    whole = (read_bytes(path) or b"").rfind(b"\n") + 1
     try:
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         try:
@@ -138,7 +138,7 @@ def _append(path: Path, line: bytes, what: str) -> None:
                 raise
         finally:
             os.close(fd)
-        _sync(path.parent)
+        sync_path(path.parent)
     except OSError as e:
         raise CurationError(f"{what} could not be written: {e.strerror or e}") from e
 

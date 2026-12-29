@@ -45,7 +45,7 @@ from typing import Literal
 
 from pydantic import TypeAdapter, ValidationError
 
-from adr_store.curation.model import DecisionSet, _json, canonical, curation_id
+from adr_store.curation.model import DecisionSet, canonical, curation_id, json_bytes
 from adr_store.records import _HEX64
 from adr_store.store import StoreError, _write_once, write_atomic
 
@@ -109,7 +109,7 @@ def _state_paths(store_path: Path) -> tuple[Path, Path, Path, Path]:
     return (_dir(s) / "HEAD", s / "units" / "HEAD", s / "graph" / "HEAD", _dir(s) / "base.json")
 
 
-def _bytes(path: Path) -> bytes | None:
+def read_bytes(path: Path) -> bytes | None:
     try:
         return path.read_bytes()
     except FileNotFoundError:
@@ -127,7 +127,7 @@ def _parse[T](path: Path, type_: TypeAdapter[T], data: bytes | None) -> T | None
         raise CurationStateError(f"{path} is damaged: {e.errors()[0]['msg']}") from e
 
 
-def _sync(path: Path) -> None:
+def sync_path(path: Path) -> None:
     """Force a file's bytes, or a directory's entries, to disk (`write_atomic` does not)."""
     fd = os.open(path, os.O_RDONLY)
     try:
@@ -146,9 +146,9 @@ def _put(path: Path, data: bytes | None) -> None:
         _remove(path)
     else:
         write_atomic(path, data)
-        _sync(path)
+        sync_path(path)
     if path.parent.is_dir():
-        _sync(path.parent)
+        sync_path(path.parent)
 
 
 def _check_id(id_: str) -> str:
@@ -181,14 +181,14 @@ def write_set(store_path: Path, s: DecisionSet) -> str:
         raise CurationStateError(f"{path} holds other bytes than the decision set of that id; "
                                  f"it is not replaced") from e
     for p in (path, path.parent, path.parent.parent):
-        _sync(p)
+        sync_path(p)
     return id_
 
 
 def load_set(store_path: Path, curation_id: str) -> DecisionSet:
     """The decision set `curation_id`; refused (CurationStateError) unless its hash is the id."""
     path = set_path(store_path, curation_id)
-    data = _bytes(path)
+    data = read_bytes(path)
     if data is None:
         raise CurationStateError(f"{path} is missing")
     if hashlib.sha256(data).hexdigest() != curation_id:
@@ -201,20 +201,20 @@ def load_set(store_path: Path, curation_id: str) -> DecisionSet:
 
 def _read_journal(store_path: Path) -> _Journal | None:
     path = _journal_path(store_path)
-    return _parse(path, _JOURNAL, _bytes(path))
+    return _parse(path, _JOURNAL, read_bytes(path))
 
 
 def _build_head(path: Path) -> bytes | None:
     """The bytes of a units or graph HEAD; one that cannot be read names nothing."""
     try:
-        return _bytes(path)
+        return read_bytes(path)
     except CurationStateError:
         return None
 
 
 def _read_files(store_path: Path) -> tuple[bytes | None, ...]:
     head, units, graph, base = _state_paths(store_path)
-    return _bytes(head), _build_head(units), _build_head(graph), _bytes(base)
+    return read_bytes(head), _build_head(units), _build_head(graph), read_bytes(base)
 
 
 def read_state(store_path: Path) -> tuple[Ids, Base | None]:
@@ -231,12 +231,12 @@ def read_state(store_path: Path) -> tuple[Ids, Base | None]:
     for _ in range(_TRIES):
         if j := _read_journal(store_path):
             return j.old, j.old_base
-        token = _bytes(_move_path(store_path))
+        token = read_bytes(_move_path(store_path))
         first = _read_files(store_path)
         if _read_journal(store_path):
             continue
         second = _read_files(store_path)
-        if (first != second or _bytes(_move_path(store_path)) != token
+        if (first != second or read_bytes(_move_path(store_path)) != token
                 or _read_journal(store_path)):
             continue
         curation, units, graph = (None if b is None else b.decode("utf-8", "replace").strip()
@@ -280,7 +280,7 @@ def in_force(store_path: Path, snapshot: str) -> str | None:
 # -- moving ----------------------------------------------------------------------------------
 
 def _hashes_to(path: Path, id_: str) -> bool:
-    data = _bytes(path)
+    data = read_bytes(path)
     return data is not None and hashlib.sha256(data).hexdigest() == id_
 
 
@@ -312,7 +312,7 @@ def _settle(store_path: Path, token: str, ids: Ids, base: Base | None) -> None:
     journal."""
     _put(_move_path(store_path), f"{token}\n".encode())
     heads = [None if i is None else f"{i}\n".encode() for i in (ids.curation, ids.units, ids.graph)]
-    data = [*heads, None if base is None else _json(asdict(base))]
+    data = [*heads, None if base is None else json_bytes(asdict(base))]
     for path, content in zip(_state_paths(store_path), data, strict=True):
         _put(path, content)
     _put(_journal_path(store_path), None)
@@ -333,18 +333,18 @@ def move(store_path: Path, new: Ids, base: Base | None) -> None:
             raise CurationStateError(f"{store_path}: an earlier move is unfinished; recover it "
                                      f"first")
         for head in _state_paths(store_path)[1:3]:
-            _bytes(head)  # one that cannot be read is refused: the journal must name what it held
+            read_bytes(head)  # an unreadable one is refused: the journal must name what it held
         old, old_base = read_state(store_path)
         j = _Journal(uuid.uuid4().hex, old, new, old_base, base)
         path = _journal_path(store_path)
         part = path.with_name(f"{path.name}.part")
         # on disk before it has its name: a journal is never half written, not even by a power
         # failure
-        write_atomic(part, _json(asdict(j)))
-        _sync(part)
+        write_atomic(part, json_bytes(asdict(j)))
+        sync_path(part)
         os.replace(part, path)
-        _sync(path.parent)
-        _sync(Path(store_path))  # `curation/` itself may be new
+        sync_path(path.parent)
+        sync_path(Path(store_path))  # `curation/` itself may be new
         _settle(store_path, j.token, new, base)
 
 

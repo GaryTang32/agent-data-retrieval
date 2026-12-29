@@ -42,7 +42,7 @@ from adr_store.curation.shape import (
     misshapen,
     utc_time,
 )
-from adr_store.curation.state import CURATION_DIR, _bytes, _sync, writing
+from adr_store.curation.state import CURATION_DIR, read_bytes, sync_path, writing
 from adr_store.curation.view import REFUSED, ProposalFileError, View, open_store, reading
 from adr_store.store import StoreError, _write_once
 
@@ -119,7 +119,7 @@ def _read_proposals(store_path: Path) -> dict[str, Proposal]:
             continue
         file = _dir(store_path) / name
         try:
-            data = _bytes(file)
+            data = read_bytes(file)
             if data is None or hashlib.sha256(data).hexdigest() != pid:
                 raise StoreError(f"{file}: its content does not hash to its name")
             p = _record(Proposal, data, str(file))
@@ -136,7 +136,7 @@ def _read_log(store_path: Path) -> list[Decision]:
     decision that was never reported as made: it is none, and the next writer cuts it off. Any
     other line that is no decision is refused with its number."""
     path = log_path(store_path)
-    *lines, _torn = (_bytes(path) or b"").split(b"\n")
+    *lines, _torn = (read_bytes(path) or b"").split(b"\n")
     return [_record(Decision, line + b"\n", f"{path}:{n}") for n, line in enumerate(lines, 1)]
 
 
@@ -173,14 +173,14 @@ def entries(store_path: Path, caller: Caller) -> list[Entry]:
 def find(visible: list[Entry], pid: str) -> Entry:
     """The one of `visible` whose id is or begins with `pid`; CurationError when there is none, or
     more than one."""
-    found = [e for e in visible if e.pid.startswith(_prefix(pid, "proposal"))]
+    found = [e for e in visible if e.pid.startswith(id_prefix(pid, "proposal"))]
     if len(found) == 1:
         return found[0]
     raise CurationError(f"{pid} begins the ids of {len(found)} proposals: give more of it"
                         if found else f"there is no proposal {pid}")
 
 
-def _prefix(id_: str, what: str) -> str:
+def id_prefix(id_: str, what: str) -> str:
     if len(id_) < MIN_PREFIX:
         raise CurationError(f"give at least {MIN_PREFIX} characters of the id of a {what}")
     return id_
@@ -190,7 +190,7 @@ def quote(store_path: Path, caller: Caller, doc_id: str, start: int, end: int) -
     """The span as evidence, quoted from the document that is or begins with `doc_id`."""
     with reading(caller):
         view = View(store_path, caller)
-        found = [d for d in view.docs if d.startswith(_prefix(doc_id, "document"))]
+        found = [d for d in view.docs if d.startswith(id_prefix(doc_id, "document"))]
         if len(found) != 1:
             raise CurationError(f"{doc_id} begins the ids of {len(found)} documents: give more of "
                                 f"it" if found else f"there is no document {doc_id}")
@@ -236,5 +236,5 @@ def propose(store_path: Path, caller: Caller, p: Proposal) -> str:
         file = _dir(path) / f"{pid}.json"
         _write_once(file, canonical(p))
         for made in (file, file.parent, file.parent.parent):
-            _sync(made)
+            sync_path(made)
     return pid

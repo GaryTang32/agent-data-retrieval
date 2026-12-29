@@ -47,11 +47,11 @@ SEVERITY: dict[Check, Severity] = {
 }
 
 
-class _Record(BaseModel):
+class Record(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class CurationRef(_Record):
+class CurationRef(Record):
     """What a curated build's manifest says of its origin: the decision set applied, and the
     uncurated build (of the same kind) it was applied to."""
 
@@ -65,7 +65,7 @@ def set_of(manifest: Any) -> str | None:
     return None if manifest is None or manifest.curation is None else manifest.curation.id
 
 
-class Span(_Record):
+class Span(Record):
     """A quote and where it stands in a stored document's canonical text."""
 
     doc_id: str
@@ -80,7 +80,7 @@ class Span(_Record):
         return self
 
 
-class Finding(_Record):
+class Finding(Record):
     """One fault an audit check reports."""
 
     finding_id: str = Field(pattern=_HEX64)
@@ -92,7 +92,7 @@ class Finding(_Record):
     repair: list[Kind]  # the proposal kinds that could settle it
 
 
-class Proposal(_Record):
+class Proposal(Record):
     """One proposed repair, write-once."""
 
     format_version: Literal["0.1"]
@@ -107,7 +107,7 @@ class Proposal(_Record):
     reason: str | None
 
 
-class Decision(_Record):
+class Decision(Record):
     """One steward's decision on a proposal."""
 
     proposal_id: str = Field(pattern=_HEX64)
@@ -118,7 +118,7 @@ class Decision(_Record):
     self_approved: bool
 
 
-class DecisionSet(_Record):
+class DecisionSet(Record):
     """The approved, not withdrawn proposals. They are kept sorted by proposal id, whatever
     order they are given in, so the set's bytes and id depend only on its members."""
 
@@ -134,7 +134,7 @@ class DecisionSet(_Record):
         return [by_id[i] for i in sorted(by_id)]
 
 
-class Stewards(_Record):
+class Stewards(Record):
     """`<store>/curation/stewards.json`: who decides on proposals and sees what only stewards do:
     the state of the store itself, and in `adr gaps` the lookups and reported gaps of every
     caller, with the text of their questions. The role shows no document.
@@ -168,7 +168,7 @@ def read_stewards(store_path: Path) -> Stewards:
         raise StoreError(f"{path} is unreadable: {e}") from e
 
 
-def _json(obj: Any) -> bytes:
+def json_bytes(obj: Any) -> bytes:
     """Canonical JSON, as `records.canonical_json` writes a model."""
     return (json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             + "\n").encode("utf-8")
@@ -179,25 +179,25 @@ def canonical(model: BaseModel) -> bytes:
     return canonical_json(model)
 
 
-def _sha256(data: bytes) -> str:
+def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
 def finding_id(check: Check, key: list) -> str:
     """The id of the finding of `check` with the stable `key` (spec §5: no build id in it)."""
-    return _sha256(_json([check, key]))
+    return sha256_hex(json_bytes([check, key]))
 
 
 def proposal_id(p: Proposal) -> str:
-    return _sha256(canonical(p))
+    return sha256_hex(canonical(p))
 
 
 def content_key(p: Proposal) -> str:
     """The hash of what `p` proposes (kind, target, change, evidence), whoever proposed it and
     when: two proposals with one key are the same proposal made twice."""
-    return _sha256(_json(p.model_dump(mode="json",
-                                      include={"kind", "target", "change", "evidence"})))
+    return sha256_hex(json_bytes(p.model_dump(mode="json",
+                                              include={"kind", "target", "change", "evidence"})))
 
 
 def curation_id(s: DecisionSet) -> str:
-    return _sha256(canonical(s))
+    return sha256_hex(canonical(s))
