@@ -31,7 +31,8 @@ cases are never run.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -64,7 +65,7 @@ class GraphCase:
 
 @dataclass(frozen=True)
 class GraphGateResult:
-    promoted: bool
+    promoted: bool              # by `evaluate_graph`, which moves nothing: would be promoted
     flips: tuple[str, ...]      # exact on HEAD, not on the candidate (sorted)
     gains: tuple[str, ...]      # not exact on HEAD, exact on the candidate (sorted)
     head_before: str | None
@@ -137,12 +138,10 @@ def _exact(tools: Tools, item: GraphItem) -> bool:
     return got == {answer_key(item.answer_type, g) for g in item.gold_ids}
 
 
-def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_flips: int = 0
-               ) -> GraphGateResult:
-    """Evaluate `candidate` against `graph/HEAD` on the dev cases of `cases` and move HEAD to it
-    when it has at most `max_flips` flips (module docstring). GraphError: refused before any
-    plan ran, HEAD unchanged."""
-    store_path = Path(store_path)
+def _checked(store_path: Path, candidate: str, cases: list[GraphCase], max_flips: int,
+             units_id: Callable[[], str | None]) -> GraphManifest:
+    """The candidate's manifest, the arguments and the candidate checked. `units_id` gives the
+    units that it must be built on, and is read when that is checked."""
     if max_flips < 0:
         raise ValueError(f"max_flips must not be negative, got {max_flips}")
     ids = [c.item_id for c in cases]
@@ -158,7 +157,7 @@ def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_fli
     if cand.snapshot != snapshot:
         raise GraphError(f"graph {candidate[:12]} is of snapshot {cand.snapshot[:12]}, the "
                          f"store's HEAD is {snapshot[:12]}; graph/HEAD is unchanged")
-    units = read_units_head(store_path)
+    units = units_id()
     if cand.units_id is None or cand.units_id != units:
         raise GraphError(f"graph {candidate[:12]} is built on units "
                          f"{(cand.units_id or 'none')[:12]}, the store's units/HEAD is "
@@ -166,26 +165,22 @@ def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_fli
     if bad := sorted({c.item.corpus for c in cases} - {cand.corpus}):
         raise GraphError(f"graph {candidate[:12]} is of {cand.corpus}, the cases name "
                          f"{', '.join(bad)}; graph/HEAD is unchanged")
-    head = read_graph_head(store_path)
-    named = _head_file(store_path)
-    if head is None and named is not None:
-        raise GraphError(f"graph/HEAD names {named[:12]}, a build that does not load; "
-                         f"graph/HEAD is unchanged")
-    if head == candidate:
-        return GraphGateResult(True, (), (), head, head)
-    if head is None:                                    # first promotion: no comparison
-        _set_graph_head(store_path, candidate)
-        return GraphGateResult(True, (), (), None, read_graph_head(store_path))
+    return cand
+
+
+def _evaluate(store_path: Path, candidate: str, cand: GraphManifest, against: str | None,
+              cases: list[GraphCase], max_flips: int) -> GraphGateResult:
+    if against == candidate or against is None:         # itself, or the first: no comparison
+        return GraphGateResult(True, (), (), against, against)
     dev = sorted((c for c in cases if c.item.split == "dev"), key=lambda c: c.item_id)
     if not dev and not _has_golden_set(cand.corpus):     # bench: the build checks only
-        _set_graph_head(store_path, candidate)
-        return GraphGateResult(True, (), (), head, read_graph_head(store_path), NO_CASES)
+        return GraphGateResult(True, (), (), against, against, NO_CASES)
     if not dev:
-        raise GraphError(f"graph/HEAD is {head[:12]}: no dev case to show that the candidate "
+        raise GraphError(f"graph/HEAD is {against[:12]}: no dev case to show that the candidate "
                          f"keeps HEAD's exact cases; give gold cases (graph/HEAD is "
                          f"unchanged)")
     pin_new = _pin(store_path, candidate, cand)
-    pin_old = _pin(store_path, head, load_graph_manifest(store_path, head))
+    pin_old = _pin(store_path, against, load_graph_manifest(store_path, against))
     try:
         on_new, on_old = _PinnedTools(store_path, pin_new), _PinnedTools(store_path, pin_old)
     except ToolError as e:                              # the store does not open
@@ -193,8 +188,35 @@ def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_fli
     exact_new = {c.item_id for c in dev if _exact(on_new, c.item)}
     exact_old = {c.item_id for c in dev if _exact(on_old, c.item)}
     flips = tuple(sorted(exact_old - exact_new))
-    gains = tuple(sorted(exact_new - exact_old))
-    if len(flips) > max_flips:
-        return GraphGateResult(False, flips, gains, head, read_graph_head(store_path))
-    _set_graph_head(store_path, candidate)
-    return GraphGateResult(True, flips, gains, head, read_graph_head(store_path))
+    return GraphGateResult(len(flips) <= max_flips, flips, tuple(sorted(exact_new - exact_old)),
+                           against, against)
+
+
+def evaluate_graph(store_path: Path, candidate: str, against: str | None, cases: list[GraphCase],
+                   max_flips: int = 0, *, units_id: str) -> GraphGateResult:
+    """Evaluate `candidate`, a graph of the units `units_id`, against the build `against` (None:
+    no comparison) on the dev cases of `cases` as `graph_gate` does against HEAD, and move
+    nothing: `promoted` says that it has at most `max_flips` flips, and both `head_before` and
+    `head_after` are `against`."""
+    store_path = Path(store_path)
+    cand = _checked(store_path, candidate, cases, max_flips, lambda: units_id)
+    return _evaluate(store_path, candidate, cand, against, cases, max_flips)
+
+
+def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_flips: int = 0
+               ) -> GraphGateResult:
+    """Evaluate `candidate` against `graph/HEAD` on the dev cases of `cases` and move HEAD to it
+    when it has at most `max_flips` flips (module docstring). GraphError: refused before any
+    plan ran, HEAD unchanged."""
+    store_path = Path(store_path)
+    cand = _checked(store_path, candidate, cases, max_flips,
+                    lambda: read_units_head(store_path))
+    head = read_graph_head(store_path)
+    named = _head_file(store_path)
+    if head is None and named is not None:
+        raise GraphError(f"graph/HEAD names {named[:12]}, a build that does not load; "
+                         f"graph/HEAD is unchanged")
+    r = _evaluate(store_path, candidate, cand, head, cases, max_flips)
+    if r.promoted and head != candidate:
+        _set_graph_head(store_path, candidate)
+    return replace(r, head_after=read_graph_head(store_path))

@@ -29,6 +29,7 @@ from typing import Literal
 from adr_store.units.overlay import (
     UNITS_DIR,
     UnitsError,
+    UnitsManifest,
     _set_units_head,
     load_units_manifest,
     read_units_head,
@@ -44,7 +45,7 @@ class UnitCase:
 
 @dataclass(frozen=True)
 class UnitsGateResult:
-    promoted: bool
+    promoted: bool          # by `evaluate_units`, which moves nothing: would be promoted
     candidate: str
     current: str | None
     flips: list[str]        # hit on HEAD, missed by the candidate (sorted)
@@ -78,35 +79,57 @@ def pin_promoted(store_path: Path, units_id: str, emb=None) -> str:
                          f"unchanged") from e
 
 
-def units_gate(store_path: Path, candidate: str, cases: list[UnitCase], max_flips: int,
-               hit: Callable[[Path, str, UnitCase], bool], *, emb=None) -> UnitsGateResult:
-    """Evaluate `candidate` against HEAD on `cases` and move HEAD to it when it has at most
-    `max_flips` flips (module docstring)."""
+def _checked(store_path: Path, candidate: str, cases: list[UnitCase], max_flips: int
+             ) -> UnitsManifest:
+    """The candidate's manifest, the arguments checked."""
     if max_flips < 0:
         raise ValueError(f"max_flips must not be negative, got {max_flips}")
     ids = [c.case_id for c in cases]
     if len(set(ids)) != len(ids):
         raise ValueError("gold cases must have distinct ids")
-    cand = load_units_manifest(store_path, candidate)   # a candidate that does not load: refused
+    return load_units_manifest(store_path, candidate)   # a candidate that does not load: refused
+
+
+def _evaluate(store_path: Path, candidate: str, cand: UnitsManifest, against: str | None,
+              cases: list[UnitCase], max_flips: int, hit, no_gold: bool) -> UnitsGateResult:
+    if against is not None and (corpus := load_units_manifest(store_path, against).corpus) \
+            != cand.corpus:
+        raise UnitsError(f"units/HEAD is a build of {corpus}, the candidate one of "
+                         f"{cand.corpus}; HEAD is unchanged")
+    if against is not None and not cases and not no_gold:
+        raise UnitsError(f"units/HEAD is {against[:12]}: an empty case list cannot show that "
+                         f"the candidate keeps HEAD's hits; give gold cases (HEAD is unchanged)")
+    hits_new = {c.case_id for c in cases if hit(store_path, candidate, c)}
+    hits_old = {c.case_id for c in cases if hit(store_path, against, c)} \
+        if against is not None else set()
+    flips = sorted(hits_old - hits_new)
+    return UnitsGateResult(len(flips) <= max_flips, candidate, against, flips,
+                           sorted(hits_new - hits_old), len(cases))
+
+
+def evaluate_units(store_path: Path, candidate: str, against: str | None, cases: list[UnitCase],
+                   max_flips: int, hit: Callable[[Path, str, UnitCase], bool], *,
+                   no_gold: bool = False) -> UnitsGateResult:
+    """Evaluate `candidate` against the build `against` (None: the empty build) on `cases` as
+    `units_gate` does against HEAD, and move nothing: `promoted` says that it has at most
+    `max_flips` flips. `no_gold`: an empty case list is allowed, for a corpus without a gold
+    set."""
+    cand = _checked(store_path, candidate, cases, max_flips)
+    return _evaluate(store_path, candidate, cand, against, cases, max_flips, hit, no_gold)
+
+
+def units_gate(store_path: Path, candidate: str, cases: list[UnitCase], max_flips: int,
+               hit: Callable[[Path, str, UnitCase], bool], *, emb=None) -> UnitsGateResult:
+    """Evaluate `candidate` against HEAD on `cases` and move HEAD to it when it has at most
+    `max_flips` flips (module docstring)."""
+    cand = _checked(store_path, candidate, cases, max_flips)
     current = read_units_head(store_path)
     named = _head_file(store_path)
     if current is None and named is not None:
         raise UnitsError(f"units/HEAD names {named[:12]}, a build that does not load; HEAD is "
                          f"unchanged")
-    if current is not None and (corpus := load_units_manifest(store_path, current).corpus) \
-            != cand.corpus:
-        raise UnitsError(f"units/HEAD is a build of {corpus}, the candidate one of "
-                         f"{cand.corpus}; HEAD is unchanged")
-    if current is not None and not cases:
-        raise UnitsError(f"units/HEAD is {current[:12]}: an empty case list cannot show that "
-                         f"the candidate keeps HEAD's hits; give gold cases (HEAD is unchanged)")
-    hits_new = {c.case_id for c in cases if hit(store_path, candidate, c)}
-    hits_old = {c.case_id for c in cases if hit(store_path, current, c)} \
-        if current is not None else set()
-    flips = sorted(hits_old - hits_new)
-    promoted = len(flips) <= max_flips
-    if promoted:
+    r = _evaluate(store_path, candidate, cand, current, cases, max_flips, hit, False)
+    if r.promoted:
         pin_promoted(store_path, candidate, emb)
         _set_units_head(store_path, candidate)
-    return UnitsGateResult(promoted, candidate, current, flips, sorted(hits_new - hits_old),
-                           len(cases))
+    return r
