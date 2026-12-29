@@ -13,6 +13,10 @@ before anything was planted, and another with the faults in it. Afterwards
 - what is waived is what a waiver of these repairs names.
 Every other difference counts against the criterion.
 
+**What was repaired is what its proposal says** (`_as_proposed`): the field as it was, and verified;
+the reference as it was, resolved to the card of the provision that it was given; the review, the
+end and the units that are gone.
+
 **The gates run inside `apply_set`.** Their report is compared with an evaluation made here on the
 two builds, the one from before the repairs and the one now in use: each unit case by the hit rule
 of its golden set, each graph item by its plan on a handle of the build, each dev item by its
@@ -20,6 +24,7 @@ search. The documents that ended are those of the `set_end` proposals made here.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -37,6 +42,7 @@ from adr_eval.probes.curation_setup import (
     UNITS_GOLD,
     Copy,
     Measured,
+    NoAnswer,
     Options,
     apply,
     decided,
@@ -46,6 +52,7 @@ from adr_eval.probes.curation_setup import (
     gold_files,
     golden_file,
     names,
+    pin_units,
     prepare,
 )
 from adr_store import handles
@@ -60,6 +67,7 @@ from adr_store.curation.state import Ids
 from adr_store.curation.view import View
 from adr_store.store import Store, StoreError
 from adr_store.tools import ToolError
+from adr_store.tools_graph import UNKNOWN_NODE
 from adr_store.units.ecfr import provisions
 from adr_store.units.envelope import Unit
 
@@ -228,6 +236,70 @@ def _compare(sound: AuditReport, faulty: AuditReport, after: AuditReport,
         "gone_with_them")}
 
 
+# -- what the repairs did --------------------------------------------------------------------------
+
+def _reference(was: AuditCtx, target: dict) -> tuple[Unit, int]:
+    """The card and the place in it of the reference that a proposal names: number `k` of those from
+    one provision to one target, in the order of the text."""
+    cards = sorted((u for u in was.units if u.type == "rule_card" and (
+        u.doc_id, u.canonical_ref) == (target["doc_id"], target["canonical_ref"])),
+        key=lambda u: (u.source_refs[0].start, u.unit_id))
+    return [(u, i) for u in cards for i, x in enumerate(u.body["cross_refs"])
+            if x["target_ref"] == target["target_ref"]][target["k"]]
+
+
+def _as_proposed(was: AuditCtx, now: AuditCtx, made: list[Proposal], m: Measured) -> None:
+    """Each thing that a repair was about, in the store `now`, against what the proposal makes of
+    how it `was` just before."""
+    old, new = ({u.unit_id: u for u in ctx.units} for ctx in (was, now))
+    retired = {p.target["unit_id"] for p in made if p.kind == "retire"}
+    row = m.counts["repaired"] = {}
+
+    def want(p: Proposal) -> tuple[object, object]:
+        """What should be there, and what is."""
+        if p.kind == "retire":
+            return None, new.get(p.target["unit_id"])
+        if p.kind == "set_end":
+            doc, end = p.target["doc_id"], date.fromisoformat(p.change["valid_to"])
+            return {end}, {now.envelopes[doc].valid_to} | {
+                u.applicability.effective_to for u in now.units if u.doc_id == doc}
+        if p.kind == "resolve_ref":
+            u, i = _reference(was, p.target)
+            to = min((x for x in old.values() if x.type == "rule_card" and (
+                x.doc_id, x.canonical_ref) == (u.doc_id, p.change["resolved_ref"])),
+                key=lambda x: (x.source_refs[0].start, x.unit_id), default=None)
+            card = None if to is None or to.unit_id in retired else to.unit_id
+            # a whole section has no card of its own: the card then cites those of its paragraphs
+            under = {x.unit_id for x in old.values() if x.type == "rule_card" and x is not u
+                     and x.doc_id == u.doc_id and re.match(
+                         re.escape(p.change["resolved_ref"]) + r"(\(|$)", x.canonical_ref)}
+            is_ = new.get(u.unit_id)
+            return (u.body["cross_refs"][i] | {"resolution": "resolved", "target_unit": card},
+                    bool(under)), is_ and (is_.body["cross_refs"][i], bool(under) and (
+                        bool(under & retired) or any(e["relation"] == "cites" and e["unit_id"]
+                                                     in under for e in is_.body["closure"])))
+        u, is_ = old[p.target["unit_id"]], new.get(p.target["unit_id"])
+        if p.kind == "confirm_field":
+            name = p.target["field"]
+            return u.body[name] | {"status": "verified"}, is_ and is_.body[name]
+        given = {"owner": p.change["owner"], **{k: p.change[c] and date.fromisoformat(
+            p.change[c]) for k, c in (("last_verified_at", "reviewed_at"),
+                                      ("review_due", "review_due"))}}
+        return u.governance.model_copy(update={
+            k: v for k, v in given.items() if v is not None}), is_ and is_.governance
+
+    for p in made:
+        if p.kind == "waive":           # `_compare` reads what is waived
+            continue
+        n = row.setdefault(p.kind, {"n": 0, "as_proposed": 0})
+        n["n"] += 1
+        should, does = want(p)
+        n["as_proposed"] += should == does
+        if should != does:
+            m.fail("what was repaired is not what the proposal says", kind=p.kind, target=p.target,
+                   should=str(should), does=str(does))
+
+
 # -- the gates, evaluated again --------------------------------------------------------------------
 
 class _At(QuietTools):
@@ -250,14 +322,18 @@ class _At(QuietTools):
         return super().read(*a, handle=self.at, **kw)
 
 
-def _exact(tools: _At, item: Any) -> bool:
+def _exact(tools: _At, item: Any, *, repaired: bool) -> bool:
+    """Whether the plan of the item gives its answer. An error on the build from before the repairs
+    would hide one on the build after them; that a planted fault took a node away is none."""
     from adr_eval.golden import graph_plans
     from adr_eval.golden.graph import answer_key
 
     try:
         got = set(graph_plans.execute_plan(tools, item))
-    except (ToolError, StoreError):
-        return False
+    except (ToolError, StoreError) as e:
+        if repaired or str(e) == UNKNOWN_NODE:
+            return False
+        raise NoAnswer(f"the graph from before the repairs cannot be asked: {e}") from e
     return got == {answer_key(item.answer_type, g) for g in item.gold_ids}
 
 
@@ -320,8 +396,8 @@ def _gates(c: Copy, opts: Options, gold: dict, old: tuple[Ids, dict], r: ApplyRe
         m.missing.append("the graph gate: no cases" if corpus in GRAPH_GOLD else
                          f"the graph gate: there is no golden set of the graph for {corpus}")
     else:
-        exact = [{case.item_id for case in dev if _exact(tools, case.item)}
-                 for tools in (_At(path, old[1]), _At(path, new[1]))]
+        exact = [{case.item_id for case in dev if _exact(tools, case.item, repaired=k == 1)}
+                 for k, tools in enumerate((_At(path, old[1]), _At(path, new[1])))]
         _row("graph", *exact, len(dev), said.get("graph"),
              set(r.graph_flips) | set(r.base_graph_flips), m)
 
@@ -378,6 +454,7 @@ def applied_repairs(store: Path, work: Path, opts: Options, seed: int) -> Measur
                 drawn = up_to(cf.plant, path, check, opts.n + 1, seed)[0]
                 planted += drawn[:opts.n]
                 alone += drawn[opts.n:]
+        pin_units(path)
         faulty = report()
         faults: dict[str, tuple[Finding, str]] = {}
         for p in planted:
@@ -396,6 +473,7 @@ def applied_repairs(store: Path, work: Path, opts: Options, seed: int) -> Measur
         for row in m.counts["checks"].values():
             row["n_below_20"] = row["planted"] < SIZE
         made = _propose_repairs(c, was, [f for f, _ in faults.values()], m)
+        unrepaired = load_audit_ctx(path, docs=None, as_of=AS_OF, read_golden=False)
         gold = gold_arguments(c, opts)
         old = state.serving(path), handles.current(path, Store.open(path).snapshot_id).model_dump()
         try:
@@ -418,6 +496,8 @@ def applied_repairs(store: Path, work: Path, opts: Options, seed: int) -> Measur
             m.fail("the repairs were not applied")
             return m
         after = report()
+    _as_proposed(unrepaired, load_audit_ctx(path, docs=None, as_of=AS_OF, read_golden=False), made,
+                 m)
     now = {f.finding_id for f in after.findings}
     for id_, (f, check) in faults.items():
         m.counts["checks"][check]["gone"] += id_ not in now

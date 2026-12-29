@@ -21,9 +21,10 @@ refusal before that has none.
 The probes that the spec counts are drawn from the families of `FAMILIES`. Besides, none left out
 and counted apart (`WHOLE`): "reports", everything that `audit`, `gaps` and `curate list` print, as
 text and as JSON, so that nothing they say is outside of what is compared; and "writes", what
-`report_gap` and `kb_propose` answer when they take what they are given. The latter come last,
-since they change both sides. Left out are only the path of the store, the id of its snapshot, and
-the id of a proposal made here, which holds the time."""
+`report_gap`, `kb_propose` and `curate propose` answer when they take what they are given. The
+latter come last, since they change both sides. Left out are only the path of the store, the id of
+its snapshot, the name of a saved report, which is a hash of that id too, and the id of a proposal
+made here, which holds the time."""
 
 from __future__ import annotations
 
@@ -58,6 +59,7 @@ from adr_eval.probes.curation_setup import (
     command,
     decided,
     file_proposal,
+    finds,
     over_mcp,
     prepare,
     put_in_force,
@@ -73,15 +75,17 @@ from adr_store.curation.model import DecisionSet, Proposal, proposal_id
 from adr_store.curation.proposals import timestamp
 from adr_store.store import Store
 from adr_store.tables.parse import base_key
-from adr_store.tools import ToolError, Tools
+from adr_store.tools import Tools
 
 QUESTION = "Which office keeps the register of the northern bridges?"
 FAMILIES = ("findings", "gaps", "proposals", "counts", "errors")
 WHOLE = ("reports", "writes")
 _DAY = ("--as-of", str(AS_OF))
 REPORTS = (("audit", *_DAY), ("audit", *_DAY, "--json"),
-           ("audit", *_DAY, "--json", "--include-superseded"), ("gaps",), ("gaps", "--json"),
-           ("gaps", "--since", "2100-01-01"), ("curate", "list"), ("curate", "list", "--json"),
+           ("audit", *_DAY, "--json", "--include-superseded"), ("audit", *_DAY, "--save"),
+           ("audit", *_DAY, "--check", "dead_reference", "--json"), ("gaps",), ("gaps", "--json"),
+           ("gaps", "--since", "2100-01-01"), ("gaps", "--until", "2100-01-01"),
+           ("curate", "list"), ("curate", "list", "--json"),
            ("curate", "list", "--status", "open"))
 STATUSES = ("approve", "approve", "reject", "open", "approve", "withdraw")     # in turn, by kind
 
@@ -190,12 +194,7 @@ class _Leaks:
         for k, who in enumerate(self.callers):
             t = Tools(self.c.fresh(), acl=True, caller=who)
             for name, args in self._lookups(who):
-                try:
-                    r = getattr(t, name)(**args)
-                    miss = name == "define" and not r.senses
-                except ToolError:
-                    miss = True
-                if miss:
+                if not finds(t, name, args):
                     self.missed.append(_Looked(who, name, _asked(name, args),
                                                timestamp(datetime.now(UTC))))
             if k in (0, len(self.callers) - 1):
@@ -318,9 +317,12 @@ class _Leaks:
         return self.memo[key]
 
     def says(self, side: str, who: str, argv: tuple) -> list:
-        """What a command prints, without the path of the store and the id of its snapshot."""
+        """What a command prints, without the path of the store and the id of its snapshot. A saved
+        report holds that id, and its name is the hash of what it holds."""
         path = self._of(side, who)
-        return self._plain(path, command(*argv, "--store", path, "--as", who))
+        return [re.sub(r"(?<=^saved <store>/curation/audits/)[0-9a-f]{16}(?=\.json$)", "<hash>", x)
+                if isinstance(x, str) else x
+                for x in self._plain(path, command(*argv, "--store", path, "--as", who))]
 
     def _plain(self, path: Path, out: tuple) -> list:
         snapshot = Store.open(path).snapshot_id
@@ -513,8 +515,9 @@ class _Leaks:
         return out
 
     def writes(self) -> list[tuple]:
-        """What the tools of an agent answer when they write: a gap; an alias; the same once more,
-        which is then open; and those that are open already."""
+        """What is answered to one who writes. To an agent, by its tools: a gap; an alias; the same
+        once more, which is then open; and those that are open already. By `curate propose`: a
+        review of a unit, and the same once more."""
         def stems(side: str, who: str) -> set[str]:
             return {p.stem for p in (self._of(side, who) / "curation" / "proposals").glob("*.json")}
 
@@ -523,6 +526,7 @@ class _Leaks:
         aliases = drafts(self.audit_ctx, [], 10**6, self.seed, ("add_alias",))
         opened = [Proposal.model_validate(x["proposal"]) for x in self.listed("store", STEWARD)
                   if x["status"] == "open" and x["proposal"]["kind"] == "add_alias"]
+        named = {x["proposal"]["target"].get("unit_id") for x in self.listed("store", STEWARD)}
         out = []
         for who in self.callers:
             def may(p: Proposal, who=who) -> bool:
@@ -536,16 +540,25 @@ class _Leaks:
                 ("kb_propose", {"kind": p.kind, "target": p.target, "change": p.change,
                                 "evidence": [s.model_dump() for s in p.evidence]})
                 for p in offers]
-            for k, (name, args) in enumerate(calls):
-                for call in (tool, over_mcp):
-                    def ask(side: str, who=who, name=name, args=args, call=call) -> list:
-                        path = self._of(side, who)
-                        return [re.sub(r"\b[0-9a-f]{64}\b", lambda m: m[0] if m[0] in there[
-                            side, who] else "<new>", x) if isinstance(x, str) else x
-                            for x in self._plain(path, call(path, who, name, args))]
-                    out.append(((who, k, call.__name__, name, json.dumps(args)), ask,
-                                lambda a: a[0] == 0, lambda a, who=who: there["store", who]
-                                != there["reference", who], True))
+            asks = [((k, call.__name__, name, json.dumps(args)),
+                     lambda side, who=who, name=name, args=args, call=call: self._plain(
+                         path := self._of(side, who), call(path, who, name, args)))
+                    for k, (name, args) in enumerate(calls) for call in (tool, over_mcp)]
+            seen = [u for u in self.audit_ctx.units if u.doc_id in self.ctx.visible(who)
+                    and u.unit_id not in named][:1]
+            for k in range(2 * len(seen)):
+                argv = ("curate", "propose", "review", "--target", json.dumps({
+                    "unit_id": seen[0].unit_id}), "--change", json.dumps({
+                        "owner": f"an owner for {who}", "reviewed_at": None, "review_due": None}))
+                asks.append(((k, *argv), lambda side, who=who, argv=argv: self.says(
+                    side, who, argv)))
+            for where, answer in asks:
+                def ask(side: str, who=who, answer=answer) -> list:
+                    return [re.sub(r"\b[0-9a-f]{64}\b", lambda m: m[0] if m[0] in there[
+                        side, who] else "<new>", x) if isinstance(x, str) else x
+                        for x in answer(side)]
+                out.append(((who, *where), ask, lambda a: a[0] == 0, lambda a, who=who: there[
+                    "store", who] != there["reference", who], True))
         return out
 
 

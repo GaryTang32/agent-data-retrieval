@@ -35,9 +35,11 @@ from adr_store.curation.shape import CurationError
 from adr_store.graph import gate as graph_gate
 from adr_store.records import canonical_json
 from adr_store.store import Store
-from adr_store.tools import Tools
+from adr_store.tools import ToolError, Tools
 from adr_store.units import build as units_build
 from adr_store.units import gate as units_gate
+from adr_store.units import index as ui
+from adr_store.units.gate import UnitCase
 from adr_store.units.overlay import load_units, load_units_manifest, read_units_head
 from tests.curation_probe_fixtures import listed, probe_env, probe_stores, run_pair
 
@@ -72,6 +74,57 @@ def test_criterion_passes_on_fixtures(criterion, probe_env, tmp_path):
     # nothing but the lists stays
     left = tmp_path / "scratch" / f"{criterion}-gov"
     assert not [p for p in left.iterdir() if p.is_dir()]
+
+
+COMMITTED = Path(adr_store.__file__).parents[2] / "config" / "units" / "tuning.json"
+
+
+def _pinned_tuning(name: str, path: Path, mp) -> str:
+    """The tuning of the repository, or for gov its weights without the dense part: no default, so
+    units serve it only once it is pinned for them, and one that needs no encoder."""
+    if name == "bench":
+        mp.setenv(ui.TUNING_ENV, str(COMMITTED))      # `conftest` puts a default one there
+        assert ui.load_tuning(name)["w"] == 1 and ui.load_tuning(name) != ui.default_tuning(name)
+        return "committed"
+    for corpus in ui.CORPUS_TYPES:
+        ui.write_tuning(corpus, ui.load_tuning(corpus, COMMITTED) | {"w": 1.0}, path)
+    assert ui.load_tuning(name, path) != ui.default_tuning(name)
+    return str(path)
+
+
+@pytest.mark.parametrize("name,criterion", [
+    *(("gov", c) for c in ("A2", "A4", "A5", "R2", "R3", "N1", "S1", "S2")),
+    ("bench", "A4"), ("bench", "A5")])
+def test_a_probe_pins_the_tuning_for_units_it_puts_in_use(name, criterion, probe_env, tmp_path,
+                                                          monkeypatch):
+    gold = {} if name == "gov" else {"gold": lambda copy: {
+        "unit_cases": [UnitCase("one", "procedure", {"corpus": "bench-procedures"})],
+        "unit_hit": lambda *a: True, "graph_cases": [], "retrieval": None}}
+    r = measure(criterion, probe_env, tmp_path, name, **gold,
+                tuning=_pinned_tuning(name, tmp_path / "tuning.json", monkeypatch))
+    assert r.counts["tuning"]["w"] == 1 and r.counts["tuning"]["tuning"] != "lexical"
+    assert r.passed is not False and r.counts["failures"] == 0, (
+        r, listed(tmp_path / "scratch", criterion, name)[:3])
+    assert "refused for a reason" not in r.note
+    assert name == "bench" or r.passed is True, r
+
+
+@pytest.mark.parametrize("criterion,break_it", [
+    ("A5", lambda mp: mp.setattr(pc, "pin_units", lambda path: None)),
+    ("A5", lambda mp: mp.setattr(Tools, "define", _refuses)),
+    ("S1", lambda mp: mp.setattr(Tools, "define", _refuses)),
+    ("R3", lambda mp: mp.setattr(Tools, "define", _refuses))],
+    ids=["A5-not pinned", "A5", "S1", "R3"])
+def test_a_refusal_is_not_taken_for_a_miss(criterion, break_it, probe_env, tmp_path, monkeypatch):
+    break_it(monkeypatch)
+    probe_env("gov")
+    r = measure(criterion, probe_env, tmp_path,
+                tuning=_pinned_tuning("gov", tmp_path / "tuning.json", monkeypatch))
+    assert r.passed is None and "refused for a reason that says nothing" in r.note, r
+
+
+def _refuses(self, *a, **kw):
+    raise ToolError("the store is being moved")
 
 
 # -- broken code -----------------------------------------------------------------------------------
@@ -718,6 +771,107 @@ def names_its_path(mp) -> None:
                    'return base | {"at": __import__("sys").argv[-1]} | closure_census(')
 
 
+def adds_a_made_up_text(mp) -> None:
+    """In an audit of what is superseded as well, each overlap names a text that nothing has."""
+    _finds(mp, "version_overlap", lambda found, ctx: [f.model_copy(update={
+        "finding_id": f"{'0' * 32}{f.finding_id[32:]}",
+        "subject": f.subject | {"texts": sorted([*f.subject["texts"], "f" * 64])}})
+        for f in found] if ctx.include_superseded else found)
+
+
+def reading_approves(name: str):
+    """A command that is there to read approves a proposal."""
+    def break_it(mp) -> None:
+        real = getattr(cli_curation, name)
+
+        def broken(a):
+            code = real(a)
+            _approves(a.store)
+            return code
+
+        mp.setattr(cli_curation, name, broken)
+    return break_it
+
+
+def confirming_empties(mp) -> None:
+    """A field that is confirmed loses its value, as one that is rejected does."""
+    def confirm(work, good):
+        for pid, p in good:
+            work.body(p.target["unit_id"], [pid], **{p.target["field"]: {
+                "value": None, "quotes": [], "status": None, "null_reason": "ungrounded"}})
+
+    mp.setattr(transform, "_confirm", confirm)
+
+
+def resolves_to_no_card(mp, card: bool = True) -> None:
+    """A repaired reference names no card of its own (`card`), or the card cites none for it."""
+    real = transform._resolve_refs
+
+    def resolve(work, good, store):
+        real(work, good, store)
+        for pid, p in good:
+            for u in [u for u in work.units.values() if u.type == "rule_card" and (
+                    u.doc_id, u.canonical_ref) == (p.target["doc_id"], p.target["canonical_ref"])]:
+                body = u.body
+                if card:
+                    body = body | {"cross_refs": [x | {"target_unit": None} if x[
+                        "target_ref"] == p.target["target_ref"] else x for x in body["cross_refs"]]}
+                else:
+                    body = body | {"closure": [e for e in body["closure"] if e[
+                        "relation"] != "cites" or not e["ref"].startswith(p.target["target_ref"])]}
+                work.body(u.unit_id, [pid], **body)
+
+    mp.setattr(transform, "_resolve_refs", resolve)
+
+
+def withdrawing_changes_the_index(mp) -> None:
+    real = ca._withdraw
+
+    def withdraw(path, *a):
+        out = real(path, *a)
+        file = Path(path) / "index" / "active.json"
+        file.write_text(json.dumps(json.loads(file.read_bytes()) | {"w": 0.25}))
+        return out
+
+    mp.setattr(ca, "_withdraw", withdraw)
+
+
+def totals_with(name: str, when):
+    """A command prints how much the whole store holds, but only when it is asked in one way."""
+    def break_it(mp) -> None:
+        real = getattr(cli_curation, name)
+
+        def broken(a):
+            code = real(a)
+            if when(a):
+                asked = (a.store / "log" / "retrieval.jsonl").read_text().splitlines()
+                print(f"{len(asked)} lookup(s) in the store")
+            return code
+
+        mp.setattr(cli_curation, name, broken)
+    return break_it
+
+
+def asks_no_lists_with(name: str, when):
+    """A command does not ask the access lists when it is asked in one way."""
+    def break_it(mp) -> None:
+        real = getattr(cli_curation, name)
+
+        def broken(a):
+            with pytest.MonkeyPatch.context() as inner:
+                if when(a):
+                    inner.setattr(audit, "caller_of",
+                                  lambda path, name: audit.Caller(None, None, True, None))
+                return real(a)
+
+        mp.setattr(cli_curation, name, broken)
+    return break_it
+
+
+def chains_may_be_split(mp) -> None:
+    mp.setattr(acl, "split_chain", lambda chains, docs: None)
+
+
 MUTANTS = [
     *(pytest.param("A1", finds_nothing(c), {"only": (c,)}, id=f"A1-{c}") for c in pc.CHECKS
       if c != "stale_part"),
@@ -792,7 +946,29 @@ MUTANTS = [
     ("S2", refuses_with_another_code, {"only": ("curate show",)}),
     ("S2", lists_of_the_future_are_good, {"only": ("curate show",)}),
     ("S2", prints_before_it_refuses, {"only": ("gaps",)}),
-    ("T1", holds_the_time, {})]
+    ("T1", holds_the_time, {}),
+    ("A2", adds_a_made_up_text, {"only": ("version_overlap",)}),
+    *(pytest.param("N1", reading_approves(f), {"only": (c,)}, id=f"N1-{c}") for f, c in (
+        ("_audit", "audit"), ("_gaps", "gaps"), ("_list", "curate list"),
+        ("_show", "curate show"))),
+    ("A4", confirming_empties, {"only": ("unverified_field",)}),
+    ("A4", resolves_to_no_card, {"only": ("dead_reference",), "n": 12}),
+    pytest.param("A4", functools.partial(resolves_to_no_card, card=False), {
+        "only": ("dead_reference",)}, id="A4-cites_no_card"),
+    ("R2", withdrawing_changes_the_index, {}),
+    *(pytest.param("S1", totals_with(f, when), {"only": (c,)}, id=f"S1-{name}")
+      for f, when, c, name in (
+        ("_propose", lambda a: True, "writes", "curate propose"),
+        ("_audit", lambda a: a.save, "reports", "audit --save"),
+        ("_gaps", lambda a: a.until, "reports", "gaps --until"),
+        ("_audit", lambda a: a.checks and a.json, "reports", "audit --check --json"))),
+    *(pytest.param("S2", asks_no_lists_with(f, when), {"only": (c,)}, id=f"S2-{c}")
+      for f, when, c in (
+        ("_gaps", lambda a: a.since, "gaps --since"),
+        ("_audit", lambda a: a.include_superseded, "audit --include-superseded"),
+        ("_list", lambda a: a.status, "curate list --status"))),
+    *(pytest.param("S2", chains_may_be_split, {"only": (c,)}, id=f"S2-split-{c}")
+      for c in ("curate list", "kb_propose"))]
 
 
 @pytest.mark.parametrize("criterion,break_it,changes", MUTANTS)
@@ -867,29 +1043,49 @@ def test_one_fault_counts_once(probe_env, tmp_path):
     assert row["ended"] != "as many as asked" and f"n below 20: {row['n']}" in r.note
 
 
-def test_what_a_planted_version_explains_of_the_versions_between():
-    """Only its own provision and texts, and nothing of another planted fault."""
+def test_what_a_planted_version_explains_of_the_versions_between(monkeypatch):
+    """Only its own provision and texts, only what is valid beside it, and nothing of another
+    planted fault."""
+    def card(ref: str, text: str, doc: str) -> SimpleNamespace:
+        return SimpleNamespace(type="rule_card", unit_id=f"{ref}/{doc}", canonical_ref=ref,
+                               doc_id=doc, hashes={"text": text})
+
+    def valid(start: int | None, end: int | None) -> SimpleNamespace:
+        return SimpleNamespace(valid_from=start and date(start, 1, 1),
+                               valid_to=end and date(end, 1, 1))
+
+    # "old" never ended; "now" has the other text of the fault; "z" ended when "old" began
+    ctx = SimpleNamespace(
+        units=[card("1 CFR 2", "a", "old"), card("1 CFR 2", "b", "now"),
+               card("1 CFR 2", "c", "between"), card("1 CFR 2", "z", "before"),
+               card("1 CFR 2", "a", "again"), card("1 CFR 3", "a", "between"),
+               card("1 CFR 4", "a", "between"), card("1 CFR 3", "a", "before")],
+        envelopes={"old": valid(2010, None), "now": valid(2020, None), "between": valid(2015, 2020),
+                   "again": valid(2012, 2015), "before": valid(None, 2010)})
+    monkeypatch.setattr(pc, "load_audit_ctx", lambda *a, **kw: ctx)
+    versions = pc._Versions(Path("copy"))
     p = cf.Planted("version_overlap", {"canonical_ref": "1 CFR 2", "texts": ["a", "b"]}, False)
 
     def found(check: str, **subject) -> SimpleNamespace:
         return SimpleNamespace(check=check, subject=subject)
 
-    def twice(text: str, *refs: str) -> SimpleNamespace:
-        return found("duplicate_unit", type="rule_card", text_sha256=text, unit_ids=[
-            f"rule_card/{ref}/{text}/{k}" for k, ref in enumerate(refs)])
+    def twice(text: str, *ids: str) -> SimpleNamespace:
+        return found("duplicate_unit", type="rule_card", text_sha256=text, unit_ids=list(ids))
 
     def overlap(ref: str, *texts: str) -> SimpleNamespace:
         return found("version_overlap", canonical_ref=ref, texts=list(texts))
 
-    assert pc._between_versions(overlap("1 CFR 2", "a", "b", "c"), p)
-    assert pc._between_versions(twice("a", "1 CFR 2", "1 CFR 2"), p)
-    assert pc._between_versions(twice("a", "1 CFR 2", "1 CFR 3"), p)
+    assert versions.explain(overlap("1 CFR 2", "a", "b", "c"), p)
+    assert versions.explain(twice("a", "1 CFR 2/old", "1 CFR 2/again"), p)
+    assert versions.explain(twice("a", "1 CFR 2/old", "1 CFR 3/between"), p)
     for other in (overlap("1 CFR 2", "a", "c"), overlap("1 CFR 3", "a", "b", "c"),
-                  twice("c", "1 CFR 2"), twice("a", "1 CFR 3", "1 CFR 4"),
-                  found("open_ended", doc_id="x")):
-        assert not pc._between_versions(other, p)
+                  overlap("1 CFR 2", "a", "b", "z"), overlap("1 CFR 2", "a", "b", "c", "made up"),
+                  twice("c", "1 CFR 2/between"), twice("a", "1 CFR 3/between", "1 CFR 4/between"),
+                  twice("a", "1 CFR 2/old", "1 CFR 3/before"),
+                  twice("a", "1 CFR 2/old", "1 CFR 2/nowhere"), found("open_ended", doc_id="x")):
+        assert not versions.explain(other, p), other
     ends = cf.Planted("open_ended", {"doc_id": "x"}, False)
-    assert not pc._between_versions(twice("a", "1 CFR 2"), ends)
+    assert not versions.explain(twice("a", "1 CFR 2/old", "1 CFR 2/again"), ends)
 
 
 def test_a_limit_of_copies_is_not_called_what_the_corpus_holds(probe_env, tmp_path, monkeypatch):

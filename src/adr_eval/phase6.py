@@ -182,7 +182,7 @@ def _r1(m: Measured, o: Options) -> _Verdict:
 def _r2(m: Measured, o: Options) -> _Verdict:
     c = m.counts
     return bool(not m.failed and c["applied"] and not c["orphans"] and c["withdrawn_ids_equal"]
-                and c["fresh_ids_equal"] and c["fresh_set_in_force"]
+                and c["withdrawn_handle_equal"] and c["fresh_ids_equal"] and c["fresh_set_in_force"]
                 and not c["files_different"]), [] if c["decisions"] else ["no decision was made"]
 
 
@@ -301,9 +301,10 @@ def run_criterion(name: str, store_path: Path, scratch: Path, seed: int = SEED6,
     """Measure the criterion `name` on a store (module docstring), in the directory
     `<name>-<corpus>` of `scratch`; what failed is listed there in `failures.json`. The store itself
     is only read. An error of the code that is measured fails the criterion; `ProbeError` says that
-    it cannot be measured as it was asked."""
+    it cannot be measured as it was asked, and with `NoAnswer` it is not measured."""
     from adr_eval.probes.curation_setup import (
         Measured,
+        NoAnswer,
         Options,
         ProbeError,
         tuning,
@@ -323,6 +324,11 @@ def run_criterion(name: str, store_path: Path, scratch: Path, seed: int = SEED6,
             m = _probe(name)(store, work, opts, seed)
         except ProbeError:
             raise
+        except NoAnswer as e:
+            m = Measured({})
+            m.tell("no answer", error=str(e), where=traceback.format_exc())
+            passed, note = None, ("Not measured: something that the probe asked was refused for a "
+                                  "reason that says nothing of the criterion.")
         except Exception as e:      # noqa: BLE001 - whatever stops a probe is no pass
             m = Measured({})
             m.fail("the probe stopped", error=f"{type(e).__name__}: {e}",

@@ -71,6 +71,11 @@ class ProbeError(ValueError):
     """The probe cannot be run as it was asked: a fault of the call, not a measurement."""
 
 
+class NoAnswer(Exception):
+    """What a probe asked was refused for a reason that says nothing of what is measured: the
+    criterion is not measured."""
+
+
 @dataclass(frozen=True)
 class Options:
     """How a criterion is measured. The sizes are those of the spec (§11), and a result says when it
@@ -259,6 +264,28 @@ def prepare(store: Path, work: Path, name: str, opts: Options, *, stewards: bool
     if units_id is not None:
         pin_build(path, units_id, None, embeddings(corpus))
     return Copy(path, corpus, directory, policy)
+
+
+def pin_units(path: Path) -> None:
+    """Pin the tuning in force for the units in use in the scratch copy, as `adr units pin` does. A
+    probe that puts other units in use without a gate or an apply has to: until then every lookup of
+    a unit there is refused, and so is an apply on them."""
+    pin_promoted(scratch_only(path), state.serving(path).units, embeddings(corpus_of(path)))
+
+
+# what a lookup says of an id that it does not find; anything else that it refuses for is no answer
+MISSES = {"rule_lookup": tools.UNKNOWN_RULE, "procedure_lookup": tools.UNKNOWN_PROCEDURE}
+
+
+def finds(t: tools.Tools, name: str, args: dict) -> bool:
+    """Whether a lookup of a unit finds something."""
+    try:
+        r = getattr(t, name)(**args)
+    except tools.ToolError as e:
+        if str(e) == MISSES.get(name):
+            return False
+        raise NoAnswer(f"{name} is refused: {e}") from e
+    return bool(r.senses if name == "define" else r.cards if name == "rule_lookup" else True)
 
 
 def scratch_only(path: Path) -> Path:

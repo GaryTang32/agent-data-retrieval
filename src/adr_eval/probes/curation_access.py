@@ -23,6 +23,7 @@ from adr_eval.probes.acl import (
     F5_CALLERS,
     STALE,
     _content_commit,
+    _put_snapshot,
 )
 from adr_eval.probes.curation_decisions import drafts
 from adr_eval.probes.curation_setup import (
@@ -49,6 +50,7 @@ from adr_eval.probes.curation_setup import (
     set_stewards,
     tool,
 )
+from adr_eval.probes.equivalence import canonical
 from adr_store import acl
 from adr_store.curation import gaps, state
 from adr_store.curation.checks import load_audit_ctx
@@ -56,7 +58,7 @@ from adr_store.curation.model import DecisionSet, Proposal
 from adr_store.curation.transform import write_curated_units
 from adr_store.graph.build import base_graph
 from adr_store.graph.gate import graph_gate
-from adr_store.store import StoreError
+from adr_store.store import Store, StoreError
 from adr_store.units.gate import units_gate
 
 AGENT = "agent:helper"
@@ -65,8 +67,9 @@ WRITES = ("propose", "approve", "reject", "withdraw", "apply", "apply --withdraw
           "gaps request", "audit --save", *AGENT_TOOLS, *(f"{x} over MCP" for x in AGENT_TOOLS))
 OF_THE_OPERATOR = ("suggest",)
 READS = ("audit", "gaps", "curate list", "curate show")
-CLOSED = ("audit", "audit --json", "audit --save", "gaps", "gaps --json", "gaps request",
-          "curate list", "curate list --json", "curate show", "curate propose", "curate approve",
+CLOSED = ("audit", "audit --json", "audit --save", "audit --include-superseded", "gaps",
+          "gaps --json", "gaps --since", "gaps request", "curate list", "curate list --json",
+          "curate list --status", "curate show", "curate propose", "curate approve",
           "curate reject", "curate withdraw", "curate apply")     # what S2 calls
 STEWARDS = ("approve", "reject", "withdraw", "apply", "apply --withdraw-all", "gaps request")
 QUESTION = "Which office keeps the register of the northern bridges?"
@@ -99,8 +102,8 @@ def _propose_args(p: Proposal) -> list[str]:
 
 
 def unapproved(store: Path, work: Path, opts: Options, seed: int) -> Measured:
-    """N1: every way to write is tried by who may not decide; then the gates, with builds that do
-    not hold the decisions in force."""
+    """N1: every way to write is tried by who may not decide, and every command that should only
+    read; then the gates, with builds that do not hold the decisions in force."""
     m = Measured({"attempts": {}, "refused": 0, "head_changes": 0, "decision_changes": 0,
                   "gates": {}, "controls": {}})
     c = prepare(store, work, "unapproved", opts)
@@ -136,6 +139,10 @@ def unapproved(store: Path, work: Path, opts: Options, seed: int) -> Measured:
                                             who, *note),
             "audit --save": lambda: command("audit", "--store", c.fresh(), "--as", who, "--as-of",
                                             AS_OF, "--save"),
+            "audit": lambda: command("audit", "--store", c.fresh(), "--as", who, "--as-of", AS_OF),
+            "gaps": lambda: command("gaps", "--store", c.fresh(), "--as", who),
+            "curate list": lambda: curate("list"),
+            "curate show": lambda: curate("show", target),
             "report_gap": lambda: tool(c.fresh(), who, "report_gap", ask),
             "kb_propose": lambda: tool(c.fresh(), who, "kb_propose", _offer(alias)),
             "report_gap over MCP": lambda: over_mcp(c.fresh(), who, "report_gap", ask),
@@ -200,6 +207,7 @@ def unapproved(store: Path, work: Path, opts: Options, seed: int) -> Measured:
                     path, plain, gold["graph_cases"]))
         before = _served(path)
         moved = _applies(c, gold)
+        m.counts["controls"]["an apply afterwards runs"] = moved is not None
         if moved or _served(path) != before:
             m.counts["head_changes"] += 1
             m.fail("the attempts left something that a later apply puts in force")
@@ -229,8 +237,11 @@ def _gate(m: Measured, path: Path, name: str, run: Callable) -> None:
     before = _served(path)
     try:
         refused = not run().promoted
-    except StoreError:
+    except StoreError as e:
         refused = True
+        if "changes the decisions in force" not in str(e):
+            m.missing.append(f"{name}: the gate is refused for another reason than the decisions")
+            m.tell("a gate is refused for another reason than the decisions", why=str(e))
     same = _served(path) == before
     m.counts["gates"][name] = refused and same
     if not (refused and same):
@@ -250,6 +261,9 @@ def _refusal(path: Path, cond: str, variant: str | None, who: str | None) -> re.
         text = "no ACL snapshot (acl/HEAD missing); run `adr acl sync`"
     elif cond == "F1" and variant == "unreadable":
         text = "acl/HEAD unreadable (IsADirectoryError)"
+    elif cond == "F1" and variant == "split":
+        text = (f"the ACL snapshot {head('acl/HEAD')[:12]} splits a chain across access lists (all "
+                f"versions of a source share access); fix the policy and run `adr acl sync`")
     elif cond == "F1":
         text = f"ACL snapshot {head('acl/HEAD')[:12]}" + {
             "unparsable": " unparsable (JSONDecodeError)",
@@ -275,6 +289,21 @@ def _refusal(path: Path, cond: str, variant: str | None, who: str | None) -> re.
     return re.compile(re.escape(f"access denied ({cond}): {text}").replace("SECONDS", r"\d{4,5}"))
 
 
+def _split(c: Copy, callers: tuple[str, ...]) -> bytes | None:
+    """The access lists with one version of a document taken from everybody, and another left to all
+    of `callers`. A sync refuses to write such lists. None: no document has two versions that they
+    see."""
+    snap = json.loads(acl.snapshot_path(c.path, (c.path / "acl" / "HEAD").read_text().strip()
+                                        ).read_bytes())
+    seen = frozenset.intersection(*(c.caller(who).docs for who in callers))
+    for versions in acl.chains(Store.open(c.path)).values():
+        if seen.issuperset(versions):
+            snap["docs"][versions[0]] = []
+            return canonical(snap | {"entries_sha256": acl.entries_sha256(
+                snap["directory"], snap["docs"], snap["tools"])})
+    return None
+
+
 def fail_closed(store: Path, work: Path, opts: Options, seed: int) -> Measured:
     """S2 (module docstring): every new command that takes a caller, and both tools, with access
     lists that are missing, damaged, of another snapshot, too old or of the future, and by callers
@@ -297,9 +326,12 @@ def fail_closed(store: Path, work: Path, opts: Options, seed: int) -> Measured:
         at = ("--store", path, "--as", who)
         return dict(zip(CLOSED, (
             ("audit", *at, "--as-of", AS_OF), ("audit", *at, "--as-of", AS_OF, "--json"),
-            ("audit", *at, "--as-of", AS_OF, "--save"), ("gaps", *at), ("gaps", *at, "--json"),
+            ("audit", *at, "--as-of", AS_OF, "--save"),
+            ("audit", *at, "--as-of", AS_OF, "--include-superseded"), ("gaps", *at),
+            ("gaps", *at, "--json"), ("gaps", *at, "--since", "2026-01-01"),
             ("gaps", "request", gap, *at, *note), ("curate", "list", *at),
-            ("curate", "list", *at, "--json"), ("curate", "show", *at, first),
+            ("curate", "list", *at, "--json"), ("curate", "list", *at, "--status", "open"),
+            ("curate", "show", *at, first),
             ("curate", "propose", *at, *_propose_args(reviews[3])),
             ("curate", "approve", *at, first, *note), ("curate", "reject", *at, second, *note),
             ("curate", "withdraw", *at, third, *note), ("curate", "apply", *at)), strict=True))
@@ -350,6 +382,13 @@ def fail_closed(store: Path, work: Path, opts: Options, seed: int) -> Measured:
             damage.apply(variant)
             try:
                 run("F1", both, variant)
+            finally:
+                damage.undo()
+        if (split := _split(c, both)) is not None:
+            m.counts["split_chain"] = True
+            _put_snapshot(path, split)
+            try:
+                run("F1", both, "split")
             finally:
                 damage.undo()
         head = (path / "HEAD").read_bytes()

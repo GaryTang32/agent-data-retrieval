@@ -18,6 +18,7 @@ import random
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
+from datetime import date
 from pathlib import Path
 from typing import get_args
 
@@ -31,6 +32,7 @@ from adr_eval.probes.curation_setup import (
     STEWARD,
     Copy,
     Measured,
+    NoAnswer,
     Options,
     apply,
     audited,
@@ -40,8 +42,10 @@ from adr_eval.probes.curation_setup import (
     draft,
     drop,
     file_proposal,
+    finds,
     forget_builds,
     names,
+    pin_units,
     prepare,
     recipe,
     scratch_only,
@@ -57,7 +61,7 @@ from adr_store.curation.shape import CurationError
 from adr_store.store import Store, StoreError
 from adr_store.tables import overlay as tables_overlay
 from adr_store.tables.parse import base_key
-from adr_store.tools import ToolError, Tools
+from adr_store.tools import Tools
 from adr_store.units.envelope import Unit
 
 __all__ = ["known", "leak_probes", "planted_faults",
@@ -180,17 +184,44 @@ def planted_faults(store: Path, work: Path, opts: Options, seed: int, *, near: b
     return m
 
 
-def _between_versions(f: Finding, p: cf.Planted) -> bool:
-    """Whether the planted overlap explains the finding in an audit that reads what is superseded.
-    An old version that never ended is in force beside every version since: those of another text
-    are named with it, and one of the same text, of whatever provision, is its duplicate."""
-    if p.check != "version_overlap":
-        return False
-    ref, texts = p.key["canonical_ref"], set(p.key["texts"])
-    if f.check == "version_overlap":
-        return f.subject["canonical_ref"] == ref and set(f.subject["texts"]) > texts
-    return (f.check == "duplicate_unit" and f.subject["text_sha256"] in texts
-            and any(i.startswith(f"rule_card/{ref}/") for i in f.subject["unit_ids"]))
+class _Versions:
+    """The rule cards of a copy that holds planted overlaps, and when each is valid, to say what
+    else such a fault explains in an audit that reads what is superseded. An old version that never
+    ended is in force beside every version since: those of another text are named with it, and one
+    of the same text, of whatever provision, is its duplicate."""
+
+    def __init__(self, copy: Path):
+        ctx = load_audit_ctx(copy, docs=None, as_of=AS_OF, include_superseded=True,
+                             read_golden=False)
+        self.cards = {u.unit_id: u for u in ctx.units if u.type == "rule_card"}
+        self.dates = {d: (e.valid_from or date.min, e.valid_to or date.max)
+                      for d, e in ctx.envelopes.items()}
+
+    def beside(self, p: cf.Planted) -> list[Unit]:
+        """The cards of other documents that are valid on some day of the planted old version: the
+        first of the two texts to begin, and of a document without an end. Ends are exclusive."""
+        def of(u: Unit) -> tuple[date, date]:
+            return self.dates.get(u.doc_id, (date.min, date.max))
+
+        old = min((u for u in self.cards.values() if u.canonical_ref == p.key["canonical_ref"]
+                   and u.hashes["text"] in p.key["texts"] and of(u)[1] == date.max),
+                  key=lambda u: (of(u)[0], u.unit_id))
+        begin, end = of(old)
+        return [old, *(u for u in self.cards.values() if u.doc_id != old.doc_id
+                       and of(u)[0] < end and begin < of(u)[1])]
+
+    def explain(self, f: Finding, p: cf.Planted) -> bool:
+        if p.check != "version_overlap" or f.check not in ("version_overlap", "duplicate_unit"):
+            return False
+        ref, texts = p.key["canonical_ref"], set(p.key["texts"])
+        beside = self.beside(p)
+        if f.check == "version_overlap":
+            return f.subject["canonical_ref"] == ref and texts < set(f.subject["texts"]) <= {
+                u.hashes["text"] for u in beside if u.canonical_ref == ref}
+        named, same = set(f.subject["unit_ids"]), {
+            u.unit_id: u for u in beside if u.hashes["text"] == f.subject["text_sha256"]}
+        return f.subject["text_sha256"] in texts and named <= same.keys() and any(
+            same[i].canonical_ref == ref for i in named)
 
 
 class _Check:
@@ -254,7 +285,8 @@ class _Check:
         for wide, (found, why) in reports.items():
             self.not_run |= set(why)
             if self.near:
-                self.explain(found, planted, self.before[wide], wide)
+                self.explain(found, planted, self.before[wide],
+                             _Versions(c.path) if wide else None)
         kinds = len(cf.stale_kinds(c.path)) if self.check == "stale_part" else None
         drop(c.path, self.opts)
         return holds, kinds
@@ -282,10 +314,12 @@ class _Check:
                         key=p.key, why=why)
 
     def explain(self, found: list[Finding], planted: list[cf.Planted], before: set[str],
-                wide: bool) -> None:
+                versions: _Versions | None) -> None:
+        """`versions`: of an audit that reads what is superseded."""
         for f in found:
             if f.finding_id not in before and not any(
-                    names(f, p.check, p.key) or wide and _between_versions(f, p) for p in planted):
+                    names(f, p.check, p.key) or versions is not None and versions.explain(f, p)
+                    for p in planted):
                 self.unexplained += 1
                 self.m.fail("a finding that no planted fault explains", planted=self.check,
                             check=f.check, subject=f.subject, copy=self.copies)
@@ -439,6 +473,7 @@ def _remove_terms(path: Path, n: int, seed: int) -> list[dict]:
     chosen = random.Random(f"{seed}:terms").sample(sorted(pool), min(n, len(pool)))
     gone = {u.unit_id for u in ctx.units if u.type == "concept" and _labels(u) & set(chosen)}
     cf.repoint(path, units=[_without(u, gone) for u in ctx.units if u.unit_id not in gone])
+    pin_units(path)
     if state.serving(path).graph is not None:
         build_graph_again(path)
     return [pool[k] for k in chosen]
@@ -446,20 +481,17 @@ def _remove_terms(path: Path, n: int, seed: int) -> list[dict]:
 
 def _look_up(path: Path, removed: Iterable[dict]) -> list[bool]:
     """Whether each lookup finds something, made as `READER` and written to the store's log."""
-    t, out = Tools(path, acl=True, caller=READER), []
-    for x in removed:
-        try:
-            r = getattr(t, x["tool"])(**x["args"])
-            out.append(bool(r.senses if x["tool"] == "define" else r.cards))
-        except ToolError:
-            out.append(False)
-    return out
+    t = Tools(path, acl=True, caller=READER)
+    return [finds(t, x["tool"], x["args"]) for x in removed]
 
 
 def _gap_states(c: Copy, removed: list[dict]) -> list[str | None]:
     """What the steward's report says of each lookup: its state when it is a gap of the store, its
     section when it is another, None when it is not in the report."""
     r = gap_report(c.path, c.caller(STEWARD), since=None, until=None)
+    if r.failed or r.refused:
+        raise NoAnswer(f"the report could not look {r.failed} gap(s) up again, and {r.refused} "
+                       f"lookup(s) are refused: they stay open whatever the store holds")
     by_lookup = {(g.tool, json.dumps(g.example, sort_keys=True)): g for g in r.lookups}
 
     def said(x: dict) -> str | None:

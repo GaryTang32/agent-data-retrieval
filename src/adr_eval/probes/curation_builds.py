@@ -23,6 +23,7 @@ from adr_eval.probes.curation_setup import (
     STEWARD,
     Copy,
     Measured,
+    NoAnswer,
     Options,
     Recipe,
     apply,
@@ -57,6 +58,7 @@ def rebuilt(store: Path, work: Path, opts: Options, seed: int) -> Measured:
     m = Measured({})
     c = prepare(store, work, "withdrawn", opts)
     path, like, was = c.path, recipe(c.path), state.serving(c.path)
+    handle = _handle(path)
     n = _decide_some(c, 2, seed)
     m.counts["decisions"] = n
     gold = gold_arguments(c, opts)
@@ -73,6 +75,10 @@ def rebuilt(store: Path, work: Path, opts: Options, seed: int) -> Measured:
     m.counts["withdrawn_ids_equal"] = w.moved and now == was
     if not m.counts["withdrawn_ids_equal"]:
         m.fail("withdrawing every decision gives other ids", was=vars(was), now=vars(now))
+    after = _handle(path)
+    m.counts["withdrawn_handle_equal"] = after == handle
+    if after != handle:
+        m.fail("withdrawing every decision gives another handle", was=handle, now=after)
     source = Store.open(path)
     copies: list[dict[str, str]] = []
     ids: list[Ids] = []
@@ -90,6 +96,11 @@ def rebuilt(store: Path, work: Path, opts: Options, seed: int) -> Measured:
     for f in differ:
         m.fail("two builds differ in a file", file=f)
     return m
+
+
+def _handle(path: Path) -> dict:
+    """The version of every part of the store that a call would use now."""
+    return handles.current(path, Store.open(path).snapshot_id).model_dump(mode="json")
 
 
 def _decide_some(c: Copy, n: int, seed: int) -> int:
@@ -187,6 +198,8 @@ def interrupted(store: Path, work: Path, opts: Options, seed: int) -> Measured:
     calls = [("define", {"term": x}) for x in labels] + [
         ("unit_search", {"query": x}) for x in labels[:1]]
     was = _reading(path, calls)
+    if refused := [a for a in json.loads(was)[3] if isinstance(a, str)]:
+        raise NoAnswer(f"a lookup is refused before any move: {refused[0]}")
 
     def stop_at(k: int, reading: str) -> Callable[[int], None]:
         def before(i: int) -> None:
