@@ -211,7 +211,7 @@ _ROWS: OrderedDict[tuple, Rows] = OrderedDict()
 
 
 def facet_rows(store_path: Path, corpus: str, snapshot: str, tables_id: str | None,
-               curation: str | None = None) -> Rows:
+               *, curation: str | None) -> Rows:
     """Every facet value of every document of `snapshot` with its evidence documents (module
     docstring), the envelopes read from the overlay of decision set `curation`; cached by (store,
     snapshot, tables id, corpus, curation id): what they name never changes."""
@@ -254,7 +254,7 @@ def facet_values(store_path: Path, corpus: str, facet: str) -> dict[str, tuple[s
         raise ValueError(f"corpus {corpus!r} has no facet {facet!r}; its facets: "
                          f"{', '.join(candidate_facets(corpus))}")
     snapshot, tables_id, curation = _head(store_path)
-    rows = facet_rows(store_path, corpus, snapshot, tables_id, curation).get(facet, {})
+    rows = facet_rows(store_path, corpus, snapshot, tables_id, curation=curation).get(facet, {})
     return {d: tuple(v for v, _ in vs) for d, vs in sorted(rows.items())}
 
 
@@ -315,8 +315,8 @@ def view_facets(store_path: Path, graph, view) -> list[FacetCheck]:
         if key in _VIEW_FACETS:
             _VIEW_FACETS.move_to_end(key)
             return _VIEW_FACETS[key]
-    out = checks(facet_rows(store_path, m.corpus, m.snapshot, m.tables_id, curation), m.corpus,
-                 docs)
+    out = checks(facet_rows(store_path, m.corpus, m.snapshot, m.tables_id, curation=curation),
+                 m.corpus, docs)
     with _LOCK:
         _VIEW_FACETS[key] = out
         while len(_VIEW_FACETS) > ROWS_CACHE * 2:
@@ -334,4 +334,5 @@ def coherence_report(store_path: Path, corpus: str, *,
         overlay = ap.load_overlay(store_path, snapshot, curation=curation)
         docs = frozenset(d for d in store.doc_ids() if overlay is None or (
             (env := overlay.records.get(d)) is None or env.superseded_by is None))
-    return checks(facet_rows(store_path, corpus, snapshot, tables_id, curation), corpus, docs)
+    return checks(facet_rows(store_path, corpus, snapshot, tables_id, curation=curation),
+                  corpus, docs)

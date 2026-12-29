@@ -300,7 +300,10 @@ def link_versions(units: list[Unit], overlay: Applicability | None) -> list[Unit
     document order (by first source span) with the k-th in the successor; one with no k-th
     counterpart links nothing. Meta hashes are recomputed; without an overlay nothing
     changes. A retired unit (Phase 6 spec §8) is no version and gets no link: where the
-    successor document holds one and no other counterpart, the document after it is looked in."""
+    successor document holds one and no other counterpart, the document after it is looked in.
+    A limit: occurrences are counted among the units that are not retired, so where a document
+    holds several units of one `canonical_ref` and one of them is retired, those after it move up
+    one place and may be paired with another occurrence than before."""
     if overlay is None:
         return list(units)
     by_key: dict[tuple[str, str, str], list[Unit]] = {}

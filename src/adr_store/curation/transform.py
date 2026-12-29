@@ -290,14 +290,17 @@ def _concept(p: Proposal, store: Store, overlay: Applicability | None, corpus: s
         store=store, overlay=overlay, corpus=corpus)
 
 
-def _faq(work: _Work, p: Proposal, store: Store, overlay: Applicability | None, corpus: str
-         ) -> Unit:
+def _faq(work: _Work, p: Proposal, retired: set[str], store: Store,
+         overlay: Applicability | None, corpus: str) -> Unit:
     """An FAQ pair. It is named by where its question stands and not by its number, which other
-    decisions would change. Refused where the document has a question already."""
+    decisions would change. Refused where the document has a question already, other than in an
+    FAQ that the same set retires (`retired`): that is how an answer is replaced."""
     doc_id, title, body = p.target["doc_id"], p.change["title"], p.change["body"]
     q, a = _span_of(p, title), _span_of(p, body)
     for u in work.units.values():
-        if u.type == "faq" and u.doc_id == doc_id and (asked := u.body["question"]) and (
+        if u.type != "faq" or u.doc_id != doc_id or u.unit_id in retired:
+            continue
+        if (asked := u.body["question"]) and (
                 asked["span"][0] < q[1] and q[0] < asked["span"][1]):
             raise CurationError(f"the document has this question already, in {u.unit_id}")
     return make_unit(
@@ -464,8 +467,9 @@ def curate_units(units: list[Unit], s: DecisionSet, store: Store, overlay: Appli
     _resolve_refs(work, _of(good, "resolve_ref"), store)
     orphans += _concepts(work, good, store, overlay, corpus)
     _confirm(work, _of(good, "confirm_field"))
+    retired = {p.target["unit_id"] for _, p in _of(good, "retire")}
     orphans += _added(work, [(i, p) for i, p in _of(good, "add_unit") if p.change["type"] == "faq"],
-                      lambda p: _faq(work, p, store, overlay, corpus))
+                      lambda p: _faq(work, p, retired, store, overlay, corpus))
     _end(work, good, work.added())      # an added unit ends with its document, as any other
     _retire(work, _of(good, "retire"))
     _relink(work, good, overlay)

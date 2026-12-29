@@ -23,6 +23,7 @@ from adr_store.curation import gaps as cg
 from adr_store.curation import state as st
 from adr_store.curation import transform as tr
 from adr_store.curation.model import CurationRef, DecisionSet, Proposal, Span, proposal_id
+from adr_store.curation.rules import conflict
 from adr_store.curation.state import Base, CurationStateError, Ids, curated_overlay_path, move
 from adr_store.graph.build import build_graph, graph_inputs, load_ctx
 from adr_store.records import canonical_json
@@ -1194,20 +1195,47 @@ def test_graph_and_gate_refuse_another_overlay_than_the_units_name(units_built_w
     assert load_units_manifest(store.path, base).curation is None
 
 
+def _asked_again(store: Store, faq: Unit, **kw) -> Proposal:
+    """An FAQ at the question of `faq`, with the first words of its answer."""
+    text = store.text(faq.doc_id)
+    start, end = faq.body["question"]["span"]
+    a = faq.body["answer"]["span"]
+    return proposal("add_unit", {"doc_id": faq.doc_id},
+                    {"type": "faq", "title": text[start:end], "body": text[a[0]:a[0] + 20]},
+                    [Span(doc_id=faq.doc_id, start=s, end=e, quote=text[s:e])
+                     for s, e in ((start, end), (a[0], a[0] + 20))], **kw)
+
+
 def test_an_added_faq_at_a_question_the_document_has_is_an_orphan(tmp_path):
     store = uf.make_units_built(tmp_path / "bench", corpus="bench")
     before = base_units(store)
     faq = next(u for u in before if u.type == "faq" and u.body["question"])
-    text = store.text(faq.doc_id)
-    start, end = faq.body["question"]["span"]
-    a = faq.body["answer"]["span"]
-    p = proposal("add_unit", {"doc_id": faq.doc_id},
-                 {"type": "faq", "title": text[start:end], "body": text[a[0]:a[0] + 20]},
-                 [Span(doc_id=faq.doc_id, start=s, end=e, quote=text[s:e])
-                  for s, e in ((start, end), (a[0], a[0] + 20))])
+    p = _asked_again(store, faq)
     after, orphans = tr.curate_units(before, set_(p), store, overlay_of(store), "bench")
     assert after == before
     assert [o.pid for o in orphans] == [proposal_id(p)] and faq.unit_id in orphans[0].reason
+
+
+@pytest.mark.parametrize("first", ["retire", "add_unit"])
+def test_an_faq_is_retired_and_added_again_with_another_answer(first, tmp_path):
+    store = uf.make_units_built(tmp_path / "bench", corpus="bench")
+    before = base_units(store)
+    faq = next(u for u in before if u.type == "faq" and u.body["question"])
+    gone = retires(faq)
+    # the same addition, proposed at the first time that puts its id on the wanted side
+    again = next(p for p in (_asked_again(store, faq, proposed_at=f"2026-12-28T10:00:{k:02}Z")
+                             for k in range(60))
+                 if (proposal_id(gone) < proposal_id(p)) == (first == "retire"))
+    assert not conflict(gone, again) and not conflict(again, gone)      # one set can hold both
+    after, orphans = tr.curate_units(before, set_(gone, again), store, overlay_of(store), "bench")
+    assert orphans == []
+    was = {u.unit_id for u in before}
+    new = [u for u in after if u.unit_id not in was]
+    assert [u.body["answer"]["text"] for u in new] == [again.change["body"]]
+    assert new[0].body["question"] == faq.body["question"]
+    assert new[0].lineage.curated_by == [proposal_id(again)] and not tr.is_retired(new[0])
+    old = next(u for u in after if u.unit_id == faq.unit_id)
+    assert tr.is_retired(old) and old.lineage.curated_by == [proposal_id(gone)]
 
 
 def test_a_curated_file_keeps_the_rejected_units_of_the_base(units_built, monkeypatch):

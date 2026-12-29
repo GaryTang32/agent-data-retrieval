@@ -583,10 +583,12 @@ def test_facets_read_the_overlay_of_the_graph(curated):
     c = "e" * 64
     curate_overlay(p, s, c, gf.DOC_FR1, issuer="Curated Agency")
     tid = main_handle("gov")["tables"]
-    derived = facets.facet_rows(p, "gov", s, tid)["agency"][gf.DOC_FR1]
-    own = facets.facet_rows(p, "gov", s, tid, c)["agency"][gf.DOC_FR1]
+    derived = facets.facet_rows(p, "gov", s, tid, curation=None)["agency"][gf.DOC_FR1]
+    own = facets.facet_rows(p, "gov", s, tid, curation=c)["agency"][gf.DOC_FR1]
+    with pytest.raises(TypeError, match="curation"):
+        facets.facet_rows(p, "gov", s, tid)
     assert [v for v, _ in own] == ["Curated Agency"] != [v for v, _ in derived]
-    assert facets.facet_rows(p, "gov", s, tid)["agency"][gf.DOC_FR1] == derived
+    assert facets.facet_rows(p, "gov", s, tid, curation=None)["agency"][gf.DOC_FR1] == derived
     for graph_id, want in ((curated.old.graph, False), (
             curate_graph(p, curated.old.graph, curated.old.units, c), True)):
         g = load(p, graph_id)
