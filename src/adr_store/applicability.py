@@ -3,8 +3,10 @@ corpus alone, and the filters that use it (Phase 2 spec §4.2–§4.4).
 
     <store>/applicability/<snapshot_id>/envelope-1.json          the overlay (canonical JSON)
     <store>/applicability/<snapshot_id>/envelope-1.report.json   the derive report (not hashed)
-    <store>/applicability/<snapshot_id>/curated-<id[:16]>.json   the overlay with the end dates of
-                                                                 a decision set (Phase 6 spec §8)
+    <store>/applicability/<snapshot_id>/curated-<set[:16]>-<id[:16]>.json
+                                                                 the overlay with the end dates of
+                                                                 a decision set (Phase 6 spec §8),
+                                                                 named by the set and its own id
 
 The overlay id is the SHA-256 of the overlay file. The file is written once: deriving again
 writes the same bytes, and a file with other content under the same name is refused.
@@ -446,16 +448,22 @@ def overlay_path(store_path: Path, snapshot: str) -> Path:
     return Path(store_path) / OVERLAY_DIR / snapshot / f"{DERIVER_NAME}.json"
 
 
-def overlay_file(store_path: Path, snapshot: str, curation: str | None) -> Path:
+def overlay_file(store_path: Path, snapshot: str, curation: str | None,
+                 overlay_id: str | None = None) -> Path:
     """The overlay file a reader of decision set `curation` uses: its curated overlay, or the
-    derived one for a set that ends no document, which has none. CurationStateError when a set
-    that ends one lacks its overlay: the derived dates are not those it decided."""
+    derived one for a set that ends no document, which has none. `overlay_id` says which of the
+    set's overlays: that of the units the reader uses (`handles.dates_of`), or of its handle.
+    CurationStateError when a set that ends one lacks it, or it is not known which: the derived
+    dates are not those it decided."""
     if curation is not None:
-        path = curated_overlay_path(store_path, snapshot, curation)
-        if path.is_file():
+        path = None if overlay_id is None else curated_overlay_path(
+            store_path, snapshot, curation, overlay_id)
+        if path is not None and path.is_file():
             return path
         if ends_documents(store_path, curation):
-            raise CurationStateError(f"{path} is missing: the validity dates of decision set "
+            what = (f"{store_path}: no units in use say which are" if path is None else
+                    f"{path} is missing:")
+            raise CurationStateError(f"{what} the validity dates of decision set "
                                      f"{curation[:12]}; run `adr curate apply`")
     return overlay_path(store_path, snapshot)
 
@@ -466,7 +474,7 @@ def check_built(store_path: Path, m: UnitsManifest, units_id: str) -> None:
     those of the documents would disagree. An uncurated build is not checked."""
     if (curation := set_of(m)) is None:
         return
-    path = overlay_file(store_path, m.snapshot, curation)
+    path = overlay_file(store_path, m.snapshot, curation, m.applicability)
     found = _sha256(path.read_bytes()) if path.is_file() else None
     if found != m.applicability:
         raise CurationStateError(
@@ -477,7 +485,9 @@ def check_built(store_path: Path, m: UnitsManifest, units_id: str) -> None:
 def built_overlay(store_path: Path, m: UnitsManifest, units_id: str) -> Applicability | None:
     """The overlay that goes with a units build (`check_built`)."""
     check_built(store_path, m, units_id)
-    return load_overlay(store_path, m.snapshot, curation=set_of(m))
+    curation = set_of(m)
+    return load_overlay(store_path, m.snapshot, None if curation is None else m.applicability,
+                        curation=curation)
 
 
 def _sha256(data: bytes) -> str:
@@ -512,10 +522,10 @@ def load_overlay(store_path: Path, snapshot: str, overlay_id: str | None = None,
     """The overlay of a snapshot that decision set `curation` reads (`overlay_file`), or None if
     there is none. Every caller names the set: what serves or measures the store, the one in
     force (`handles.served_overlay`); what derives the data that a set is applied to, None, for
-    the derived dates. Refuses (StoreError) a file whose
-    hash is not `overlay_id` (when given), that is not a valid canonical overlay, or that
+    the derived dates. A set that ends a document needs `overlay_id` too. Refuses (StoreError) a
+    file whose hash is not `overlay_id` (when given), that is not a valid canonical overlay, or that
     describes another snapshot or other documents than the snapshot's."""
-    path = overlay_file(store_path, snapshot, curation)
+    path = overlay_file(store_path, snapshot, curation, overlay_id)
     if not path.is_file():
         return None
     data = path.read_bytes()

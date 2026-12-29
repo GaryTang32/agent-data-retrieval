@@ -547,10 +547,8 @@ def test_a_set_in_force_without_its_base_is_refused(valid, path):
 def test_a_proposal_is_checked_against_the_base_of_the_decisions_in_force(valid, path):
     """A set is always applied to the base: what an applied decision changed does not stop another
     proposal on it."""
-    pid = approve(path, valid["set_end"])
-    store, old = Store.open(path), serving(path)
-    new = cx.curate(store, old, cx.DOC_OPEN, "2026-06-01")
-    cx.apply(store, old, new)
+    pid = cm.proposal_id(valid["set_end"])
+    ta.put_in_force(path, [valid["set_end"]])
     p = by(valid["set_end"], BOB, change={"valid_to": "2026-05-01"})
     again = propose(path, caller_of(path, BOB), p)
     before, after = before_after(path, p)

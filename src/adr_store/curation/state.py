@@ -11,7 +11,9 @@ spec §8).
     <store>/curation/lock                        held (`flock`) by `move` and `recover`; proposals
                                                  and decisions have a lock of their own
     <store>/curation/reports/<units_id[:16]>.json   what a curated units build could not apply
-    <store>/applicability/<snapshot>/curated-<curation_id[:16]>.json   the curated validity dates
+    <store>/applicability/<snapshot>/curated-<curation_id[:16]>-<overlay_id[:16]>.json
+                                                 validity dates of a decision set, addressed by
+                                                 their content
 
 `move` writes the journal, then `MOVE`, `curation/HEAD`, `units/HEAD`, `graph/HEAD` and
 `base.json`, then deletes the journal. The journal is the commit point. While it exists every
@@ -179,6 +181,24 @@ def _aside(path: Path) -> Path:
     return to
 
 
+def _keep_aside(path: Path) -> Path:
+    """The damaged file `path` under a free name beside it too (`_aside`), and still under its own
+    until it is replaced. One that cannot have two names, a directory or a file on a file system
+    without links, is moved."""
+    for other in path.parent.glob(f"{path.name}.damaged-*"):
+        if other.samefile(path):
+            return other        # by a command that was stopped before it replaced the file
+    n = 1
+    while (to := path.with_name(f"{path.name}.damaged-{n}")).exists():
+        n += 1
+    try:
+        os.link(path, to)
+    except OSError:
+        return _aside(path)
+    sync_path(path.parent)
+    return to
+
+
 def set_aside(store_path: Path, path: Path) -> Path:
     """`path`, a damaged file of the curation layer, moved out of the way of a new one; its new
     name."""
@@ -216,12 +236,15 @@ def report_path(store_path: Path, units_id: str) -> Path:
     return _dir(store_path) / "reports" / f"{units_id[:16]}.json"
 
 
-def curated_overlay_path(store_path: Path, snapshot: str, curation_id: str) -> Path:
-    """The curated applicability overlay of a decision set, beside the derived one."""
+def curated_overlay_path(store_path: Path, snapshot: str, curation_id: str, overlay_id: str
+                         ) -> Path:
+    """A curated applicability overlay of a decision set, beside the derived one. One set has
+    several when its dates were worked out from other derived dates, or by other code: the units
+    built with one name it (`applicability` in their manifest)."""
     if not snapshot or Path(snapshot).name != snapshot or snapshot in (".", ".."):
         raise CurationStateError(f"not a snapshot name: {snapshot!r}")
     return (Path(store_path) / "applicability" / snapshot
-            / f"curated-{_check_id(curation_id)[:16]}.json")
+            / f"curated-{_check_id(curation_id)[:16]}-{_check_id(overlay_id)[:16]}.json")
 
 
 # -- decision sets ---------------------------------------------------------------------------
@@ -508,7 +531,7 @@ def move(store_path: Path, new: Ids, base: Base | None, *, start: Start | None =
         # failure
         write_atomic(part, json_bytes(asdict(j)))
         sync_path(part)
-        kept = [_aside(journal)] if start is not None and journal in start.damaged else []
+        kept = [_keep_aside(journal)] if start is not None and journal in start.damaged else []
         os.replace(part, journal)
         sync_path(journal.parent)
         sync_path(Path(store_path))  # `curation/` itself may be new
@@ -541,6 +564,14 @@ def gate_start(store_path: Path, candidate: str, of: CurationRef | None, snapsho
             f"{'none' if wanted is None else f'decision set {wanted[:12]}'}; HEAD is unchanged "
             f"(only `adr curate apply` changes the decisions in force)")
     return s
+
+
+def still_without(store_path: Path) -> None:
+    """For a gate that began without `curation/`, just before it writes its HEAD itself:
+    CurationStateError when the directory is there now, since only a joint move may do so then."""
+    if _dir(store_path).exists():
+        raise CurationStateError(f"{store_path}: curation/ appeared while the gate compared the "
+                                 f"builds; HEAD is unchanged: run the command again")
 
 
 def gate_move(store_path: Path, part: Literal["units", "graph"], candidate: str,

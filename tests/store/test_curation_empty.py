@@ -355,8 +355,8 @@ def test_every_tool_runs_on_the_set_in_force_and_its_handle_replays(curated, lay
     curated.apply()
     assert not curated.fr1_found(t) and not curated.fr1_found()
     want = {**main_handle("gov"), "curation": curated.new.curation, "units": curated.new.units,
-            "graph": curated.new.graph, "applicability": ap.load_overlay(
-                curated.path, curated.snapshot, curation=curated.new.curation).overlay_id}
+            "graph": curated.new.graph,
+            "applicability": load_units_manifest(curated.path, curated.new.units).applicability}
     assert want["applicability"] != main_handle("gov")["applicability"]
     assert handles.current(curated.path, curated.snapshot).model_dump() == want
     for name, call in GOV_CALLS.items():
@@ -505,18 +505,18 @@ def test_a_caller_without_access_is_denied_before_the_curation_state_is_read(cur
         t.search("bridge")
 
 
-def test_damaged_units_of_the_set_in_force_keep_its_dates(curated):
-    """The unit tools have no units, as today; the other tools must not fall back to the
-    derived dates."""
+def test_damaged_units_of_the_set_in_force_do_not_give_the_derived_dates(curated):
+    """The units name the dates of the set (ruling 30), so a call without a handle is refused; a
+    handle names them itself."""
     curated.apply()
+    h = {**curated.tools().search("Smith River", filters=LATER).handle,
+         "units": None, "unit_index": None, "graph": None}
     units_manifest_path(curated.path, curated.new.units).unlink()
     t = curated.tools()
-    res = t.search("Smith River", filters=LATER)
-    assert gf.DOC_FR1 not in {h.doc_id for h in res.hits}
-    assert res.handle["curation"] == curated.new.curation and res.handle["units"] is None
-    assert t.search("Smith River", filters=LATER, handle=res.handle) == res
-    with pytest.raises(ToolError, match="^no units for snapshot"):
-        t.unit_search("bridge")
+    with pytest.raises(ToolError, match="no units in use say which are the validity dates"):
+        t.search("Smith River", filters=LATER)
+    res = t.search("Smith River", filters=LATER, handle=h)
+    assert gf.DOC_FR1 not in {h.doc_id for h in res.hits} and res.handle == h
 
 
 def test_units_of_no_set_are_served_as_derived(curated):
@@ -558,10 +558,11 @@ def test_a_missing_damaged_or_foreign_units_or_graph_head_is_none(content, gov_s
 def test_overlay_file_is_the_curated_one_only_when_there_is_one(curated):
     p, s, c = curated.path, curated.snapshot, curated.new.curation
     assert ap.overlay_file(p, s, None) == ap.overlay_path(p, s)
-    assert ap.overlay_file(p, s, c) == curated_overlay_path(p, s, c)
+    id_ = load_units_manifest(p, curated.new.units).applicability
+    assert ap.overlay_file(p, s, c, id_) == curated_overlay_path(p, s, c, id_)
     none = st.write_set(p, DecisionSet(format_version="0.1", proposals=[]))     # ends no document
     assert ap.overlay_file(p, s, none) == ap.overlay_path(p, s)
-    derived, own = ap.load_overlay(p, s, curation=None), ap.load_overlay(p, s, curation=c)
+    derived, own = ap.load_overlay(p, s, curation=None), ap.load_overlay(p, s, id_, curation=c)
     assert derived.records[gf.DOC_FR1].valid_to is None
     assert own.records[gf.DOC_FR1].valid_to.isoformat() == "2026-02-01"
     assert ap.load_overlay(p, s, own.overlay_id, curation=c).records == own.records
@@ -581,26 +582,34 @@ def test_facets_read_the_overlay_of_the_graph(curated):
     """An issuer changed in the curated overlay tells which overlay the facets read."""
     p, s = curated.path, curated.snapshot
     c = "e" * 64
-    curate_overlay(p, s, c, gf.DOC_FR1, issuer="Curated Agency")
+    dates = curate_overlay(p, s, c, gf.DOC_FR1, issuer="Curated Agency")
     tid = main_handle("gov")["tables"]
     derived = facets.facet_rows(p, "gov", s, tid, curation=None)["agency"][gf.DOC_FR1]
-    own = facets.facet_rows(p, "gov", s, tid, curation=c)["agency"][gf.DOC_FR1]
+    own = facets.facet_rows(p, "gov", s, tid, curation=c, dates=dates)["agency"][gf.DOC_FR1]
     with pytest.raises(TypeError, match="curation"):
         facets.facet_rows(p, "gov", s, tid)
     assert [v for v, _ in own] == ["Curated Agency"] != [v for v, _ in derived]
     assert facets.facet_rows(p, "gov", s, tid, curation=None)["agency"][gf.DOC_FR1] == derived
-    for graph_id, want in ((curated.old.graph, False), (
-            curate_graph(p, curated.old.graph, curated.old.units, c), True)):
+    # other dates of the same set are other facets
+    other = curate_overlay(p, s, c, gf.DOC_FR1, issuer="Other Agency")
+    assert facets.facet_rows(p, "gov", s, tid, curation=c, dates=other)["agency"][gf.DOC_FR1][0][
+        0] == "Other Agency"
+    for graph_id, want in ((curated.old.graph, derived[0][0]), *(
+            (curate_graph(p, curated.old.graph, curate_units(p, curated.old.units, c, d), c), a)
+            for d, a in ((dates, "Curated Agency"), (other, "Other Agency")))):
         g = load(p, graph_id)
         view = visible(g, None, as_of=None, include_superseded=True, known_at=None)
         agency = next(f for f in facets.view_facets(p, g, view) if f.facet == "agency")
-        assert ("Curated Agency" in agency.values[gf.DOC_FR1]) is want
+        assert agency.values[gf.DOC_FR1] == (want,)
     # what the operator reads comes from the graph in force, the old one during a move
-    curate_overlay(p, s, curated.new.curation, gf.DOC_FR1, issuer="In Force")
+    c = curated.new.curation
+    units = curate_units(p, curated.old.units, c, curate_overlay(
+        p, s, c, gf.DOC_FR1, issuer="In Force"))
+    new = Ids(c, units, curate_graph(p, curated.old.graph, units, c))
     values = ("In Force",)
     assert facets.facet_values(p, "gov", "agency")[gf.DOC_FR1] != values
     base = st.Base(s, curated.old.units, curated.old.graph)
-    stopped_move(6, p, curated.new, base)
+    stopped_move(6, p, new, base)
     assert facets.facet_values(p, "gov", "agency")[gf.DOC_FR1] != values
     st.recover(p)
     assert facets.facet_values(p, "gov", "agency")[gf.DOC_FR1] == values

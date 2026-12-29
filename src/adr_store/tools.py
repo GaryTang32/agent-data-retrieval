@@ -1448,15 +1448,18 @@ class Tools:
         return overlay
 
     def _applicability_file(self) -> Applicability | None:
-        curation = self._served().curation
-        path = overlay_file(self.store_path, self.snapshot, curation)
+        ids, pin = self._served(), self._pin
+        curation = ids.curation
+        named = None if curation is None else (
+            pin and pin.applicability or handles_mod.dates_of(self.store_path, ids))
+        path = overlay_file(self.store_path, self.snapshot, curation, named)
         key = _stat_key(path)
         if key is None:
             return None
         key = (self.snapshot, path.name, key)
         if self._overlay is not None and self._overlay[0] == key:
             return self._overlay[1]
-        overlay = load_overlay(self.store_path, self.snapshot, curation=curation)
+        overlay = load_overlay(self.store_path, self.snapshot, named, curation=curation)
         self._overlay = None if overlay is None else (key, overlay)
         return overlay
 

@@ -14,7 +14,7 @@ proposal is visible to who sees its target and all its evidence. What it says st
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import date
 from functools import cached_property
 from pathlib import Path
@@ -23,10 +23,12 @@ from adr_store.acl import AclDenied
 from adr_store.curation.audit import Caller
 from adr_store.curation.checks import STEWARD_ONLY, AuditCtx, load_audit_ctx
 from adr_store.curation.checks.common import DAMAGED, UNREADABLE
+from adr_store.curation.checks.parts import sets_in_use
 from adr_store.curation.model import Check, Finding, Proposal
 from adr_store.curation.shape import CurationError, day
-from adr_store.curation.state import Ids, serving_base
+from adr_store.curation.state import CurationStateError, Ids, load_set, serving_base, start
 from adr_store.curation.waivers import PARTLY_QUOTED, documents, find_finding
+from adr_store.handles import units_manifest
 from adr_store.store import Store, StoreError
 from adr_store.units.envelope import Unit
 
@@ -80,8 +82,19 @@ class View:
 
     @cached_property
     def _units_ids(self) -> tuple[str | None, str | None]:
-        """(The units in use, those a decision set is applied to.)"""
-        ids, base = serving_base(self.path, self.store.snapshot_id)
+        """(The units in use, those a decision set is applied to.) For a steward also beside a
+        damaged curation state when decisions are lost, as far as the units in use tell it: `adr
+        curate apply` repairs that state, but not before they decided again."""
+        from adr_store.curation.decide import lost_decisions  # it imports this module
+
+        try:
+            ids, base = serving_base(self.path, self.store.snapshot_id)
+        except CurationStateError:
+            units = start(self.path).ids.units
+            m = None if units is None else units_manifest(self.path, units)
+            if m is None or not self.caller.steward or lost_decisions(self.path) is None:
+                raise
+            return units, units if m.curation is None else m.curation.base
         return ids.units, ids.units if base is None else base.units
 
     def _load(self, units_id: str | None) -> AuditCtx:
@@ -105,10 +118,23 @@ class View:
         in_use, base = self._units_ids
         return self._in_use if base == in_use else self._load(base)
 
-    def finding(self, id_: str, as_of: date, checks: Iterable[Check]) -> Finding | None:
-        """The finding of `checks` with this id, as the caller's audit gives it on `as_of`."""
-        return find_finding(self._in_use, id_, as_of, [
-            c for c in checks if self.caller.steward or c not in STEWARD_ONLY])
+    def finding(self, id_: str, as_of: date, checks: Iterable[Check], p: Proposal | None = None
+                ) -> Finding | None:
+        """The finding of `checks` with this id, as the caller's audit gives it on `as_of`. With
+        `p`, a proposal of the set in use, also one of the base: `p` or another decision of the set
+        settled it, and `p` must be decided again when the log lost its decision."""
+        checks = [c for c in checks if self.caller.steward or c not in STEWARD_ONLY]
+        f = find_finding(self._in_use, id_, as_of, checks)
+        if f is None and p is not None and self.base is not self._in_use and self._is_applied(p):
+            f = find_finding(self.base, id_, as_of, checks)
+        return f
+
+    def _is_applied(self, p: Proposal) -> bool:
+        """Whether the decision set in use holds `p`; it may when the set cannot be read."""
+        for id_ in (ids := sets_in_use(self.path)):
+            with suppress(CurationStateError):
+                return p in load_set(self.path, id_).proposals
+        return bool(ids)
 
     def unit(self, unit_id: str) -> Unit:
         for u in self.base.units:
@@ -135,6 +161,6 @@ class View:
         if p.evidence and check not in PARTLY_QUOTED:
             return True
         try:
-            return self.finding(p.target["finding_id"], day(p), [check]) is not None
+            return self.finding(p.target["finding_id"], day(p), [check], p) is not None
         except DAMAGED:
             return False        # a refusal would tell that there is such a waiver

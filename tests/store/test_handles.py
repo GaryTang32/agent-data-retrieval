@@ -553,8 +553,8 @@ def test_handle_naming_a_missing_or_foreign_set_is_refused(curated):
     refused({**now, "curation": "a" * 64, "units": None, "unit_index": None}, gone)
     # another set that exists, but not the one its units name; and units without theirs
     other = state.write_set(store.path, cf.end_set(DOC_117_NEW, "2026-03-01"))
-    cf.curate_overlay(store.path, store.snapshot_id, other, DOC_117_NEW, valid_to="2026-03-01")
-    over = handles.file_sha256(state.curated_overlay_path(store.path, store.snapshot_id, other))
+    over = cf.curate_overlay(store.path, store.snapshot_id, other, DOC_117_NEW,
+                             valid_to="2026-03-01")
     short = new.units[:12]
     refused({**now, "curation": other, "applicability": over},
             f"bad handle: units {short} are of decision set {new.curation[:12]}, not "
@@ -570,7 +570,7 @@ def test_handle_naming_a_missing_or_foreign_set_is_refused(curated):
     for bad in ("x", "a" * 63, 7):
         with pytest.raises(tools.ToolError, match="^bad handle: curation: "):
             handles.resolve(store.path, {**now, "curation": bad})
-    state.curated_overlay_path(store.path, store.snapshot_id, new.curation).unlink()
+    cf.overlay_of(store.path, new.units).unlink()
     refused(now, "handle no longer available: applicability")
 
 

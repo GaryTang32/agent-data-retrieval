@@ -3,7 +3,8 @@
 A decision set is always applied to the base, the uncurated units (spec §8), so a target is looked
 up there and not among the units in use, where an applied decision has already changed it. A
 finding is one of the units in use, as `adr audit` reports it, with or without
-`--include-superseded`; one that is waived already is still a finding here."""
+`--include-superseded`; one that is waived already is still a finding here, and so is one that the
+set in use settled, for a proposal of that set."""
 
 from __future__ import annotations
 
@@ -91,7 +92,7 @@ def _is_quoted(what: str, text: str, evidence: list[Span]) -> None:
 
 def _waive(view: View, p: Proposal, as_of: date, deciding: bool) -> None:
     id_, check = p.target["finding_id"], p.target["check"]
-    f = view.finding(id_, as_of, [check])
+    f = view.finding(id_, as_of, [check], p)
     if f is None:
         raise CurationError(f"there is no finding {id_} of {check}")
     if "waive" not in f.repair:
@@ -244,7 +245,7 @@ def answers(view: View, p: Proposal) -> None:
     that the finding exists."""
     if p.answers is None or p.answers == p.target.get("finding_id"):
         return
-    f = view.finding(p.answers, day(p), CHECKS)
+    f = view.finding(p.answers, day(p), CHECKS, p)
     if f is None:
         return      # a gap, or nothing the proposer can see: which of them is not said
     if p.kind not in f.repair:

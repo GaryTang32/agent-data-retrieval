@@ -15,6 +15,7 @@ A steward decides on what they see: the role widens no access (§9)."""
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -22,11 +23,14 @@ from typing import Literal
 from adr_store.acl import USER
 from adr_store.curation.audit import Caller
 from adr_store.curation.checks.common import is_text
+from adr_store.curation.checks.parts import sets_in_use
 from adr_store.curation.model import (
     Decision,
     DecisionSet,
     Stewards,
     canonical,
+    curation_id,
+    proposal_id,
     read_stewards,
 )
 from adr_store.curation.proposals import (
@@ -37,12 +41,14 @@ from adr_store.curation.proposals import (
     entries,
     find,
     log_path,
+    read_log,
     timestamp,
 )
 from adr_store.curation.rules import check, conflict
 from adr_store.curation.shape import CurationError
-from adr_store.curation.state import read_bytes, sync_path, writing
+from adr_store.curation.state import load_set, read_bytes, sync_path, writing
 from adr_store.curation.view import View, open_store, reading
+from adr_store.store import StoreError
 
 
 def decide(store_path: Path, caller: Caller, pid: str,
@@ -132,3 +138,68 @@ def approved_set(store_path: Path) -> DecisionSet:
     its approval before its withdrawal."""
     return DecisionSet(format_version="0.1", proposals=[
         e.proposal for e in all_entries(store_path) if e.status == "approved"])
+
+
+# -- a log that lost decisions ---------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Lost:
+    """Decisions that made the set in use what it is, and that the log does not have any more."""
+
+    curation: str       # the set
+    what: str           # what is lost
+    remedy: str         # what a steward can do
+
+
+def lost_decisions(store_path: Path) -> Lost | None:
+    """What the decision log lost of the set in use, the first of `parts.sets_in_use` that can be
+    read: each of its proposals was approved, so one without any decision had a line that is gone.
+    That is no withdrawal, which is a line too. A set whose own file cannot be read is known when
+    the approvals and withdrawals in the log gave it at some time. StoreError when the log cannot
+    be read."""
+    path = Path(store_path)
+    log = read_log(path)            # first: another decision can come in between
+    found, ids = all_entries(path), sets_in_use(path)
+    for id_ in ids:
+        try:
+            return _lost_of(id_, load_set(path, id_), found)
+        except StoreError:
+            if _once_approved(log, found, id_):
+                return None
+    if not ids:
+        return None
+    return Lost(id_, f"the decision log has lost the decisions of decision set {id_[:12]}, "
+                f"which is in use, and what that set holds cannot be read either",
+                "restore curation/ from a backup. When its proposals are still there, approving "
+                "again all that were in force will do too. Without either, the decisions are given "
+                "up: move units/HEAD, graph/HEAD and what is left of curation/ away, then build "
+                "and promote the units and the graph again (adr units build, adr units gate, adr "
+                "graph build, adr graph promote)")
+
+
+def _lost_of(id_: str, s: DecisionSet, found: list[Entry]) -> Lost | None:
+    decided = {e.pid: bool(e.decisions) for e in found}
+    lost = [p for p in map(proposal_id, s.proposals) if not decided.get(p)]
+    if not lost:
+        return None
+    gone = sum(p not in decided for p in lost)
+    n = len(lost)
+    return Lost(id_, f"the decision log has lost {n} decision{'s' * (n > 1)}: as many proposals of "
+                f"decision set {id_[:12]}, which is in use, have none in curation/decisions.jsonl",
+                f"the files of {gone} of these proposals are gone too: restore curation/ from a "
+                f"backup" if gone else
+                "restore curation/decisions.jsonl from a backup, or approve or reject those "
+                "proposals again (adr curate list --store S --status open shows them)")
+
+
+def _once_approved(log: list[Decision], found: list[Entry], id_: str) -> bool:
+    """Whether `id_` is the set that was approved after some line of the log."""
+    proposals, approved = {e.pid: e.proposal for e in found}, {}
+    for d in log:
+        if d.action == "approve":
+            approved[d.proposal_id] = proposals[d.proposal_id]
+        elif d.action == "withdraw":
+            approved.pop(d.proposal_id, None)
+        if curation_id(DecisionSet(format_version="0.1", proposals=list(approved.values()))) == id_:
+            return True
+    return False

@@ -237,7 +237,8 @@ def _read(path: Path) -> _Copy:
     m = units_overlay.load_units_manifest(path, serving(path).units)
     overlay = ap.load_overlay(path, m.snapshot, m.applicability, curation=set_of(m))
     if overlay is None and m.applicability is not None:
-        raise StoreError(f"{ap.overlay_file(path, m.snapshot, set_of(m))} is missing")
+        file = ap.overlay_file(path, m.snapshot, set_of(m), m.applicability)
+        raise StoreError(f"{file} is missing")
     return _Copy(path, m.corpus, m.snapshot, units_overlay.load_units(path, m),
                  {} if overlay is None else overlay.records)
 

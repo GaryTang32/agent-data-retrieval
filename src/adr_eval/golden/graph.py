@@ -102,7 +102,6 @@ from adr_eval.golden.verify import assign_split
 from adr_eval.llm import CachedFailure, ModelOutputError
 from adr_eval.models import Evidence, jsonl_lines
 from adr_store import applicability as ap
-from adr_store.curation.state import in_force
 from adr_store.store import Store
 from adr_store.tables.ecfr import ecfr_sections, heading_waterway_text, title_parts
 from adr_store.tables.entities import entity_key, load_overrides
@@ -329,8 +328,9 @@ def _under(provision_id: str, target: str) -> bool:
 class _Gov:
     def __init__(self, store: Store):
         self.store = store
-        overlay = ap.load_overlay(store.path, store.snapshot_id,
-                                  curation=in_force(store.path, store.snapshot_id))
+        from adr_store.handles import served_overlay  # it loads a module of the graph package
+
+        overlay = served_overlay(store.path, store.snapshot_id)
         if overlay is None:
             raise GraphGoldenError(f"{store.path}: no applicability overlay for snapshot "
                                    f"{store.snapshot_id[:12]}: the version in force is unknown"

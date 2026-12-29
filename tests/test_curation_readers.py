@@ -29,11 +29,12 @@ from adr_store import cli as store_cli
 from adr_store import tools
 from adr_store.curation import state as st
 from adr_store.curation import transform as tr
-from adr_store.curation.state import Base, Ids, curated_overlay_path, move
+from adr_store.curation.state import Base, Ids, move
 from adr_store.store import Store
 from adr_store.units.envelope import is_retired
 from adr_store.units.gate import pin_promoted
 from adr_store.units.overlay import read_units_head
+from tests.store import curation_fixtures as cx
 from tests.store import units_fixtures as uf
 from tests.store.test_curation_transform import (
     NEW,
@@ -76,10 +77,9 @@ def store(tmp_path_factory) -> Store:
 
 def ids_of(store: Store) -> tuple[str, str]:
     """(the id of the derived overlay, that of the set's)."""
-    curation = st.in_force(store.path, store.snapshot_id)
     return tuple(ap._sha256(p.read_bytes()) for p in (
         ap.overlay_path(store.path, store.snapshot_id),
-        curated_overlay_path(store.path, store.snapshot_id, curation)))
+        cx.overlay_of(store.path, st.serving(store.path).units)))
 
 
 # -- every reader names a decision set -------------------------------------------------------------

@@ -732,7 +732,7 @@ def test_a_missing_curated_overlay_is_reported(gov_store_copy):
     store, old = Store.open(gov_store_copy), serving(gov_store_copy)
     new = cx.curate(store, old, cx.DOC_OPEN, "2026-06-01")
     cx.apply(store, old, new)
-    path = cs.curated_overlay_path(gov_store_copy, store.snapshot_id, new.curation)
+    path = cx.overlay_of(gov_store_copy, new.units)
     named = hashlib.sha256(path.read_bytes()).hexdigest()
     path.unlink()
     f, = stale_parts(gov_store_copy)
@@ -836,20 +836,22 @@ def files_read(path) -> dict[str, Path]:
             "tables": path / "tables" / snapshot / f"tables-{tables[:16]}.json",
             "table": path / "tables" / snapshot / to.load_manifest(path, tables).tables[0].file}
     return files if ids.curation is None else files | {
-        "curated overlay": cs.curated_overlay_path(path, snapshot, ids.curation),
+        "curated overlay": cx.overlay_of(path, ids.units),
         "curation HEAD": path / "curation" / "HEAD", "set": cs.set_path(path, ids.curation),
         "base": path / "curation" / "base.json", "journal": path / "curation" / "journal.json",
-        "token": path / "curation" / "MOVE"}
+        "token": path / "curation" / "MOVE", "decisions": path / "curation" / "decisions.jsonl",
+        "proposal": next(iter(sorted((path / "curation" / "proposals").iterdir())))}
 
 
 FILES = ["store HEAD", "snapshot", "tables HEAD", "tables", "table", "units HEAD", "units",
          "unit file", "graph HEAD", "graph", "shard", "active index", "index", "overlay",
-         "curated overlay", "curation HEAD", "set", "base", "journal", "token"]
+         "curated overlay", "curation HEAD", "set", "base", "journal", "token",
+         "decisions", "proposal"]
 FAULTS = ["missing", "empty", "truncated", "wrong shape", "other fields", "a directory"]
 # what a reader cannot tell from a store that is whole: a part that was never built, a file that is
-# only there during a move, a token of any bytes, and an overlay that the units in use do not name
+# only there during a move, and a token of any bytes
 WHOLE = {("graph HEAD", "missing"), ("active index", "missing"), ("journal", "missing"),
-         *(("token", f) for f in FAULTS if f != "a directory"), *(("overlay", f) for f in FAULTS)}
+         *(("token", f) for f in FAULTS if f != "a directory")}
 
 # files that are read only when another file is there
 READ_BY = {"graph": "graph HEAD", "shard": "graph HEAD", "index": "active index"}
@@ -885,7 +887,7 @@ def test_the_files_of_a_store_are_all_listed(gov_store_copy, monkeypatch):
     # of the unit, table and graph files one stands for all; a gov store reads one index
     kinds = {p.relative_to(gov_store_copy).parts[0] for p in read}
     assert kinds == {p.relative_to(gov_store_copy).parts[0] for p in files.values()}
-    listed = set(files.values()) - {files["journal"], files["overlay"]}
+    listed = set(files.values()) - {files["journal"]}
     assert listed <= read and {p.parent for p in read} <= {
         p.parent for p in files.values()} | {files["graph"].parent / "cross"}
 
@@ -968,7 +970,8 @@ def test_the_set_of_the_units_in_use_is_missing(gov_store_copy):
     assert found[gone].subject["of"] == "set"
     shutil.rmtree(path / "curation")
     assert {(f.subject["part"], f.subject["expected"], f.subject["found"])
-            for f in stale_parts(path)} == {gone, ("units", None, new.curation),
+            for f in stale_parts(path)} == {gone, ("decisions", new.curation, None),
+                                            ("units", None, new.curation),
                                             ("graph", None, new.curation)}
     with pytest.raises(StoreError, match="is missing"):
         load_audit_ctx(path, docs=None, as_of=cf.AS_OF)

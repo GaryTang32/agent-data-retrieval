@@ -507,8 +507,9 @@ def served(store_path: Path, snapshot: str) -> Ids:
     - `units`: the build in force when its manifest loads and is of `snapshot`, else None (units
       of an older snapshot are never the store's now).
     - `curation`: the decision set those units are of. Units of no set are served as derived
-      data, whatever set is in force; when no units can be served, the set in force for
-      `snapshot` still gives the applicability overlay.
+      data, whatever set is in force; when no units can be served, it is the set in force for
+      `snapshot`. The units name the validity dates of their set (`dates_of`), so without them
+      those of a set that ends a document are not known, and are refused.
     - `graph`: what `graph/HEAD` names, unchecked (`graph_head`).
 
     CurationStateError when the curation state is damaged, when the set in force does not load,
@@ -534,7 +535,16 @@ def served(store_path: Path, snapshot: str) -> Ids:
 def served_overlay(store_path: Path, snapshot: str) -> ap.Applicability | None:
     """The validity dates a call without a handle runs on: those of the decision set in force,
     else the derived ones; None when there are none (`served`, `applicability.load_overlay`)."""
-    return ap.load_overlay(store_path, snapshot, curation=served(store_path, snapshot).curation)
+    ids = served(store_path, snapshot)
+    return ap.load_overlay(store_path, snapshot, dates_of(store_path, ids), curation=ids.curation)
+
+
+def dates_of(store_path: Path, ids: Ids) -> str | None:
+    """The id of the applicability overlay of the decision set in `ids`, which the manifest of the
+    units in `ids` names; so one reading of the ids fixes the dates too. None without a set (the
+    snapshot has one derived overlay), or when the units do not load."""
+    m = None if ids.curation is None else units_manifest(store_path, ids.units)
+    return None if m is None else m.applicability
 
 
 def units_head(store_path: Path, snapshot: str) -> str | None:
@@ -672,7 +682,8 @@ def current(store_path: Path, snapshot: str, *, index=_UNSET, applicability=_UNS
     index_s = _valid(check_index, lambda: encode_index(index["fingerprint"],
                                                          index["system"], index["w"]))
     if applicability is _UNSET:
-        applicability = file_sha256(ap.overlay_file(store_path, snapshot, ids.curation))
+        applicability = file_sha256(ap.overlay_file(store_path, snapshot, ids.curation,
+                                                    dates_of(store_path, ids)))
     if index_s is None:  # no index (or a damaged record of it): no dedup overlay of its chunks
         dedup = None
     elif dedup is _UNSET:
@@ -774,7 +785,8 @@ def resolve(store_path: Path, handle: Handle | dict | None) -> Resolved:
         raise unavailable("curation")
     if handle.applicability is not None:
         try:
-            overlay = file_sha256(ap.overlay_file(store_path, snap, handle.curation))
+            overlay = file_sha256(ap.overlay_file(store_path, snap, handle.curation,
+                                                  handle.applicability))
         except CurationStateError:      # its set has one of its own, and it is gone
             overlay = None
         if overlay != handle.applicability:

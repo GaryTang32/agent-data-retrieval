@@ -20,7 +20,8 @@ candidate misses; the candidate becomes HEAD only when it has at most `max_flips
 - **A store with `curation/`** (Phase 6 spec §8): the candidate must be a build of the decision set
   in force for the store's snapshot, or of none when there is none (CurationStateError, HEAD
   unchanged), and HEAD moves by a joint move (`curation.state.move`), which refuses when the state
-  changed during the evaluation and takes the candidate's base into `curation/base.json`.
+  changed during the evaluation and takes the candidate's base into `curation/base.json`. When
+  `curation/` appears during the evaluation, the gate refuses too.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from adr_store.curation.state import gate_move, gate_start
+from adr_store.curation.state import gate_move, gate_start, still_without
 from adr_store.units.overlay import (
     UNITS_DIR,
     UnitsError,
@@ -141,6 +142,7 @@ def units_gate(store_path: Path, candidate: str, cases: list[UnitCase], max_flip
     if r.promoted:
         pin_promoted(store_path, candidate, emb)
         if start is None:
+            still_without(store_path)
             _set_units_head(store_path, candidate)
         else:
             gate_move(store_path, "units", candidate, cand.curation, start)

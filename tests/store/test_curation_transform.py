@@ -24,7 +24,7 @@ from adr_store.curation import state as st
 from adr_store.curation import transform as tr
 from adr_store.curation.model import CurationRef, DecisionSet, Proposal, Span, proposal_id
 from adr_store.curation.rules import conflict
-from adr_store.curation.state import Base, CurationStateError, Ids, curated_overlay_path, move
+from adr_store.curation.state import Base, CurationStateError, Ids, move
 from adr_store.graph.build import build_graph, graph_inputs, load_ctx
 from adr_store.records import canonical_json
 from adr_store.store import Store, StoreError
@@ -463,9 +463,10 @@ def test_set_end_writes_a_curated_overlay_and_leaves_the_derived_bytes(units_bui
     c = st.write_set(store.path, set_(p))
     assert orphans == [] and path.read_bytes() == before[str(path.relative_to(store.path))]
     assert {k: v for k, v in tree(store.path).items() if k in before} == before
-    file = curated_overlay_path(store.path, snap, c)
-    own = ap.load_overlay(store.path, snap, curation=c)
+    file = cx.overlay_of(store.path, units_id)
     m = load_units_manifest(store.path, units_id)
+    own = ap.load_overlay(store.path, snap, m.applicability, curation=c)
+    assert file.name == f"curated-{c[:16]}-{m.applicability[:16]}.json"
     assert m.applicability == own.overlay_id == hashlib.sha256(file.read_bytes()).hexdigest()
     derived = overlay_of(store)
     diff = {d: changed(derived.records[d].model_dump(mode="json"), e.model_dump(mode="json"))
@@ -516,16 +517,17 @@ def test_a_set_whose_ends_are_all_orphans_still_has_its_overlay(units_built):
     assert overlay == derived_of(store)
     assert [o.pid for o in orphans] == [proposal_id(p)] and "newer version" in orphans[0].reason
     units_id, orphans = tr.write_curated_units(store.path, base, set_(p))
-    c = st.write_set(store.path, set_(p))
-    assert len(orphans) == 1 and curated_overlay_path(store.path, snap, c).read_bytes() == (
+    st.write_set(store.path, set_(p))
+    assert len(orphans) == 1 and cx.overlay_of(store.path, units_id).read_bytes() == (
         ap.overlay_path(store.path, snap).read_bytes())
     assert load_units_manifest(store.path, units_id).units == load_units_manifest(
         store.path, base).units
     # a set that ends no document has none
     s = set_(aliases(store, named(base_units(store), DRAWBRIDGE)))
     assert tr.curate_overlay(derived_of(store), s, store) == (None, [])
-    tr.write_curated_units(store.path, base, s)
-    assert not curated_overlay_path(store.path, snap, st.write_set(store.path, s)).exists()
+    units_id, _ = tr.write_curated_units(store.path, base, s)
+    st.write_set(store.path, s)
+    assert not cx.overlay_of(store.path, units_id).exists()
 
 
 def test_a_missing_curated_overlay_is_refused_by_every_reader(units_built, layers_on):
@@ -535,13 +537,17 @@ def test_a_missing_curated_overlay_is_refused_by_every_reader(units_built, layer
     c = st.serving(store.path).curation
     t = uf.as_auditor(store)
     res = t.search("drawbridge")
-    file = curated_overlay_path(store.path, snap, c)
+    file = cx.overlay_of(store.path, units_id)
+    id_ = load_units_manifest(store.path, units_id).applicability
     data = file.read_bytes()
     file.unlink()
     with pytest.raises(CurationStateError, match="is missing"):
-        ap.overlay_file(store.path, snap, c)
+        ap.overlay_file(store.path, snap, c, id_)
     with pytest.raises(CurationStateError, match="is missing"):
-        ap.load_overlay(store.path, snap, curation=c)
+        ap.load_overlay(store.path, snap, id_, curation=c)
+    # without the id of its units it is not known which of the set's dates are meant
+    with pytest.raises(CurationStateError, match="no units in use say which"):
+        ap.overlay_file(store.path, snap, c)
     with pytest.raises(CurationStateError, match="is missing"):
         handles.served(store.path, snap)
     with pytest.raises(StoreError, match="is missing"):
@@ -574,7 +580,8 @@ def test_the_gate_refuses_units_without_their_curated_overlay(tmp_path):
     bid, _ = write_bindings(store.path, m.snapshot, units, m.tables_id, list(bindings),
                             known_draws=m.known_draws)
     assert load_enforcement(store.path, bid).envelopes[NEW].valid_to == date(2027, 2, 1)
-    curated_overlay_path(store.path, m.snapshot, st.write_set(store.path, s)).unlink()
+    st.write_set(store.path, s)
+    cx.overlay_of(store.path, units).unlink()
     with pytest.raises(StoreError, match="is missing"):
         load_enforcement(store.path, bid)
 
@@ -1186,8 +1193,12 @@ def test_graph_and_gate_refuse_another_overlay_than_the_units_name(units_built_w
     id_ = _bound_to(store, units_id)
     load_enforcement(store.path, id_)
     load_ctx(graph_inputs(store.path))
-    cx.curate_overlay(store.path, store.snapshot_id, st.write_set(store.path, set_(p)), NEW,
-                      valid_to="2029-01-01")
+    c = st.serving(store.path).curation
+    other = cx.curate_overlay(store.path, store.snapshot_id, c, NEW, valid_to="2029-01-01")
+    load_enforcement(store.path, id_)           # other dates of the set have a file of their own
+    load_ctx(graph_inputs(store.path))
+    cx.overlay_of(store.path, units_id).write_bytes(
+        st.curated_overlay_path(store.path, store.snapshot_id, c, other).read_bytes())
     for read in (lambda: load_enforcement(store.path, id_),
                  lambda: load_ctx(graph_inputs(store.path))):
         with pytest.raises(CurationStateError, match="were built with"):

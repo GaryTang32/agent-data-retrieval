@@ -216,16 +216,18 @@ def test_a_text_that_is_no_id_is_no_path(case, bad):
     with pytest.raises(CurationStateError, match="not a curation id"):
         load_set(case.s, bad)
     with pytest.raises(CurationStateError, match="not a curation id"):
-        curated_overlay_path(case.s, SNAP, bad)
+        curated_overlay_path(case.s, SNAP, bad, "b" * 64)
+    with pytest.raises(CurationStateError, match="not a curation id"):
+        curated_overlay_path(case.s, SNAP, "b" * 64, bad)
 
 
 def test_curated_overlay_path(case):
     cid = case.new.curation
-    assert curated_overlay_path(case.s, SNAP, cid) == (
-        case.s / "applicability" / SNAP / f"curated-{cid[:16]}.json")
+    assert curated_overlay_path(case.s, SNAP, cid, "b" * 64) == (
+        case.s / "applicability" / SNAP / f"curated-{cid[:16]}-{'b' * 16}.json")
     for bad in ("", "..", "a/b"):
         with pytest.raises(CurationStateError, match="snapshot"):
-            curated_overlay_path(case.s, bad, cid)
+            curated_overlay_path(case.s, bad, cid, "b" * 64)
 
 
 # -- moving ----------------------------------------------------------------------------------

@@ -137,7 +137,8 @@ def _register_curate(subparsers) -> None:
     p = command("apply", _apply, "put the approved proposals in force, as a steward: build the "
                                  "units and the graph with them, compare both with those from "
                                  "before any decision, and move to them; what was withdrawn is "
-                                 "taken back")
+                                 "taken back; after an ingest, build and promote units of the "
+                                 "new snapshot first, also to withdraw everything")
     p.add_argument("--units-gold", nargs="+", action="extend", default=[], type=Path,
                    metavar="DIR", help="golden sets of units, as `adr units gate --gold` (gov and "
                                        "bench need one)")
@@ -252,9 +253,14 @@ def _print_apply(r: ApplyResult, shown: list[Orphan], dry_run: bool) -> None:
     print(f"  was: {ids(r.before)}")
     for title, found in (("flip(s) of units", r.unit_flips),
                          ("flip(s) of the graph", r.graph_flips),
+                         ("flip(s) of the new graph of the base", r.base_graph_flips),
                          ("dev item(s) that lose their evidence", r.retrieval_lost)):
         print(f"  {len(found)} {title}"
               + (f": {', '.join(escaped(i) for i in found)}" if found else ""))
+    for c in r.checks:
+        print(f"  {c.name}: {c.cases} case(s), {c.base_hits} found on the base, "
+              f"{c.candidate_hits} with the decisions, {c.exempt} exempt; as of "
+              f"{c.as_of or 'the date of each case'}")
     print(f"  {len(r.orphans)} orphan(s), decisions that could not be applied")
     for o in shown:
         print(f"    {o.pid[:12]}  {escaped(o.reason)}")

@@ -1,6 +1,7 @@
 """A decision set applied to the units and the validity dates of a store (Phase 6 spec §8, L6).
 
-    <store>/applicability/<snapshot>/curated-<curation_id[:16]>.json   the curated validity dates
+    <store>/applicability/<snapshot>/curated-<curation_id[:16]>-<overlay_id[:16]>.json
+                                                                       the curated validity dates
     <store>/units/<snapshot>/...                                       curated unit files and
                                                                        their manifest
     <store>/curation/reports/<units_id[:16]>.json                      what could not be applied
@@ -499,19 +500,23 @@ def curated_dates(store_path: Path, base_units_id: str, s: DecisionSet
     derived = _derived(store_path, m)
     dates = None if derived is None else curate_overlay(
         derived, s, Store.open(store_path, m.snapshot))[0]
-    return None if dates is None else (
-        curated_overlay_path(store_path, m.snapshot, curation_id(s)), canonical_json(dates))
+    return None if dates is None else _overlay_place(store_path, curation_id(s), dates)
+
+
+def _overlay_place(store_path: Path, curation: str, overlay: ApplicabilityOverlay
+                   ) -> tuple[Path, bytes]:
+    data = canonical_json(overlay)
+    return curated_overlay_path(store_path, overlay.snapshot, curation, sha256_hex(data)), data
 
 
 def _write_overlay(store_path: Path, curation: str, overlay: ApplicabilityOverlay) -> str:
     """Write the curated overlay once; its id."""
-    path, data = curated_overlay_path(store_path, overlay.snapshot, curation), canonical_json(
-        overlay)
+    path, data = _overlay_place(store_path, curation, overlay)
     try:
         _write_once(path, data)
     except StoreError as e:
-        raise CurationStateError(f"{path} holds other dates than the decision set gives; it is not "
-                                 f"replaced") from e
+        raise CurationStateError(f"{path} is damaged: it does not hold the dates that its name is "
+                                 f"the id of; it is not replaced") from e
     return sha256_hex(data)
 
 

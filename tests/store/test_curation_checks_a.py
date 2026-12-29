@@ -465,7 +465,7 @@ def test_an_overlay_other_than_the_one_the_units_name_is_refused(fault, gov_stor
 def test_a_missing_curated_overlay_is_refused_by_name(gov_store_copy):
     store, old = Store.open(gov_store_copy), serving(gov_store_copy)
     new = cx.curate(store, old, cx.DOC_OPEN, "2026-06-01")
-    path = cx.curated_overlay_path(gov_store_copy, store.snapshot_id, new.curation)
+    path = cx.overlay_of(gov_store_copy, new.units)
     path.unlink()
     with pytest.raises(StoreError) as e:
         load_audit_ctx(gov_store_copy, docs=None, as_of=cf.AS_OF, ids=new)

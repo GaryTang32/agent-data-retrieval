@@ -109,7 +109,9 @@ def waive(f: cm.Finding, evidence: list[cm.Span] | None = None) -> cm.Proposal:
 def put_in_force(path: Path, proposals: list[cm.Proposal]) -> None:
     """A decision set in force, with the builds of the store as builds of it."""
     old = serving(path)
-    c = write_set(path, cm.DecisionSet(format_version="0.1", proposals=proposals))
+    set_ = cm.DecisionSet(format_version="0.1", proposals=proposals)
+    c = write_set(path, set_)
+    cx.decided(path, set_, "approve")
     snapshot, overlay = Store.open(path).snapshot_id, load_units_manifest(
         path, old.units).applicability
     for p in proposals:
@@ -474,7 +476,9 @@ def test_a_waiver_of_another_shape_hides_nothing(gov_store_copy, capsys):
     put_in_force(gov_store_copy, [p.model_copy(update={"target": t}) for t in (
         {}, {"finding_id": [before.findings[0].finding_id]}, {"finding_id": None})])
     after = report(capsys, gov_store_copy)
-    assert after.waived == [] and after.findings == before.findings
+    # such a proposal cannot be read as a proposal either, which is a finding of its own
+    assert after.waived == [] and before.findings == [
+        f for f in after.findings if f.subject.get("part") != "decisions"]
 
 
 def test_waivers_of_another_snapshot_are_not_in_force(gov_store_copy, capsys):

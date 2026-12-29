@@ -131,7 +131,7 @@ def _read_proposals(store_path: Path) -> dict[str, Proposal]:
     return out
 
 
-def _read_log(store_path: Path) -> list[Decision]:
+def read_log(store_path: Path) -> list[Decision]:
     """The decisions, one per line. A last line without its newline is what a stop left of a
     decision that was never reported as made: it is none, and the next writer cuts it off. Any
     other line that is no decision is refused with its number."""
@@ -143,7 +143,7 @@ def _read_log(store_path: Path) -> list[Decision]:
 def all_entries(store_path: Path) -> list[Entry]:
     """Every proposal of the store with its status, the oldest first, whoever may see it."""
     # the log first: a proposal is written before any decision on it
-    log = _read_log(store_path)
+    log = read_log(store_path)
     proposals = _read_proposals(store_path)
     status: dict[str, Status] = dict.fromkeys(proposals, "open")
     made: dict[str, list[Decision]] = {pid: [] for pid in proposals}

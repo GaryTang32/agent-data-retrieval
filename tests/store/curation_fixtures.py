@@ -35,6 +35,7 @@ from adr_eval.corpora.gov import ecfr_url, fr_document_url
 from adr_eval.llm import CachedStubClient
 from adr_eval.probes.curation_faults import scratch_copy
 from adr_store import applicability as ap
+from adr_store.applicability import family_of
 from adr_store.curation import model as cm
 from adr_store.curation.state import Base, Ids, curated_overlay_path, move, report_path, write_set
 from adr_store.graph.overlay import _manifest_bytes, load_graph_manifest
@@ -43,6 +44,7 @@ from adr_store.store import Store, write_atomic
 from adr_store.tables.build import build_tables
 from adr_store.tables.gate import gate
 from adr_store.units.build import build_units
+from adr_store.units.ecfr import provisions
 from adr_store.units.gate import units_gate
 from adr_store.units.overlay import load_units_manifest, write_units_manifest
 from tests.store import graph_fixtures as gf
@@ -64,8 +66,15 @@ def curate_overlay(path: Path, snapshot: str, curation: str, doc_id: str, **chan
     data = o.model_dump(mode="json")
     data["records"][doc_id] |= changes
     raw = canonical_json(ap.ApplicabilityOverlay.model_validate(data))
-    curated_overlay_path(path, snapshot, curation).write_bytes(raw)
-    return hashlib.sha256(raw).hexdigest()
+    id_ = hashlib.sha256(raw).hexdigest()
+    curated_overlay_path(path, snapshot, curation, id_).write_bytes(raw)
+    return id_
+
+
+def overlay_of(path: Path, units: str) -> Path:
+    """The file of the curated overlay that the units build `units` names."""
+    m = load_units_manifest(path, units)
+    return curated_overlay_path(path, m.snapshot, m.curation.id, m.applicability)
 
 
 def curate_units(path: Path, units: str, curation: str, applicability: str | None) -> str:
@@ -90,9 +99,28 @@ def curate_graph(path: Path, graph: str, units: str, curation: str | None) -> st
     return graph_id
 
 
+def decided(path: Path, set_: cm.DecisionSet, *actions: str) -> None:
+    """Write the proposals of `set_` and a line per action on each into the decision log, as if a
+    steward had done so: without them the log has lost the decisions of the set. A proposal that was
+    decided already stays as it is."""
+    folder = path / "curation" / "proposals"
+    folder.mkdir(parents=True, exist_ok=True)
+    file = path / "curation" / "decisions.jsonl"
+    known = file.read_text() if file.exists() else ""
+    with open(file, "ab") as log:
+        for p in [p for p in set_.proposals if cm.proposal_id(p) not in known]:
+            (folder / f"{cm.proposal_id(p)}.json").write_bytes(cm.canonical(p))
+            for action in actions:
+                log.write(cm.canonical(cm.Decision(
+                    proposal_id=cm.proposal_id(p), action=action, steward="user:ann", note="",
+                    decided_at="2026-12-28T11:00:00Z", self_approved=False)))
+
+
 def curate(store: Store, old: Ids, doc_id: str, end: str = "2026-02-01") -> Ids:
-    """Write a set that ends `doc_id` on `end`, its overlay and its builds; no HEAD moves."""
+    """Write a set that ends `doc_id` on `end`, its decisions, its overlay and its builds; no HEAD
+    moves."""
     c = write_set(store.path, end_set(doc_id, end))
+    decided(store.path, end_set(doc_id, end), "approve")
     overlay = curate_overlay(store.path, store.snapshot_id, c, doc_id, valid_to=end)
     units = curate_units(store.path, old.units, c, overlay)
     return Ids(c, units, None if old.graph is None else
@@ -101,6 +129,36 @@ def curate(store: Store, old: Ids, doc_id: str, end: str = "2026-02-01") -> Ids:
 
 def apply(store: Store, old: Ids, new: Ids) -> None:
     move(store.path, new, Base(store.snapshot_id, old.units, old.graph))
+
+
+def _item(store: Store, corpus: str, doc_id: str, start: int, end: int, question: str, **own):
+    return own | {
+        "id": f"{corpus}-001", "corpus": corpus, "snapshot": store.snapshot_id,
+        "question": question, "evidence": [{
+            "doc_id": doc_id, "char_start": start, "char_end": end,
+            "quote": store.text(doc_id)[start:end]}],
+        "split": "dev", "status": "auto_verified",
+        "provenance": {"model": "m", "prompt_hash": "p", "seed": 1,
+                       "created": "2026-12-28T00:00:00Z"}}
+
+
+def unit_gold(path: Path, corpus: str) -> dict[str, dict]:
+    """By case set, a gold item that the units of the audited store of `corpus` answer; for one
+    who sees every document, as the gate asks (`acl.sync`)."""
+    store = Store.open(path)
+    if corpus == "bench":
+        doc_id = next(d for d in store.doc_ids()
+                      if "failover runbook" in store.text(d)[:200].lower())
+        return {"bench-procedures": _item(store, "bench-procedures", doc_id, 0, 40,
+                                          "inference gateway failover runbook", gold=doc_id)}
+    rule = next(p for p in provisions(store, DOC_NEW) if p.provision_id == "33 CFR 117.31(a)")
+    irm = next(d for d in store.doc_ids() if family_of(store.source(d).uri) == "irm")
+    return {
+        "gov-rules": _item(store, "gov-rules", DOC_NEW, rule.start, rule.end, rule.text,
+                           part="33 CFR 117", as_of=None, gold_rules=[rule.provision_id],
+                           closure_rules=[], closure_evidence=[]),
+        "gov-procedures": _item(store, "gov-procedures", irm, 0, 40, "missing refund research",
+                                gold="IRM 21.4.1.3.1")}
 
 
 # -- stores to audit -----------------------------------------------------------------------------

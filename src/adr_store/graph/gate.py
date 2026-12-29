@@ -30,7 +30,8 @@ cases are never run.
   and rename). Like the tables and units gates, the gate takes no lock.
 - **A store with `curation/`** (Phase 6 spec §8): as in the units gate, the candidate must be a
   build of the decision set in force, or of none (CurationStateError), and HEAD moves by a joint
-  move under its lock (`curation.state.move`).
+  move under its lock (`curation.state.move`); it refuses too when `curation/` appears during the
+  evaluation.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from typing import TYPE_CHECKING
 
 from adr_store import handles
 from adr_store.curation.model import set_of
-from adr_store.curation.state import Ids, gate_move, gate_start
+from adr_store.curation.state import Ids, gate_move, gate_start, still_without
 from adr_store.graph.model import GraphError
 from adr_store.graph.overlay import (
     CODE_VERSION,
@@ -179,7 +180,8 @@ def _check_fits(candidate: str, cand: GraphManifest, units: str | None, cases: l
 
 
 def _evaluate(store_path: Path, candidate: str, cand: GraphManifest, against: str | None,
-              cases: list[GraphCase], max_flips: int) -> GraphGateResult:
+              cases: list[GraphCase], max_flips: int, exact: dict[str, set[str]] | None = None
+              ) -> GraphGateResult:
     if against == candidate or against is None:         # itself, or the first: no comparison
         return GraphGateResult(True, (), (), against, against)
     dev = sorted((c for c in cases if c.item.split == "dev"), key=lambda c: c.item_id)
@@ -197,21 +199,25 @@ def _evaluate(store_path: Path, candidate: str, cand: GraphManifest, against: st
         raise GraphError(f"{e}; graph/HEAD is unchanged") from e
     exact_new = {c.item_id for c in dev if _exact(on_new, c.item)}
     exact_old = {c.item_id for c in dev if _exact(on_old, c.item)}
+    if exact is not None:
+        exact |= {against: exact_old, candidate: exact_new}
     flips = tuple(sorted(exact_old - exact_new))
     return GraphGateResult(len(flips) <= max_flips, flips, tuple(sorted(exact_new - exact_old)),
                            against, against)
 
 
 def evaluate_graph(store_path: Path, candidate: str, against: str | None, cases: list[GraphCase],
-                   max_flips: int = 0, *, units_id: str) -> GraphGateResult:
+                   max_flips: int = 0, *, units_id: str,
+                   exact: dict[str, set[str]] | None = None) -> GraphGateResult:
     """Evaluate `candidate`, a graph of the units `units_id`, against the build `against` (None:
     no comparison) on the dev cases of `cases` as `graph_gate` does against HEAD, and move
     nothing: `promoted` says that it has at most `max_flips` flips, and both `head_before` and
-    `head_after` are `against`."""
+    `head_after` are `against`. `exact`, when given, gets for each of the two builds the ids of the
+    cases that are exact on it."""
     store_path = Path(store_path)
     cand = _checked(store_path, candidate, cases, max_flips)
     _check_fits(candidate, cand, units_id, cases)
-    return _evaluate(store_path, candidate, cand, against, cases, max_flips)
+    return _evaluate(store_path, candidate, cand, against, cases, max_flips, exact)
 
 
 def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_flips: int = 0
@@ -231,6 +237,7 @@ def graph_gate(store_path: Path, candidate: str, cases: list[GraphCase], max_fli
     r = _evaluate(store_path, candidate, cand, head, cases, max_flips)
     if r.promoted and head != candidate:
         if start is None:
+            still_without(store_path)
             _set_graph_head(store_path, candidate)
         else:
             gate_move(store_path, "graph", candidate, cand.curation, start)

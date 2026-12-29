@@ -263,8 +263,10 @@ def overlay_place(store_path: Path, m: UnitsManifest) -> tuple[Path, str]:
     """Where the applicability overlay of a units build belongs, and the command that writes it:
     only a set that ends a document has an overlay of its own."""
     curation = set_of(m)
-    if curation is not None and ends_documents(store_path, curation):
-        return curated_overlay_path(store_path, m.snapshot, curation), "adr curate apply"
+    if curation is not None and m.applicability is not None and ends_documents(
+            store_path, curation):
+        return curated_overlay_path(store_path, m.snapshot, curation, m.applicability), (
+            "adr curate apply")
     return ap.overlay_path(store_path, m.snapshot), "adr applicability derive"
 
 
