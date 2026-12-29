@@ -234,12 +234,16 @@ units and graph builds that pass the gates for the new snapshot become the base.
 `adr curate apply` does the following:
 1. Writes the decision set.
 2. If it holds a `set_end`, writes a curated applicability overlay beside the derived one, named by
-   the `curation_id`. The derived file does not change.
+   the `curation_id` and the overlay's own hash, so that other dates for the same set are another
+   file. The derived file does not change.
 3. Builds candidate units, then a candidate graph on those units, applying the decisions in a fixed
    order: validity, references, aliases, fields, added units, retirements, reviews. Tables are not
    touched.
 4. **Evaluates** both candidates against the base with 0 flips allowed, and runs the retrieval
-   check (A4). Nothing has moved yet.
+   check (A4). Nothing has moved yet. The gold given must cover every case set of the corpus and
+   hit something on the base; a base graph that this step had to derive is itself compared with
+   the graph in use. It also refuses when the decision log no longer holds a decision for every
+   proposal in force.
 5. **Moves** `curation/HEAD`, `units/HEAD` and `graph/HEAD` together. A journal written first names
    the old and new ids. While it exists, read tools serve the old ids, and the next command
    finishes or undoes the move.
