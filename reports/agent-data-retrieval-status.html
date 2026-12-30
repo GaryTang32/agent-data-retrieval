@@ -1,4 +1,10 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Agent Data Retrieval Status</title>
+<meta name="claude:search" content="A review and status page for the agent-data-retrieval toolkit, which lets AI agents retrieve evidence from documents repeatably. It starts with the whole project end to end: objective, logic, implementation, tests, results, adoption and what is left. Detailed results for each phase follow. White report layout with a side panel, tables and a flow diagram. Also called a project brief, status report or technical review.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -397,11 +403,21 @@
   </div>
   <ol class="sn-list" id="sn-list">
     <li class="sn-part sn-p0" data-name="Overview"><a href="#top"><svg class="ic sn-ic" aria-hidden="true"><use href="#i-home"/></svg><span>Overview</span></a></li>
-    <li class="sn-part sn-p1" data-name="01 Objective and plan"><a href="#fd"><svg class="ic sn-ic" aria-hidden="true"><use href="#i-target"/></svg><span><b>01</b> Objective and plan</span></a>
+    <li class="sn-part sn-p5" data-name="00 Review"><a href="#rv"><svg class="ic sn-ic" aria-hidden="true"><use href="#i-audit"/></svg><span><b>00</b> Review</span></a>
       <ol>
-        <li><a href="#fd-goal"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg><span><i>1.1</i> Objective</span></a></li>
-        <li><a href="#fd-road"><svg class="ic" aria-hidden="true"><use href="#i-route"/></svg><span><i>1.2</i> Roadmap</span></a></li>
-        <li><a href="#fd-path"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg><span><i>1.3</i> Phase 0 step by step</span></a></li>
+        <li><a href="#fd-goal"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg><span><i>0.1</i> Objective</span></a></li>
+        <li><a href="#rv-logic"><svg class="ic" aria-hidden="true"><use href="#i-route"/></svg><span><i>0.2</i> End-to-end logic</span></a></li>
+        <li><a href="#rv-impl"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg><span><i>0.3</i> Implementation</span></a></li>
+        <li><a href="#rv-tests"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span><i>0.4</i> Tests</span></a></li>
+        <li><a href="#rv-results"><svg class="ic" aria-hidden="true"><use href="#i-gauge"/></svg><span><i>0.5</i> Results</span></a></li>
+        <li><a href="#rv-adopt"><svg class="ic" aria-hidden="true"><use href="#i-terminal"/></svg><span><i>0.6</i> Adoption</span></a></li>
+        <li><a href="#rv-left"><svg class="ic" aria-hidden="true"><use href="#i-flag"/></svg><span><i>0.7</i> What is left</span></a></li>
+      </ol>
+    </li>
+    <li class="sn-part sn-p1" data-name="01 Plan"><a href="#fd"><svg class="ic sn-ic" aria-hidden="true"><use href="#i-target"/></svg><span><b>01</b> Plan</span></a>
+      <ol>
+        <li><a href="#fd-road"><svg class="ic" aria-hidden="true"><use href="#i-route"/></svg><span><i>1.1</i> Roadmap</span></a></li>
+        <li><a href="#fd-path"><svg class="ic" aria-hidden="true"><use href="#i-list"/></svg><span><i>1.2</i> Phase 0 step by step</span></a></li>
       </ol>
     </li>
     <li class="sn-part sn-p2" data-name="02 Done"><a href="#rs"><svg class="ic sn-ic" aria-hidden="true"><use href="#i-check"/></svg><span><b>02</b> Done</span></a>
@@ -415,6 +431,10 @@
         <li><a href="#rs-phase1"><svg class="ic" aria-hidden="true"><use href="#i-layers"/></svg><span><i>2.7</i> Phase 1: evidence store</span></a></li>
         <li><a href="#rs-phase2"><svg class="ic" aria-hidden="true"><use href="#i-shield"/></svg><span><i>2.8</i> Phase 2: permissions and applicability</span></a></li>
         <li><a href="#rs-phase3"><svg class="ic" aria-hidden="true"><use href="#i-db"/></svg><span><i>2.9</i> Phase 3: typed database</span></a></li>
+        <li><a href="#rs-rebuild"><svg class="ic" aria-hidden="true"><use href="#i-box"/></svg><span><i>2.10</i> Rebuild after the container change</span></a></li>
+        <li><a href="#rs-phase4a"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg><span><i>2.11</i> Phase 4A: knowledge units measured</span></a></li>
+        <li><a href="#rs-phase5a"><svg class="ic" aria-hidden="true"><use href="#i-route"/></svg><span><i>2.12</i> Phase 5A: graph and navigation measured</span></a></li>
+        <li><a href="#rs-phase6a"><svg class="ic" aria-hidden="true"><use href="#i-audit"/></svg><span><i>2.13</i> Phase 6A: audit and repair measured</span></a></li>
       </ol>
     </li>
     <li class="sn-part sn-p3" data-name="03 Pending"><a href="#td"><svg class="ic sn-ic" aria-hidden="true"><use href="#i-flag"/></svg><span><b>03</b> Pending</span></a>
@@ -440,53 +460,64 @@
   <!-- =================== HEADER =================== -->
   <header id="top">
     <div class="hero">
-      <p class="eyebrow">Project status · 21 November 2026</p>
+      <p class="eyebrow">Project status · 30 December 2026</p>
       <h1>Agent Data Retrieval Status</h1>
-      <p class="dek">What the repository is for, the plan, what is done, what is pending, and the purpose of every step so far.</p>
-      <p class="hero-meta"><span>garytang32/agent-data-retrieval</span><span>Branch claude/magical-lamport-n94rs3</span><span>Phase 0 merged</span><span>Phase 1 merged (#6)</span><span>Phase 2 merged (#7): 16 of 16 criteria pass</span><span>Phase 3 merged (#8): 13 of 15 criteria pass (Q2 and E1 fail)</span><span>Phase 4 in design</span><span>Baseline stays the reference</span><span>Metric definitions version 2</span><span>CI green on Python 3.12 and 3.13</span><span>All work pushed</span></p>
+      <p class="dek">What the toolkit is for, how it works from document to answer, how it was tested, what the results support, and how to adopt it.</p>
+      <p class="hero-meta"><span>garytang32/agent-data-retrieval</span><span>main at 5864f3d</span><span>Work in progress</span><span>Read Part 0 first; Parts 1 to 4 hold the detail</span></p>
     </div>
     <div class="brief">
       <span class="k"><svg class="ic" aria-hidden="true"><use href="#i-brief"/></svg>Key points</span>
       <ul class="plain">
-        <li><strong>The repository is still work in progress.</strong> Phase 0, the evaluation harness and its baseline, is merged. Phase 1, the evidence store, is merged to <code>main</code> (#6). Phase 2, permissions and applicability, is merged too (#7). Phase 3, the typed database, is merged too (#8), with its two failed criteria stated. Phase 4, knowledge units, is being designed; Phases 5–6 are not started.</li>
-        <li><strong>Phase 3: 13 of 15 exit criteria pass; Q2 and E1 fail</strong> (<a href="#rs-phase3">section 2.9</a>). Every table rebuilds byte for byte from the cache with zero model calls, every stored value re-slices to its quote and names its spec, and every run and probe set repeats exactly.</li>
-        <li><strong>Counting questions: exact, but by construction.</strong> On the frozen count questions the metadata tables score gov 27 of 27 and research 26 of 27, against the baseline's 2 and 16 (McNemar p 6&times;10<sup>-8</sup> on gov), with no model call. The queries were the baseline's own, so this mainly shows the tables reproduce the gold semantics.</li>
-        <li><strong>New drawbridge questions: Q2 fails on accuracy.</strong> On 97 test questions over facts extracted from 33 CFR 117, the tables score 0.680, below the 0.80 bar, though far above the baseline's 0.237 (+0.443 [+0.330, +0.557], so the margin passes). In 26 of the 31 misses the query was right and the two extraction passes disagree on the value; which pass is right is not known. Extraction grounding (E1) is 99.1% overall but below 95% on two columns: <code>seasonal</code> 94.6% and <code>closed_periods</code> 89.9%.</li>
-        <li><strong>No leak through the tables.</strong> 700 table leak probes, 60 of them re-run through MCP on each build, found no leak; <code>query_table</code> and <code>sql</code> equal an allowed-only store in 1,500 of 1,500 calls; 120 of 120 SQL attacks per corpus were refused or bounded. 3B used 1,411 of the 1,500 model calls the user approved.</li>
-        <li><strong>Phase 2 passes all 16 of its exit criteria</strong>, with every threshold fixed before any result (<a href="#rs-phase2">section 2.8</a>). It adds applicability filters, permissions, tools as data and an MCP server, and makes no model calls.</li>
-        <li><strong>Dated questions are served much better.</strong> Searching gov as of the question's date lifts nDCG@10 on the 34 dated test questions from 0.567 to 0.820; default search shows no superseded version, where Phase 1 filled 52.9% of gov top-10 slots with them.</li>
-        <li><strong>No leak.</strong> 1,403 leak and fail-closed probes over the five tools through the Python API, and 300 of the leak probes re-run through the MCP server, found no leak and no content under a broken ACL. Filtering equals an index of the caller's documents alone in 12,000 of 12,000 checks.</li>
-        <li><strong>Tools as data.</strong> 14,059 real tool records; loading the top 10 takes 99.8% fewer tokens than the catalog, and tool search is at least as complete as BM25, by a thin margin (lower bound +0.002).</li>
-        <li><strong>Everything repeats exactly.</strong> Every configuration, tool system and probe set gave identical results when run again in fresh processes, and matched the runs recorded in its own task.</li>
-        <li><strong>Phase 1 still stands as measured.</strong> As a retriever it is level with the baseline, which stays the reference for answers; Phase 2 builds on its store and tools.</li>
+        <li><strong>Purpose:</strong> give an agent the same, best-supported evidence for the same question every time, and show where it came from.</li>
+        <li><strong>State:</strong> Phases 0 to 3 and Phase 6A are finished. Phases 4 and 5 are built, each with one part not run. All of it is on <code>main</code>.</li>
+        <li><strong>What holds up:</strong> exact citations, the right version for a date, access limits with no leak found, repeatable results, procedure lookup, and repairs that only a person can approve.</li>
+        <li><strong>What doesn’t:</strong> search is no better than a simple baseline, rule lookup and two extracted columns miss their bars, and all five graph and navigation layers lost and are off.</li>
+        <li><strong>Adoption:</strong> ready for a trial on your own files (<a href="#rv-adopt">section 0.6</a>), not for production. Access was tested only with made-up users, and there is no sign-in.</li>
+        <li><strong>Left:</strong> four parts (<a href="#rv-left">section 0.7</a>). The next one to build is the exporters, about a third to half the size of Phase 6A.</li>
       </ul>
-      <p class="rec"><strong>Next:</strong> design and build Phase 4, knowledge units, on the merged Phase 2 and Phase 3 base. The open items, Phase 3's included, carry forward (<a href="#td-next">section 3.2</a>).</p>
+      <p class="rec"><strong>Next:</strong> design Phase 6B, the exporters. Decisions about model calls for Phases 4 and 5 also remain. For Phase 4: First, restore the lost model replies from a backup, or approve about 1,071 calls to redo gov's drawbridge extraction; redone replies would give new ids. Second, approve Phase 4's 4B run (980 calls). Then write up the results (<a href="#td-next">section 3.2</a>).</p>
     </div>
 
     <div class="stats six" aria-label="Project status in numbers">
-      <div class="stat"><span class="num">2,533</span><span class="lbl">Automated tests, all passing with warnings as errors</span></div>
-      <div class="stat"><span class="num">1,300</span><span class="lbl">Verified golden questions across three corpora</span></div>
+      <div class="stat"><span class="num">6,717</span><span class="lbl">Automated tests passing in CI (4 skipped)</span></div>
+      <div class="stat"><span class="num">1,300</span><span class="lbl">Golden questions across three corpora, checked by code, not by people</span></div>
       <div class="stat"><span class="num">2,425</span><span class="lbl">Documents in the evidence store, all round-tripping losslessly</span></div>
       <div class="stat"><span class="num">0 of 1,403</span><span class="lbl">Leak and fail-closed probes that leaked or returned content (Phase 2)</span></div>
       <div class="stat"><span class="num">99.8%</span><span class="lbl">Less tool context than loading the 14,059-tool catalog (target: at least 80%)</span></div>
-      <div class="stat"><span class="num">13 of 15</span><span class="lbl">Phase 3 exit criteria passed (Q2 and E1 fail); Phase 2 passed 16 of 16</span></div>
+      <div class="stat"><span class="num">26 of 26</span><span class="lbl">Real faults in the federal store decided by its owner and applied</span></div>
     </div>
+
+    <nav class="toc" aria-label="Review contents" style="grid-template-columns:minmax(0,1fr)">
+      <div>
+        <span class="part"><svg class="ic" aria-hidden="true"><use href="#i-audit"/></svg>Part 0 · Review</span>
+        <a class="ttl" href="#rv">The whole project, end to end</a>
+        <span class="gist">Start here</span>
+        <ol style="display:flex;flex-wrap:wrap;gap:2px 26px">
+          <li><span>0.1</span><a href="#fd-goal">Objective</a></li>
+          <li><span>0.2</span><a href="#rv-logic">End-to-end logic</a></li>
+          <li><span>0.3</span><a href="#rv-impl">Implementation</a></li>
+          <li><span>0.4</span><a href="#rv-tests">Tests</a></li>
+          <li><span>0.5</span><a href="#rv-results">Results</a></li>
+          <li><span>0.6</span><a href="#rv-adopt">Adoption</a></li>
+          <li><span>0.7</span><a href="#rv-left">What is left</a></li>
+        </ol>
+      </div>
+    </nav>
 
     <nav class="toc" aria-label="Contents">
       <div>
         <span class="part"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg>Part 1 · Plan</span>
-        <a class="ttl" href="#fd">Objective and plan</a>
-        <span class="gist">The three goals, the roadmap and the Phase 0 path</span>
+        <a class="ttl" href="#fd">Plan</a>
+        <span class="gist">The roadmap and the Phase 0 path</span>
         <ol>
-          <li><span>1.1</span><a href="#fd-goal">Objective</a></li>
-          <li><span>1.2</span><a href="#fd-road">Roadmap and phase purposes</a></li>
-          <li><span>1.3</span><a href="#fd-path">Phase 0 step by step</a></li>
+          <li><span>1.1</span><a href="#fd-road">Roadmap and phase purposes</a></li>
+          <li><span>1.2</span><a href="#fd-path">Phase 0 step by step</a></li>
         </ol>
       </div>
       <div>
         <span class="part"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>Part 2 · Done</span>
         <a class="ttl" href="#rs">What is done</a>
-        <span class="gist">Each finished step with its purpose, the baseline, and the Phase 1, 2 and 3 results</span>
+        <span class="gist">Each finished step with its purpose, the baseline, and the Phase 1, 2, 3, 4A, 5A and 6A results</span>
         <ol>
           <li><span>2.1</span><a href="#rs-research">Research and design</a></li>
           <li><span>2.2</span><a href="#rs-harness">Evaluation harness</a></li>
@@ -497,6 +528,10 @@
           <li><span>2.7</span><a href="#rs-phase1">Phase 1: evidence store</a></li>
           <li><span>2.8</span><a href="#rs-phase2">Phase 2: permissions and applicability</a></li>
           <li><span>2.9</span><a href="#rs-phase3">Phase 3: typed database</a></li>
+          <li><span>2.10</span><a href="#rs-rebuild">Rebuild after the container change</a></li>
+          <li><span>2.11</span><a href="#rs-phase4a">Phase 4A: knowledge units measured</a></li>
+          <li><span>2.12</span><a href="#rs-phase5a">Phase 5A: graph and navigation measured</a></li>
+          <li><span>2.13</span><a href="#rs-phase6a">Phase 6A: audit and repair measured</a></li>
         </ol>
       </div>
       <div>
@@ -523,15 +558,15 @@
     </nav>
   </header>
 
-  <!-- =================== PART 1: OBJECTIVE AND PLAN =================== -->
-  <div class="banner" id="fd" data-pn="01">
-    <span class="tag"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg>Part 1 · Objective and plan</span>
-    <h2>One toolkit, three goals, seven gated phases</h2>
-    <div class="meta"><span>Build what is hard to retrofit first</span><span>A phase is done only when its exit criteria pass in CI</span></div>
+  <!-- =================== PART 0: REVIEW =================== -->
+  <div class="banner" id="rv" data-pn="00">
+    <span class="tag"><svg class="ic" aria-hidden="true"><use href="#i-audit"/></svg>Part 0 · Review</span>
+    <h2>The whole project, end to end</h2>
+    <div class="meta"><span>Objective</span><span>Logic</span><span>Implementation</span><span>Tests</span><span>Results</span><span>Adoption</span><span>What is left</span></div>
   </div>
 
   <section id="fd-goal" aria-labelledby="h-fd1">
-    <h3 id="h-fd1"><svg class="ic hic" aria-hidden="true"><use href="#i-target"/></svg><span class="no">1.1</span>Objective</h3>
+    <h3 id="h-fd1"><svg class="ic hic" aria-hidden="true"><use href="#i-target"/></svg><span class="no">0.1</span>Objective</h3>
     <p class="lead-in">An agent that answers a question about a rule, a procedure or an obscure fact should get the same, best-supported evidence every time, and be able to show where it came from.</p>
     <div class="tiles">
       <div><span class="tk">G1 · Compile</span><strong>Raw documents into data products</strong><p>From documents in any form, build what makes later search work: evidence with hashes and character spans, typed tables, typed relations, searchable knowledge units (rules, procedures, concepts) and tool records.</p></div>
@@ -547,10 +582,233 @@
         </tbody>
       </table>
     </div>
+    <p class="note"><strong>Where each goal stands.</strong> G1 is built. G3 is built and measured. G2 is the thin one: the agent that calls the tools chooses the tool, the filters and the date. The step that turns a question into such a query exists only inside the evaluation harness, not as a tool of the toolkit.</p>
   </section>
 
+  <section id="rv-logic" aria-labelledby="h-rv-logic">
+    <h3 id="h-rv-logic"><svg class="ic hic" aria-hidden="true"><use href="#i-route"/></svg><span class="no">0.2</span>End-to-end logic</h3>
+    <p class="lead-in">Three flows share one store. Each result names the exact version of everything it came from, so the same call on the same version gives the same answer.</p>
+    <div class="diagram" tabindex="0" role="region" aria-label="End-to-end flow, scrolls sideways"><svg class="dg" viewBox="0 0 960 350" role="img" aria-label="Three flows: documents are built into versioned products; a question passes an access check, a version filter and ranking before a cited result returns; a fault is repaired only after a person approves it." style="min-width:860px;width:100%;height:auto"><defs><marker id="rv-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#556074"/></marker></defs><text class="lane-t" x="16" y="18">BUILD, ONCE PER CHANGE</text><rect class="nb" x="16" y="30" width="165" height="64" rx="3"/><text class="n-name" x="98.5" y="52" text-anchor="middle">Documents</text><text class="n-sub" x="98.5" y="69" text-anchor="middle">md, html, pdf,</text><text class="n-sub" x="98.5" y="83" text-anchor="middle">xml, json, csv</text><path class="ar" d="M183 62 H203" marker-end="url(#rv-a)"/><rect class="nb-focal" x="207" y="30" width="165" height="64" rx="3"/><text class="n-name" x="289.5" y="52" text-anchor="middle">Evidence store</text><text class="n-sub" x="289.5" y="69" text-anchor="middle">text + spans,</text><text class="n-sub" x="289.5" y="83" text-anchor="middle">one snapshot id</text><path class="ar" d="M374 62 H394" marker-end="url(#rv-a)"/><rect class="nb-check" x="398" y="30" width="165" height="64" rx="3"/><text class="n-name" x="480.5" y="52" text-anchor="middle">Versions, access</text><text class="n-sub" x="480.5" y="69" text-anchor="middle">dates in force,</text><text class="n-sub" x="480.5" y="83" text-anchor="middle">who may see it</text><path class="ar" d="M565 62 H585" marker-end="url(#rv-a)"/><rect class="nb-check" x="589" y="30" width="165" height="64" rx="3"/><text class="n-name" x="671.5" y="52" text-anchor="middle">Index, tables, units</text><text class="n-sub" x="671.5" y="69" text-anchor="middle">built by code;</text><text class="n-sub" x="671.5" y="83" text-anchor="middle">ids from content</text><path class="ar" d="M756 62 H776" marker-end="url(#rv-a)"/><rect class="nb-dash" x="780" y="30" width="165" height="64" rx="3"/><text class="n-name" x="862.5" y="52" text-anchor="middle">Graph, tree, pages</text><text class="n-sub" x="862.5" y="69" text-anchor="middle">built, switched off:</text><text class="n-sub" x="862.5" y="83" text-anchor="middle">lost their tests</text><text class="lane-t" x="16" y="134">ASK, EVERY CALL</text><rect class="nb" x="16" y="146" width="133" height="64" rx="3"/><text class="n-name" x="82.5" y="168" text-anchor="middle">Agent</text><text class="n-sub" x="82.5" y="185" text-anchor="middle">picks a tool,</text><text class="n-sub" x="82.5" y="199" text-anchor="middle">filters, a date</text><path class="ar" d="M151 178 H171" marker-end="url(#rv-a)"/><rect class="nb" x="175" y="146" width="133" height="64" rx="3"/><text class="n-name" x="241.5" y="168" text-anchor="middle">MCP server</text><text class="n-sub" x="241.5" y="185" text-anchor="middle">one caller</text><text class="n-sub" x="241.5" y="199" text-anchor="middle">per process</text><path class="ar" d="M310 178 H330" marker-end="url(#rv-a)"/><rect class="nb-focal" x="334" y="146" width="133" height="64" rx="3"/><text class="n-name" x="400.5" y="168" text-anchor="middle">Access check</text><text class="n-sub" x="400.5" y="185" text-anchor="middle">hidden equals</text><text class="n-sub" x="400.5" y="199" text-anchor="middle">missing</text><path class="ar" d="M469 178 H489" marker-end="url(#rv-a)"/><rect class="nb" x="493" y="146" width="133" height="64" rx="3"/><text class="n-name" x="559.5" y="168" text-anchor="middle">In force?</text><text class="n-sub" x="559.5" y="185" text-anchor="middle">drops replaced</text><text class="n-sub" x="559.5" y="199" text-anchor="middle">versions</text><path class="ar" d="M628 178 H648" marker-end="url(#rv-a)"/><rect class="nb" x="652" y="146" width="133" height="64" rx="3"/><text class="n-name" x="718.5" y="168" text-anchor="middle">Rank</text><text class="n-sub" x="718.5" y="185" text-anchor="middle">fixed ties,</text><text class="n-sub" x="718.5" y="199" text-anchor="middle">no model</text><path class="ar" d="M787 178 H807" marker-end="url(#rv-a)"/><rect class="nb-check" x="811" y="146" width="133" height="64" rx="3"/><text class="n-name" x="877.5" y="168" text-anchor="middle">Cited result</text><text class="n-sub" x="877.5" y="185" text-anchor="middle">quote position</text><text class="n-sub" x="877.5" y="199" text-anchor="middle">+ replay handle</text><text class="lane-t" x="16" y="250">REPAIR, WHEN A FAULT IS FOUND</text><rect class="nb" x="16" y="262" width="165" height="64" rx="3"/><text class="n-name" x="98.5" y="284" text-anchor="middle">Audit</text><text class="n-sub" x="98.5" y="301" text-anchor="middle">ten checks,</text><text class="n-sub" x="98.5" y="315" text-anchor="middle">unanswered lookups</text><path class="ar" d="M183 294 H203" marker-end="url(#rv-a)"/><rect class="nb" x="207" y="262" width="165" height="64" rx="3"/><text class="n-name" x="289.5" y="284" text-anchor="middle">Proposal</text><text class="n-sub" x="289.5" y="301" text-anchor="middle">by code, a person</text><text class="n-sub" x="289.5" y="315" text-anchor="middle">or an agent</text><path class="ar" d="M374 294 H394" marker-end="url(#rv-a)"/><rect class="nb-amber" x="398" y="262" width="165" height="64" rx="3"/><text class="n-name" x="480.5" y="284" text-anchor="middle">A person decides</text><text class="n-sub" x="480.5" y="301" text-anchor="middle">approve or</text><text class="n-sub" x="480.5" y="315" text-anchor="middle">reject</text><path class="ar" d="M565 294 H585" marker-end="url(#rv-a)"/><rect class="nb" x="589" y="262" width="165" height="64" rx="3"/><text class="n-name" x="671.5" y="284" text-anchor="middle">Gates</text><text class="n-sub" x="671.5" y="301" text-anchor="middle">no test answer</text><text class="n-sub" x="671.5" y="315" text-anchor="middle">may be lost</text><path class="ar" d="M756 294 H776" marker-end="url(#rv-a)"/><rect class="nb-check" x="780" y="262" width="165" height="64" rx="3"/><text class="n-name" x="862.5" y="284" text-anchor="middle">New version</text><text class="n-sub" x="862.5" y="301" text-anchor="middle">all ids move</text><text class="n-sub" x="862.5" y="315" text-anchor="middle">together</text></svg></div>
+    <h4>One question, step by step</h4>
+    <p>Example: “What was the hotel limit on 1 March?”, asked by an agent for one employee.</p>
+    <div class="tbl-wrap">
+      <table style="min-width:820px">
+        <thead><tr><th>Step</th><th>What happens</th><th>Why it is done this way</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">1 Call</th><td>The agent calls <code>search</code> with the question and <code>as_of</code> 1 March. The server already knows who the caller is</td><td>The agent can't claim to be someone else: no tool takes a user name</td></tr>
+          <tr><th scope="row">2 Access</th><td>The store loads the current access list. If it is missing, damaged or older than an hour, the call is refused</td><td>A broken access list must never show too much</td></tr>
+          <tr><th scope="row">3&nbsp;Versions</th><td>Documents not in force on that date are dropped. Without a date, replaced versions are dropped</td><td>An outdated rule that reads well is the most harmful wrong answer</td></tr>
+          <tr><th scope="row">4 Rank</th><td>Keyword search (BM25), blended with search by meaning where the index is set up for it. Statistics come only from what this caller may see</td><td>Hidden documents can't be guessed from a changed score</td></tr>
+          <tr><th scope="row">5 Return</th><td>Ranked passages with document id, start and end position, section path and a handle</td><td>Every sentence can be checked, and the call can be repeated exactly</td></tr>
+          <tr><th scope="row">6 Read</th><td>The agent calls <code>read</code> for the exact text, or a table, rule or procedure tool for exact values</td><td>Search finds the place; the other tools give the precise answer</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <pre class="cmd" tabindex="0" aria-label="Pseudocode of a tool call"><code>call(tool, args, handle?):
+    versions = handle or current ids          # one consistent set
+    caller   = access(versions.acl)           # refuses if missing, damaged or stale
+    docs     = visible(caller) ∩ in_force(as_of)
+    result   = rank(docs, args)               # no model, ties broken by id
+    log(call, caller, versions)
+    return result + spans + handle(versions)</code></pre>
+    <p class="note">Where a model is used: to extract the drawbridge facts and the procedures when a store is built, to draft rule checks, and in the evaluation. Its replies are saved, so a rebuild makes no new call. Finding, filtering and ranking never use a language model.</p>
+  </section>
+
+  <section id="rv-impl" aria-labelledby="h-rv-impl">
+    <h3 id="h-rv-impl"><svg class="ic hic" aria-hidden="true"><use href="#i-layers"/></svg><span class="no">0.3</span>Implementation</h3>
+    <p class="lead-in">Two Python packages. <code>adr_store</code> is the toolkit (about 45,000 lines, listed below); <code>adr_eval</code> measures it (about 36,000). The tests are about 74,000 lines.</p>
+    <div class="tbl-wrap">
+      <table style="min-width:900px">
+        <thead><tr><th>Part</th><th>What it does</th><th>Decision worth reviewing</th><th>State</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>store.py</code>, <code>structure/</code></th><td>Keeps raw bytes, text and sections under the hash of the content</td><td>Files are written once and never changed; a store version is one id</td><td><span class="str str-strong">Works</span></td></tr>
+          <tr><th scope="row"><code>retrieval/</code>, <code>chunking.py</code></th><td>Passages that follow headings, keyword and meaning search</td><td>The reranker is off because it made every corpus worse</td><td><span class="str str-strong">Works</span></td></tr>
+          <tr><th scope="row"><code style="white-space:nowrap">applicability.py</code>, <code>dedup.py</code></th><td>Which version is in force on a date; repeated passages</td><td>Dates come from the documents, and code derives them</td><td><span class="str str-strong">Works</span></td></tr>
+          <tr><th scope="row"><code>acl.py</code>, <code>tools.py</code>, <code>mcp_server.py</code></th><td>Access rules, the tools and the server</td><td>Access is checked on every call and refuses when unsure. The <code>adr</code> command itself is not a security boundary</td><td><span class="str str-qual">Tested with made-up users</span></td></tr>
+          <tr><th scope="row"><code>tables/</code></th><td>Typed tables, exact counts and lookups, guarded SQL</td><td>Every value keeps its quote; a new build must not lose old answers</td><td><span class="str str-qual">Works; extraction misses its bar</span></td></tr>
+          <tr><th scope="row"><code>units/</code></th><td>Rules, procedures, definitions and FAQs as records</td><td>A rule comes back with the provisions it depends on</td><td><span class="str str-qual">Procedures pass, rules don’t</span></td></tr>
+          <tr><th scope="row"><code>bindings/</code>, <code>gate/</code></th><td>Rules turned into checks that allow or deny an action</td><td>The gate is a separate process and denies when it fails</td><td><span class="str str-none">Built, not measured</span></td></tr>
+          <tr><th scope="row"><code>graph/</code></th><td>Relations, communities, a navigation tree, summary pages</td><td>Off by default, because every layer lost its comparison</td><td><span class="str str-na">Switched off</span></td></tr>
+          <tr><th scope="row"><code>curation/</code></th><td>Audit, gaps, proposals, decisions, apply and undo</td><td>Decisions are an input to the build, not edits to its output</td><td><span class="str str-strong">Works</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="duo">
+      <div class="good">
+        <span class="k">Tools an agent gets now (13)</span>
+        <ul class="plain">
+          <li><code>search</code>, <code>read</code>, <code>grep</code></li>
+          <li><code>search_tools</code>, <code>load_tool</code></li>
+          <li><code>describe_tables</code>, <code>query_table</code>, <code>sql</code></li>
+          <li><code>define</code>, <code>rule_lookup</code>, <code>procedure_lookup</code>, <code>unit_search</code></li>
+          <li><code>check_rules</code></li>
+        </ul>
+      </div>
+      <div class="bad">
+        <span class="k">Built, but off until someone turns them on</span>
+        <ul class="plain">
+          <li><code>graph_find</code>, <code>graph_neighbors</code>, <code>graph_paths</code>, <code>related</code><span class="ev">config/graph/layers.json</span></li>
+          <li><code>browse</code>, communities and summary pages<span class="ev">config/graph/layers.json</span></li>
+          <li><code>report_gap</code>, <code>kb_propose</code><span class="ev">config/curation.json</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="rv-tests" aria-labelledby="h-rv-tests">
+    <h3 id="h-rv-tests"><svg class="ic hic" aria-hidden="true"><use href="#i-check"/></svg><span class="no">0.4</span>Tests</h3>
+    <p class="lead-in">Every push runs 6,717 tests on Python 3.12 and 3.13, with warnings treated as errors. All pass; 4 are skipped. A run takes about 30 minutes.</p>
+    <h4>Tests by area</h4>
+    <div style="max-width:640px"><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Audit and repair</span><span style="align-self:center;height:12px;background:var(--part);width:100.0%"></span><span style="font-family:var(--font-mono);font-size:.82rem">2,513</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Rules, procedures, rule checks, gate</span><span style="align-self:center;height:12px;background:var(--part);width:53.1%"></span><span style="font-family:var(--font-mono);font-size:.82rem">1,334</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Access, versions, tools, server</span><span style="align-self:center;height:12px;background:var(--part);width:34.2%"></span><span style="font-family:var(--font-mono);font-size:.82rem">859</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Typed tables</span><span style="align-self:center;height:12px;background:var(--part);width:30.6%"></span><span style="font-family:var(--font-mono);font-size:.82rem">770</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Evaluation harness</span><span style="align-self:center;height:12px;background:var(--part);width:25.5%"></span><span style="font-family:var(--font-mono);font-size:.82rem">642</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Store, parsing, search</span><span style="align-self:center;height:12px;background:var(--part);width:13.5%"></span><span style="font-family:var(--font-mono);font-size:.82rem">339</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Graph and navigation</span><span style="align-self:center;height:12px;background:var(--part);width:12.4%"></span><span style="font-family:var(--font-mono);font-size:.82rem">312</span></div></div>
+    <p class="note">6,769 tests in total, counted from the code. 49 of them read the real stores and run only on request, because those files are not in the repository.</p>
+    <h4>What is tested beyond single functions</h4>
+    <div class="tbl-wrap">
+      <table style="min-width:820px">
+        <thead><tr><th>Question</th><th>How it is tested</th><th>Result</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Can a caller see what they shouldn’t?</th><td>Probes try to reach hidden documents by id, term, query and error message, and results are compared with a store that never held them</td><td>No leak in any phase. Phase 2 alone: 1,403 probes, and 12,000 of 12,000 comparisons equal</td></tr>
+          <tr><th scope="row">Does it fail closed?</th><td>The access list is removed, damaged, aged or changed</td><td>No content returned</td></tr>
+          <tr><th scope="row">Is it repeatable?</th><td>Stores are rebuilt from nothing, and every run is repeated in a fresh process</td><td>Identical files and rankings</td></tr>
+          <tr><th scope="row">Can an interrupted repair damage a store?</th><td>The repair is stopped at 29 points on each store</td><td>Every one recovered: 12 were finished, 12 undone, 4 had not begun and 1 was run again. No reader saw a mix</td></tr>
+          <tr><th scope="row">Does a repair break answers?</th><td>Test questions run before and after; one lost answer stops the repair</td><td>0 lost on the federal store</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note"><strong>What tests can’t show here.</strong> The users are made up, the audit’s faults were planted, no person has checked the golden questions, and nobody has used the system for real work.</p>
+  </section>
+
+  <section id="rv-results" aria-labelledby="h-rv-results">
+    <h3 id="h-rv-results"><svg class="ic hic" aria-hidden="true"><use href="#i-gauge"/></svg><span class="no">0.5</span>Results</h3>
+    <p class="lead-in">Every bar was fixed before its result was known, and failures stay on the record. The store, access control and repeatability hold up. Better answers are proven only for some kinds of question.</p>
+    <div class="tbl-wrap">
+      <table style="min-width:860px">
+        <thead><tr><th>Phase</th><th>What was asked</th><th>Result</th><th>Verdict</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">1 Evidence store</th><td>Does the new search beat a simple baseline?</td><td>Level with it: no significant difference in answers on any corpus</td><td><span class="str str-none">Not accepted as better</span><span class="sub">The store itself is kept</span></td></tr>
+          <tr><th scope="row">2 Versions, access</th><td>Right version, right reader?</td><td>16 of 16 criteria. Ranking of dated questions rises from 0.567 to 0.820 (nDCG@10)</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">3 Typed tables</th><td>Exact counts and lookups?</td><td>13 of 15. Known count questions 53 of 54; new drawbridge questions 0.680 against a bar of 0.80</td><td><span class="str str-qual">Mostly passes</span></td></tr>
+          <tr><th scope="row">4A Procedures</th><td>Is the right procedure in the top five?</td><td>From 0.684 to 0.921</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">4A Rules</th><td>Is the right rule found within 2,000 tokens?</td><td>From 0.926 to 0.938, too small to count. Cross-references resolve 98.55% of the time against a bar of 99%</td><td><span class="str str-none">Fail</span></td></tr>
+          <tr><th scope="row">5A Graph, navigation</th><td>Does any of the five layers help?</td><td>None. Exact answers fall from 0.739 to 0.420 with the graph tools</td><td><span class="str str-none">All switched off</span></td></tr>
+          <tr><th scope="row">6A Audit and repair</th><td>Are faults found, and repaired safely?</td><td>11 of 12 criteria on every store they apply to. The other passes on the federal store and is not measured on two</td><td><span class="str str-strong">Pass, one part unmeasured</span></td></tr>
+          <tr><th scope="row">4B Rule enforcement</th><td>Does the gate stop wrong actions?</td><td>Not run</td><td><span class="str str-na">Unknown</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="duo">
+      <div class="good">
+        <span class="k">What the results support using</span>
+        <ul class="plain">
+          <li>Search and reading with exact citations</li>
+          <li>Questions about a past date</li>
+          <li>Access limits on every call</li>
+          <li>Procedure lookup</li>
+          <li>Counts and filters over the known metadata</li>
+          <li>Audit and approved repairs</li>
+        </ul>
+      </div>
+      <div class="bad">
+        <span class="k">What they don’t support</span>
+        <ul class="plain">
+          <li>Claiming better answers than ordinary search</li>
+          <li>Relying on model-extracted values without checking them</li>
+          <li>The graph, tree and summary pages as built</li>
+          <li>Trusting the gate to stop an agent</li>
+        </ul>
+      </div>
+    </div>
+    <p class="note">Intervals, sample sizes and limits are in <a href="#rs">Part 2</a> and in <code>results/</code>.</p>
+  </section>
+
+  <section id="rv-adopt" aria-labelledby="h-rv-adopt">
+    <h3 id="h-rv-adopt"><svg class="ic hic" aria-hidden="true"><use href="#i-terminal"/></svg><span class="no">0.6</span>Adoption</h3>
+    <p class="lead-in">Ready for a trial on your own files, by one team that accepts it may change. Not ready for production. The <code>adr</code> commands below were run on 30 December on a two-file folder, and they work.</p>
+    <h4>What works on your own files</h4>
+    <div class="tbl-wrap">
+      <table style="min-width:820px">
+        <thead><tr><th>Part</th><th>On your own files</th><th>What to know</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Search, read, grep, repeated passages</th><td>Works</td><td>Markdown, HTML, PDF, XML, JSON, CSV and text. No Word, Excel or PowerPoint, and no scanned pages</td></tr>
+          <tr><th scope="row">Access rules</th><td>Works, after setup</td><td>The shipped rules are for made-up companies and share documents out by a hash. With them, a test user found nothing in the trial folder. Write your own first</td></tr>
+          <tr><th scope="row">MCP server</th><td>Works</td><td>One process per user, on the same machine. No sign-in and no web access</td></tr>
+          <tr><th scope="row">Versions and dates</th><td>Not yet</td><td>Every document is treated as undated. Dates are read only from the federal formats used here</td></tr>
+          <tr><th scope="row">Tables, rules, procedures, graph</th><td>Not yet</td><td>Built only for the three test collections; another kind of document needs new code. On the trial folder they found nothing to build</td></tr>
+          <tr><th scope="row">Audit</th><td>1 of 10 checks</td><td>The other nine need rules and procedures first</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h4>Try it</h4>
+    <p>Install from a checkout, then build a store from a folder. The first index downloads the embedding model.</p>
+    <pre class="cmd" tabindex="0" aria-label="Install and build a store"><code>pip install -e ".[mcp]"
+adr ingest --path ./docs --store ./store
+adr index ./store --system p1-struct-bc --w-bc 2 --weight 0.9 --threads 0
+adr applicability derive --store ./store
+adr search "how much can I spend on a hotel" --store ./store --top 5</code></pre>
+    <p>Say who may see what. This gives one group everything in the folder:</p>
+    <pre class="cmd" tabindex="0" aria-label="Access files"><code># directory.json
+{"format_version": "0.1", "tenants": ["mine"],
+ "groups": {"group:mine/staff": "mine"},
+ "users": {"user:me": ["group:mine/staff"], "user:other": []}}
+
+# policy.json: copy config/acl/policy.json and set
+"rules": [{"match": {"uri_prefix": "file://"}, "access": ["group:mine/staff"]}]</code></pre>
+    <pre class="cmd" tabindex="0" aria-label="Load access rules and serve"><code>adr acl sync --store ./store --directory directory.json --policy policy.json
+adr search "hotel limit" --store ./store --as user:me      # finds it
+adr search "hotel limit" --store ./store --as user:other   # finds nothing
+adr mcp --store ./store --as user:me                       # the command to give your agent</code></pre>
+    <p class="note">Run <code>adr acl sync</code> at least once an hour, for example from a scheduler. An older access list refuses every call. A test client connected to this server, listed the 13 tools and got a cited result with its handle.</p>
+    <h4>What stands between a trial and production</h4>
+    <ol class="todo">
+      <li><strong>Real users and sign-in</strong><p>Connect a real staff directory, and serve over the network with a login. Today both are missing.</p><span class="meta"><span>Must have</span></span></li>
+      <li><strong>Your own test questions</strong><p>Write 50 to 100 real questions with known answers, and compare against the search you use now. The results here come from other documents.</p><span class="meta"><span>Must have</span></span></li>
+      <li><strong>Dates for your documents</strong><p>Decide where “in force from” and “until” come from, and add a reader for that source.</p><span class="meta"><span>If versions matter</span></span></li>
+      <li><strong>An owner</strong><p>Someone who runs the audit and decides on repairs. It works with one person, but then nobody checks that person.</p><span class="meta"><span>Must have</span></span></li>
+      <li><strong>A stable format</strong><p>File formats may still change. Version 1.0 is planned with the exporters in Phase 6B.</p><span class="meta"><span>Before relying on stored files</span></span></li>
+    </ol>
+  </section>
+
+  <section id="rv-left" aria-labelledby="h-rv-left">
+    <h3 id="h-rv-left"><svg class="ic hic" aria-hidden="true"><use href="#i-flag"/></svg><span class="no">0.7</span>What is left, and how big it is</h3>
+    <p class="lead-in">Four parts remain, and only two of them need much building. Sizes are lines of code and settings; Phase 6A is the yardstick at about 14,500 lines and 13 tasks.</p>
+    <div class="tbl-wrap">
+      <table style="min-width:820px">
+        <thead><tr><th>Part left</th><th>What it is</th><th>Size against 6A</th><th>Waiting for</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">4B Rule enforcement</th><td>A measurement run; the code is finished</td><td>About 0</td><td>Your approval of 980 model calls, and the lost federal replies: a backup, or about 1,071 calls</td></tr>
+          <tr><th scope="row">6B Exporters</th><td>Write a store to at least four other systems and read it back; settle format 1.0</td><td>0.3–0.5× (estimate)</td><td>A design</td></tr>
+          <tr><th scope="row">6C Public harness</th><td>One command that lets others repeat the measurements</td><td>About 0.1× (estimate)</td><td>A design, and outside interest</td></tr>
+          <tr><th scope="row">5B Outside graph benchmark</th><td>Compare the graph on someone else’s questions</td><td>0.2–0.3× (estimate)</td><td>Nothing: the advice is to skip it</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h4>For comparison, what is built</h4>
+    <div class="tbl-wrap">
+      <table style="min-width:480px">
+        <thead><tr><th>Phase</th><th>Lines added</th><th>Against 6A</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">0 Evaluation</th><td>6,000</td><td>0.4×</td></tr>
+          <tr><th scope="row">1 Evidence store</th><td>5,300</td><td>0.4×</td></tr>
+          <tr><th scope="row">2 Versions, access, tools</th><td>11,800</td><td>0.8×</td></tr>
+          <tr><th scope="row">3 Typed tables</th><td>10,900</td><td>0.8×</td></tr>
+          <tr><th scope="row">4 Rules and procedures</th><td>about 22,500</td><td>1.6×</td></tr>
+          <tr><th scope="row">5 Graph and navigation</th><td>about 12,600</td><td>0.9×</td></tr>
+          <tr><th scope="row">Shared by 4 and 5</th><td>about 5,800</td><td>0.4×</td></tr>
+          <tr><th scope="row"><strong>6A Audit and repair</strong></th><td><strong>14,500</strong></td><td><strong>1×</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Line counts show how much was written, not how hard it was. Smaller carried-over items are in <a href="#td-next">section 3.2</a>, and three that need people from outside are in <a href="#td-open">section 3.3</a>.</p>
+  </section>
+
+  <!-- =================== PART 1: OBJECTIVE AND PLAN =================== -->
+  <div class="banner" id="fd" data-pn="01">
+    <span class="tag"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg>Part 1 · Plan</span>
+    <h2>One toolkit, three goals, seven gated phases</h2>
+    <div class="meta"><span>Build what is hard to retrofit first</span><span>A phase is done only when its exit criteria pass in CI</span></div>
+  </div>
+
   <section id="fd-road" aria-labelledby="h-fd2">
-    <h3 id="h-fd2"><svg class="ic hic" aria-hidden="true"><use href="#i-route"/></svg><span class="no">1.2</span>Roadmap and the purpose of each phase</h3>
+    <h3 id="h-fd2"><svg class="ic hic" aria-hidden="true"><use href="#i-route"/></svg><span class="no">1.1</span>Roadmap and the purpose of each phase</h3>
     <p class="lead-in">Seven phases, numbered 0 to 6. Phases 3 and 4 can run in parallel. Exit criteria are design targets taken from the research, not results.</p>
     <div class="tbl-wrap">
       <table style="min-width:860px">
@@ -560,9 +818,9 @@
           <tr><th scope="row">1 Evidence store and spec core</th><td>Record spec with conformance tests, content-hash registry, parse routing, structure-led chunks, hybrid search with reranking, <code>search</code> / <code>read</code> / <code>grep</code> tools</td><td>The lossless, hash-pinned foundation that every answer cites</td><td><span class="str str-outcome">Merged</span><span class="sub">#6; retrieval level with the baseline, which stays the reference</span></td></tr>
           <tr><th scope="row">2 Permissions, applicability, tools as data</th><td>Access-control principals on every row, version chains, validity and jurisdiction filters, deduplication, tool records from MCP and OpenAPI</td><td>Permissions and currency are hard to add later, so they come early</td><td><span class="str str-strong">Merged (#7)</span><span class="sub">All 16 exit criteria pass</span></td></tr>
           <tr><th scope="row">3 Typed deterministic database</th><td>Schema contracts, grounded extraction with span checks, entity resolution, semantic layer with guarded SQL</td><td>Exact answers for count, filter and lookup questions, rebuilt with identical checksums</td><td><span class="str str-strong">Merged (#8)</span><span class="sub">13 of 15 exit criteria pass; Q2 and E1 fail</span></td></tr>
-          <tr><th scope="row">4 Knowledge units and enforcement</th><td>Concepts, rule cards with citations, procedure records, FAQ and table records, executable rule bindings</td><td>Make domain knowledge, rules and procedures searchable as typed units</td><td><span class="str str-qual">In design</span></td></tr>
-          <tr><th scope="row">5 Graph and navigation layers</th><td>Bitemporal statement graph with typed graph tools, markdown navigation tree, facet taxonomy</td><td>Multi-hop and overview questions; each layer is kept only if it beats the earlier phases</td><td><span class="str str-na">Not started</span></td></tr>
-          <tr><th scope="row">6 Closed loop, interop, governance</th><td>Gap mining and audits, spec v1.0, exporters to external catalogs and graph stores, a public harness</td><td>Keep quality improving after launch and work with other platforms</td><td><span class="str str-na">Not started</span></td></tr>
+          <tr><th scope="row">4 Knowledge units and enforcement</th><td>Concepts, rule cards with citations, procedure records, FAQ and table records, executable rule bindings</td><td>Make domain knowledge, rules and procedures searchable as typed units</td><td><span class="str str-qual">Merged (#9), 4A measured</span><span class="sub">R2 passes, R1 fails; 4B waits for approval</span></td></tr>
+          <tr><th scope="row">5 Graph and navigation layers</th><td>Bitemporal statement graph with typed graph tools, markdown navigation tree, facet taxonomy</td><td>Multi-hop and overview questions; each layer is kept only if it beats the earlier phases</td><td><span class="str str-qual">Merged (#9), 5A measured</span><span class="sub">No layer kept; 5B not run</span></td></tr>
+          <tr><th scope="row">6 Closed loop, interop, governance</th><td>Gap mining and audits, spec v1.0, exporters to external catalogs and graph stores, a public harness</td><td>Keep quality improving after launch and work with other platforms</td><td><span class="str str-qual">6A merged (#10)</span><span class="sub">Audit and repair; 6B and 6C not designed</span></td></tr>
         </tbody>
       </table>
     </div>
@@ -570,7 +828,7 @@
   </section>
 
   <section id="fd-path" aria-labelledby="h-fd3">
-    <h3 id="h-fd3"><svg class="ic hic" aria-hidden="true"><use href="#i-list"/></svg><span class="no">1.3</span>Phase 0 step by step</h3>
+    <h3 id="h-fd3"><svg class="ic hic" aria-hidden="true"><use href="#i-list"/></svg><span class="no">1.2</span>Phase 0 step by step</h3>
     <p class="lead-in">Twelve steps from research to a merged baseline. All twelve are done; Phase 0 was merged on 12 November. The six Phase 1 steps are in <a href="#rs-phase1">section 2.7</a>.</p>
     <ol class="flow">
       <li class="done"><strong>Research</strong><span>Find the most effective methods before designing</span><span class="str str-strong">Done</span></li>
@@ -1001,7 +1259,7 @@
     <div class="cards">
       <div><strong>Dated questions are served much better</strong><p>On the 34 dated gov test questions, searching as of the question's date lifts nDCG@10 from 0.567 to 0.820 (+0.254 [+0.182, +0.325]); Recall@10 is unchanged. No wrong-version chunk is left in any top 10.</p></div>
       <div><strong>Default search drops superseded text</strong><p>Phase 1 filled 52.9% of gov top-10 slots with superseded versions. By default Phase 2 shows none, and the in-force gov questions gain +0.023 Recall@10 and +0.035 nDCG@10.</p></div>
-      <div><strong>21 gov questions lose their evidence by design</strong><p>Their gold passage exists only in superseded versions, and the question carries no date. They are reported apart (ruling R3) and need dates in golden set v0.2.</p></div>
+      <div><strong>21 gov questions lose their evidence by design</strong><p>Their gold passage exists only in superseded versions, and the question carries no date. They are reported apart (ruling R3) and need dates in golden set v0.3.</p></div>
       <div><strong>Dedup is not a retrieval gain here</strong><p>It removes every repeated passage from the top 10, but under the default filters it changed 2 gov rankings and no quality metric. It matters only when superseded versions are kept.</p></div>
       <div><strong>No leak in 1,403 probes</strong><p>Leak and fail-closed probes over all five tools through the Python API, plus 300 of the leak probes re-run through MCP. Filtering equals an index built from the caller's documents alone, to full float precision, in 12,000 of 12,000 checks.</p></div>
       <div><strong>Tool search: 99.8% less context, a thin margin</strong><p>An agent loads about 1,256 tokens instead of the 816,284-token catalog. The hybrid tool search is at least as complete as BM25 on the raw documentation, but its interval's lower bound is only +0.002.</p></div>
@@ -1054,11 +1312,194 @@
     <p class="note">Limits: the drawbridge gold is a model's reading that no person checked, and errors both passes share are invisible; Q1 holds by construction; the tenants are synthetic and the research tables are all-or-nothing for access; tables keep raw columns beside normalised ones; drawbridge coverage is thin in the equivalence and <code>as_of</code> probes. The full write-up is in <code>results/phase3/README.md</code>, with run summaries in <code>results/phase3/run-summaries/</code>.</p>
   </section>
 
+  <section id="rs-rebuild" aria-labelledby="h-rs10">
+    <h3 id="h-rs10"><svg class="ic hic" aria-hidden="true"><use href="#i-box"/></svg><span class="no">2.10</span>Rebuild after the container change (7–9 December)</h3>
+    <p class="lead-in">The session moved to a new cloud machine, and every local file outside git was lost. That meant the corpora, every store and index, the embeddings, the 12,010-entry model reply cache, the research PDFs and the local-only research and bench golden items. Everything that needs no model call was rebuilt and checked against the ids and figures recorded in the repository.</p>
+    <ol class="flow">
+      <li class="done"><strong>research</strong><span>200 of 200 PDFs match their pins; Phase 0–2 stores and indexes, 3A tables, units</span><span class="str str-strong">All ids match</span></li>
+      <li class="done"><strong>bench</strong><span>Corpus verified; Phase 0–2 stores and indexes, units</span><span class="str str-strong">All ids match</span></li>
+      <li class="done"><strong>Tool store</strong><span>ToolRet catalog, tool indexes, access entries</span><span class="str str-strong">All ids match</span></li>
+      <li class="done"><strong>gov</strong><span>Four IRM pages re-pinned; Phase 0–2 stores and indexes, 3A tables</span><span class="str str-outcome">New ids; figures reproduce</span></li>
+      <li class="wait"><strong>gov 3B, facts, units</strong><span>Built from model replies in the lost cache</span><span class="str str-none">Needs a decision</span></li>
+    </ol>
+    <h4>Why gov needed a re-pin</h4>
+    <p>Four IRM pages failed their hash check, with their revision dates unchanged. irs.gov stamps every response with a fresh page token and new stylesheet and script names, so no two downloads of a page are ever byte-identical. The pinned bytes were a single download and cannot be recovered. The Internet Archive could not be reached from this session, and none of the Common Crawl captures from September to November matched a pin. The extracted text is the same, down to the hash, across every capture and today's pages. So with the user's approval the four entries were re-pinned to the 7 December copies. The other 176 pins are unchanged. One Federal Register file had changed one value from a number to a string; putting it back gave the pinned bytes exactly.</p>
+    <p>Golden gov v0.2 is v0.1 with only the ids mapped: four document hashes in 19 evidence citations, plus the snapshot id. Every quote still re-slices at its recorded position (297 of 297). v0.1 stays committed, because every gov result before 8 December was scored on it.</p>
+    <h4>gov reproduction under the new ids</h4>
+    <div class="tbl-wrap">
+      <table style="min-width:760px">
+        <thead><tr><th>Check</th><th>Result</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Phase 1 retrieval runs (baseline-linear, baseline-rrf, p1-struct, p1-struct-bc; dev and test)</th><td>7 of 8 equal in every metric. <code>baseline-rrf</code> test differs only in tokens@10: +8 tokens in total over 213 items. Recall@10, nDCG@10, MRR and coverage@10 are equal everywhere.</td><td><span class="str str-strong">Reproduced</span></td></tr>
+          <tr><th scope="row">Phase 2 temporal probes, dedup on and off</th><td>1,176 probes each; all 41 summary figures equal</td><td><span class="str str-strong">Reproduced</span></td></tr>
+          <tr><th scope="row">Phase 3A tables</th><td>8 of 8 table files byte-identical; 2,827 rows; merge gate 38 of 38</td><td><span class="str str-strong">Reproduced</span></td></tr>
+          <tr><th scope="row">Access refresh (<code>adr acl sync</code>)</th><td>Ran on all three working copies; directory and policy ids unchanged</td><td><span class="str str-strong">Done</span></td></tr>
+          <tr><th scope="row">3B tables, second-pass facts, gov units</th><td>Not built: they came from model replies in the lost cache</td><td><span class="str str-none">Needs a decision</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="tbl-wrap">
+      <table style="min-width:640px">
+        <thead><tr><th>gov id</th><th>Before</th><th>After the re-pin</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Corpus snapshot</th><td class="n">2ad8a136abbc</td><td class="n">4e08cf2557d6</td></tr>
+          <tr><th scope="row">Phase 1 store</th><td class="n">f002821f2cb3</td><td class="n">64dbc1370384</td></tr>
+          <tr><th scope="row">Active index (p1-struct-bc)</th><td class="n">54c12a3c2917</td><td class="n">5f0ae51b8d9d</td></tr>
+          <tr><th scope="row">Access entries</th><td class="n">053acb4a6d76</td><td class="n">6c7f298fd4af</td></tr>
+          <tr><th scope="row">Tables (3A)</th><td class="n">2678b8da96338df9</td><td class="n">d8fdd761ecc940ea</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">No model call was made: the reply cache was never recreated, and every command that takes <code>--max-calls</code> ran with 0. The research tables were promoted with an empty gate check, and the Phase 1 tuning used the recorded weights, because the research and bench golden items they need are gone. The ids do not depend on either. Records: <code>results/phase4/run-summaries/rebuild/rebuild.json</code>, <code>corpora/gov/README.md</code> ("Re-pin of the four IRM pages") and <code>golden/gov/v0.2/README.md</code>.</p>
+  </section>
+
+  <section id="rs-phase4a" aria-labelledby="h-rs11">
+    <h3 id="h-rs11"><svg class="ic hic" aria-hidden="true"><use href="#i-target"/></svg><span class="no">2.11</span>Phase 4A: knowledge units measured (10 December)</h3>
+    <p class="lead-in">The 4A run is the first Phase 4 step that calls the model. It extracts procedures from the IRM and bench pages, writes the new rule and procedure question sets, promotes the gov and bench units, tunes the unit index, and measures the units against the current search. It used 399 of the 465 approved calls; the measurement itself makes none. Thresholds were fixed in the design before any result.</p>
+    <ol class="flow">
+      <li class="done"><strong>Procedure pass</strong><span>171 procedures (101 IRM, 70 bench), 0 failed</span><span class="str str-strong">171 of 225 calls</span></li>
+      <li class="done"><strong>Question sets</strong><span>gov-rules v0.1: 100 questions (19 dev, 81 test); gov-procedures v0.1: 50; bench-procedures stays local</span><span class="str str-strong">228 of 252 calls</span></li>
+      <li class="done"><strong>Promotion</strong><span>gov and bench units through the merge gate: 0 flips of 150 and of 50 cases</span><span class="str str-strong">Done</span></li>
+      <li class="done"><strong>Tuning</strong><span>gov unit index on dev only; best weight at the lowest grid value tried (0.50)</span><span class="str str-qual">Grid edge</span></li>
+      <li class="done"><strong>R1, R2, E1, T1–T6, probes</strong><span>Every system on the test splits; probes on gov and bench</span><span class="str str-outcome">R2 passes, R1 fails</span></li>
+    </ol>
+    <h4>The two main comparisons (knowledge units against current search, test split)</h4>
+    <div class="tbl-wrap">
+      <table style="min-width:760px">
+        <thead><tr><th>Criterion</th><th>Current search</th><th>Knowledge units</th><th>Difference [95% interval]</th><th>Bar</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">R1: rule recall at 2,000 tokens (gov-rules, 81 questions)</th><td class="n">0.926</td><td class="n">0.938</td><td class="n">+0.012 [&minus;0.062, +0.086]</td><td>lower bound above +0.02</td><td><span class="str str-none">Fail</span></td></tr>
+          <tr><th scope="row">R2: procedure Hit@5, pooled (76 questions)</th><td class="n">0.684</td><td class="n">0.921</td><td class="n">+0.237 [+0.132, +0.342]</td><td>lower bound above +0.02</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">R2, gov (41 questions)</th><td class="n">0.610</td><td class="n">0.878</td><td class="n">+0.268 [+0.098, +0.439]</td><td>point difference &ge; 0</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">R2, bench (35 questions)</th><td class="n">0.771</td><td class="n">0.971</td><td class="n">+0.200 [+0.086, +0.343]</td><td>point difference &ge; 0</td><td><span class="str str-strong">Pass</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h4>Rule lookup in more detail (gov-rules test, 81 questions)</h4>
+    <div class="tbl-wrap">
+      <table style="min-width:760px">
+        <thead><tr><th>System</th><th>Recall at 2,000 tokens</th><th>Recall@10</th><th>MRR</th><th>Tokens in top 10</th><th>Closure recall (15)</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Current search (<code>p2-default</code>)</th><td class="n">0.926</td><td class="n">0.926</td><td class="n">0.695</td><td class="n">3,194</td><td class="n">0.539</td></tr>
+          <tr><th scope="row">Phase 1 search, no date (<code>p1-struct-bc</code>)</th><td class="n">0.691</td><td class="n">0.815</td><td class="n">0.446</td><td class="n">3,186</td><td class="n">0.233</td></tr>
+          <tr><th scope="row">Current search, scoped (<code>p2-default-scoped</code>)</th><td class="n">0.926</td><td class="n">0.926</td><td class="n">0.708</td><td class="n">3,239</td><td class="n">0.539</td></tr>
+          <tr><th scope="row">Knowledge units (<code>p4-units</code>)</th><td class="n">0.938</td><td class="n">0.926</td><td class="n">0.755</td><td class="n">2,155</td><td class="n">1.000</td></tr>
+          <tr><th scope="row">Unit search alone (<code>p4-unit-search</code>)</th><td class="n">0.938</td><td class="n">0.889</td><td class="n">0.735</td><td class="n">943</td><td class="n">0.333</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="duo">
+      <div class="good">
+        <span class="k">What the units do well</span>
+        <ul class="plain">
+          <li>Procedures: about half the R2 gain comes from searching the right scope and half from the units themselves<span class="ev">units against scoped search: Hit@5 +0.118 [+0.026, +0.224]</span></li>
+          <li>Related provisions come back with the rule: closure recall +0.461 [+0.233, +0.694]</li>
+          <li>About a third fewer tokens in the top 10 for the same or better recall</li>
+          <li>Questions from older rule versions: 0.929 &rarr; 1.000</li>
+        </ul>
+      </div>
+      <div class="good">
+        <span class="k">Where they fall short</span>
+        <ul class="plain">
+          <li>R1 had little room: current search already finds the provision in 75 of 81 questions</li>
+          <li>On golden gov v0.2 (141 scored questions) the units trail current search: 0.313 against 0.411, &minus;0.098 [&minus;0.153, &minus;0.045]. Most of that set's answers are not binding rule statements, and 23 of its 164 eCFR test questions overlap no provision</li>
+          <li>The gov tuning weight sits at the edge of the grid, so a lower one may do better</li>
+        </ul>
+      </div>
+    </div>
+    <h4>Checks that need no model</h4>
+    <div class="tbl-wrap">
+      <table style="min-width:760px">
+        <thead><tr><th>Check</th><th>Result</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">E1: quotes grounded in the text</th><td><code>when_to_use</code> 99.8%, <code>not_for</code> 100%, <code>trigger_examples</code> 99.8%, <code>problem_abstractions</code> 99.7%; bar 95%</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">T1&ndash;T6: rebuild, repeat, re-slice, envelopes, group recompiles, gate</th><td>Units and the unit index rebuild to the same ids; 17 of 17 retrieval runs and 14 of 14 probe sets repeat exactly; 100% of 99,972 spans re-slice; 100% of 15,648 units carry their envelope</td><td><span class="str str-strong">T1–T6 pass</span></td></tr>
+          <tr><th scope="row">S1, S2, D1: leaks, fail-closed, handles</th><td>0 leaks in 400 probes and in 120 re-run through MCP; 1,000 of 1,000 equal an allowed-only store; 150 of 150 fail-closed probes return nothing; 144 of 144 handle replays identical</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">U1, U3, applicability</th><td>12,242 of 12,242 definitions correct; 171 of 171 procedures render; 255 of 255 applicability probes</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">U2: citation resolution</th><td>98.55% of 3,386 references resolve (newest versions 98.68%); bar 99%; unchanged since it was first measured</td><td><span class="str str-none">Fail</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Departures, all recorded in <code>results/phase4/README.md</code>: the gov IRM re-pin and golden gov v0.2; design rulings P55 (unit reference stores replay the procedure pass from the cache), P56 (the Phase 1 reference uses its recorded tuning when golden items are gone) and P57 (re-pinned gov ids are compared through a committed map); 6 of 12 extra gov-rules calls the user approved; and gov units built on the 3A tables, so gov needs a rerun with no model calls once the 3B tables are back.</p>
+  </section>
+
+  <section id="rs-phase5a" aria-labelledby="h-rs12">
+    <h3 id="h-rs12"><svg class="ic hic" aria-hidden="true"><use href="#i-route"/></svg><span class="no">2.12</span>Phase 5A: graph and navigation measured (28 December)</h3>
+    <p class="lead-in">Phase 5 adds a graph of dated relations with its own tools, a graph-based ranking, topic communities, a navigation tree and summary pages. Each layer is kept only if it beats what came before, by margins fixed before any result. None does.</p>
+    <div class="tbl-wrap">
+      <table style="min-width:820px">
+        <thead><tr><th>Criterion</th><th>Reference</th><th>With the layer</th><th>Difference [95% interval]</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">K2: exact answers with graph tools (138 questions)</th><td>Target 0.90</td><td class="n">0.420</td><td class="n">–</td><td><span class="str str-none">Fail</span></td></tr>
+          <tr><th scope="row">L1: graph tools, exact answers (138)</th><td class="n">0.739</td><td class="n">0.420</td><td class="n">&minus;0.319 [&minus;0.420, &minus;0.217]</td><td><span class="str str-none">Dropped</span></td></tr>
+          <tr><th scope="row">L2: graph-based ranking, recall on gov-graph (80)</th><td class="n">0.734</td><td class="n">0.378</td><td class="n">&minus;0.356 [&minus;0.496, &minus;0.210]</td><td><span class="str str-none">Dropped</span></td></tr>
+          <tr><th scope="row">L2: the same on research-graph (58)</th><td class="n">0.445</td><td class="n">0.000</td><td class="n">&minus;0.445 [&minus;0.570, &minus;0.324]</td><td><span class="str str-none">Dropped</span></td></tr>
+          <tr><th scope="row">L3: topic communities, recall on overview questions (36)</th><td class="n">0.361</td><td class="n">0.361</td><td class="n">0.000 [0.000, 0.000]</td><td><span class="str str-none">Dropped</span></td></tr>
+          <tr><th scope="row">L4: navigation tree, right evidence opened (75)</th><td class="n">0.613</td><td class="n">0.440</td><td class="n">&minus;0.173 [&minus;0.280, &minus;0.080]</td><td><span class="str str-none">Dropped</span></td></tr>
+          <tr><th scope="row">L5: summary pages, recall on gov-rules (81)</th><td class="n">0.938</td><td class="n">0.494</td><td class="n">&minus;0.444 [&minus;0.556, &minus;0.333]</td><td><span class="str str-none">Dropped</span></td></tr>
+          <tr><th scope="row">L5: the same on gov v0.2 (19 scored)</th><td class="n">0.158</td><td class="n">0.053</td><td class="n">&minus;0.105 [&minus;0.263, 0.000]</td><td><span class="str str-none">Dropped</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h4>Where the graph tools lose</h4>
+    <p>The agent had three replies per question. This split was looked at after the results and changes no verdict.</p>
+    <div class="tbl-wrap">
+      <table style="min-width:640px">
+        <thead><tr><th>Corpus</th><th>Could a perfect plan fit three replies?</th><th>Without graph tools</th><th>With graph tools</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">research</th><td>Yes</td><td class="n">23 of 23</td><td class="n">21 of 23</td></tr>
+          <tr><th scope="row">research</th><td>No</td><td class="n">21 of 35</td><td class="n">13 of 35</td></tr>
+          <tr><th scope="row">gov</th><td>Yes</td><td class="n">31 of 41</td><td class="n">13 of 41</td></tr>
+          <tr><th scope="row">gov</th><td>No</td><td class="n">27 of 39</td><td class="n">11 of 39</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="duo">
+      <div class="good">
+        <span class="k">What holds up</span>
+        <ul class="plain">
+          <li>The graph itself: following it in code gives the exact answer to all 180 graph questions</li>
+          <li>No leak through the graph: 500 leak probes per corpus, and 1,000 of 1,000 calls equal a graph built from allowed documents only</li>
+          <li>Graphs rebuild byte for byte, and all four agent runs replayed identically with no model calls</li>
+        </ul>
+      </div>
+      <div class="bad">
+        <span class="k">Why the tools fall short</span>
+        <ul class="plain">
+          <li>Citations are stored on paragraphs, so asking a whole section for them returns nothing<span class="ev">met in 28 of the 80 wrong answers</span></li>
+          <li>Links that have ended are hidden unless asked for<span class="ev">met in 4 wrong answers</span></li>
+          <li>The three-reply limit cost some questions, but is not the whole explanation<span class="ev">9 wrong answers stopped one step short</span></li>
+        </ul>
+      </div>
+    </div>
+    <p class="note">Meeting a cause does not prove it alone produced the wrong answer. The run used 1,556 of 1,710 approved calls. gov runs on the Phase 3A tables, because the 3B ones need the lost replies. Two older baselines, on research and bench, could not be re-checked because their question sets were lost. Full numbers, departures and limits are in <code>results/phase5/README.md</code>.</p>
+  </section>
+
+  <section id="rs-phase6a" aria-labelledby="h-rs13">
+    <h3 id="h-rs13"><svg class="ic hic" aria-hidden="true"><use href="#i-audit"/></svg><span class="no">2.13</span>Phase 6A: audit and repair (measured)</h3>
+    <p class="lead-in">Ten checks look for faults in a store. Code or people propose repairs, and a named person approves each one before it takes effect. Everything was measured on scratch copies, with no model call.</p>
+    <div class="tbl-wrap">
+      <table style="min-width:760px">
+        <thead><tr><th>What was tested</th><th>Result</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Planted faults found; near misses left alone</th><td>All found, none flagged wrongly, on all three stores</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">Known faults of the real federal store</th><td>All 26 listed: 15 dead references and 11 temporary rules without an end date. Since decided and applied: 5 links corrected, 6 end dates added, 15 left as they are</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">Repairs do no harm</th><td>gov: 160 of 160 faults gone and no test question lost. Research and bench: no failure, but one of the two gates has no test questions there</td><td><span class="str str-qual">Pass on gov; not measured on the others</span></td></tr>
+          <tr><th scope="row">Gaps found and closed</th><td>40 of 40 on each store</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">No decisions, no change; rebuild and undo; interrupted apply</th><td>0 differences from the earlier code; two rebuilds identical in every file; 29 stops per store, all recovered</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">Nothing without approval; no leak; fail closed</th><td>0 changes in 198 attempts, 0 leaks in 500 probes and 0 content in more than 500 refusals, on each store</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">Same report twice, under 60 s</th><td>Identical bytes; at most 6.9 s</td><td><span class="str str-strong">Pass</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">Several of the measuring probes were wrong at first and were corrected; the write-up lists each case. Full results: <code>results/phase6/README.md</code>.</p>
+  </section>
+
   <!-- =================== PART 3: PENDING =================== -->
   <div class="banner" id="td" data-pn="03">
     <span class="tag"><svg class="ic" aria-hidden="true"><use href="#i-flag"/></svg>Part 3 · Pending</span>
     <h2>What is pending, and what each step is for</h2>
-    <div class="meta"><span>Phase 4 in design</span><span>Phase 3 merged (#8)</span><span>Three items need outside input</span></div>
+    <div class="meta"><span>Phase 4: 4A done, 4B next</span><span>Phase 5: 5A done, 5B optional</span><span>Phase 6: 6A done, 6B and 6C to design</span><span>Model-call decisions needed</span><span>Phases 0–5 and 6A merged</span><span>Three items need outside input</span></div>
   </div>
 
   <section id="td-decide" aria-labelledby="h-td1">
@@ -1099,14 +1540,18 @@
 
   <section id="td-next" aria-labelledby="h-td2">
     <h3 id="h-td2"><svg class="ic hic" aria-hidden="true"><use href="#i-list"/></svg><span class="no">3.2</span>Next steps and items carried forward</h3>
-    <p class="lead-in">Phases 2 and 3 are merged. What comes next is Phase 4; the other items were found in Phases 0–3 and carry forward.</p>
+    <p class="lead-in">Phases 2 and 3 are merged and Phase 4 is being built. The decisions about model calls come first: the lost replies, Phase 4's 4B run, and whether to run Phase 5's optional 5B. The other items were found in Phases 0–3 and carry forward.</p>
     <ol class="todo">
+      <li><strong>Decide on expired documents in search</strong><p>48 expired gov documents are still returned by default search (43 before the repairs gave five more rules an end date that has passed). 6A counts them and does not change the default. Purpose: search that shows only what is in force, if that is wanted.</p><span class="meta"><span>Phase 6A</span><span class="str str-na">Optional</span></span></li>
+      <li><strong>Design Phase 6B, exporters and record format v1.0</strong><p>Purpose: other catalogs and graph stores can read what the toolkit builds. 6C, the public harness, depends on interest from outside.</p><span class="meta"><span>Phase 6</span><span class="str str-na">To do</span></span></li>
       <li><strong>Settle which extraction pass is right</strong><p>Q2's 26 value misses are disagreements between the two model passes. A person checking a sample of them, starting with <code>closed_periods</code> and <code>owner_or_agency</code>, would show whether the table, the gold or neither is right, and whether Q2's failure is the table's. Purpose: a gold the drawbridge questions can rest on.</p><span class="meta"><span>Carried over from Phase 3</span><span class="str str-na">To do</span></span></li>
       <li><strong>Ground the two weak columns</strong><p><code>closed_periods</code> fails E1 at 89.9% (24 values not readable as its type, 17 quotes not in the text) and <code>seasonal</code> at 94.6%. Purpose: a column spec or prompt change for each, re-extracting only its group (T5), within a new approved budget.</p><span class="meta"><span>Carried over from Phase 3</span><span class="str str-na">To do</span></span></li>
-      <li><strong>Phase 4: knowledge units</strong><p>Concepts, rule cards with citations and procedure records, on the merged Phase 2 store and Phase 3 tables. Purpose: rules and procedures searchable as typed units.</p><span class="meta"><span>Phase 4</span><span class="str str-qual">In design</span></span></li>
-      <li><strong>Dates for the 21 superseded-only gov questions</strong><p>Their evidence exists only in superseded versions and they carry no date, so default search rightly returns none of it; Phase 2 reports them apart. Purpose: score them fairly in golden set v0.2.</p><span class="meta"><span>Carried over from Phase 2</span><span class="str str-na">To do</span></span></li>
+      <li><strong>Approve the 4B budget</strong><p>980 calls for the 4B run: drawbridge rule extraction, review and the simulation. The 4A run is done and used 399 of its 465 calls (<a href="#rs-phase4a">section 2.11</a>). 4B also needs the analysis extras installed, for the Z3 solver. Purpose: the rule-enforcement measurements Phase 4 is judged on.</p><span class="meta"><span>Phase 4</span><span class="str str-none">Needs approval</span></span></li><li><strong>Restore or redo the lost model replies</strong><p>gov's 3B drawbridge tables, its second-pass facts and its knowledge units were built from model replies in the cache the container change lost. Either restore <code>.cache/llm</code> from a backup, which brings them back unchanged, or approve about 1,071 calls (533 first-pass, about 538 second-pass). Claude Code does not pin temperature, so redone replies would very likely give new ids. gov-tables v0.1 and Phase 4's gov figures would then need regenerating. Purpose: the gov inputs both Phase 4 runs depend on.</p><span class="meta"><span>Rebuild</span><span class="str str-none">Needs a decision</span></span></li><li><strong>Phase 4: knowledge units and rule enforcement</strong><p>Rule cards, concepts, procedures, FAQ and table records as typed units with five new tools; drawbridge rules compiled into checkable rules; an out-of-process gate with one-time tokens and a tamper-evident log; and a drawbridge simulation with four agent setups. Done: every task that needs no model calls, each reviewed until a fresh reviewer approved, and the 4A run (R2 passes, R1 fails). Left: the 4B run, the X1 regression items and the write-up. Design rulings P37–P57 were added during the build. Purpose: rules and procedures searchable as units, and rule-bound actions enforced, not just advised.</p><span class="meta"><span>Phase 4</span><span class="str str-qual">Being built</span></span></li>
+      <li><strong>Decide on Phase 5B, the outside graph benchmark</strong><p>GraphRAG-Bench would cost 4,625 calls, or 3,155 for the smaller option. The recommendation is to skip it: the graph tools lost clearly in 5A, and the benchmark's data licence is unclear. Purpose: a comparison on someone else's graph questions.</p><span class="meta"><span>Phase 5</span><span class="str str-na">Optional</span></span></li>
+      <li><strong>If the graph is ever revisited</strong><p>Start with citations on whole sections, ended links and the reply limit, and measure on fresh test questions, because the present ones have been seen. Purpose: a fair second test of the idea.</p><span class="meta"><span>Carried over from Phase 5</span><span class="str str-na">Optional</span></span></li>
+      <li><strong>Dates for the 21 superseded-only gov questions</strong><p>Their evidence exists only in superseded versions and they carry no date, so default search rightly returns none of it; Phase 2 reports them apart. Purpose: score them fairly in golden set v0.3 (gov v0.2 is taken by the re-pin).</p><span class="meta"><span>Carried over from Phase 2</span><span class="str str-na">To do</span></span></li>
       <li><strong>Real principals and an authenticated transport</strong><p>Phase 2 uses synthetic tenants (20 views) and serves MCP over stdio, one caller per process; Phase 3's research tables come from one public document, so their access test is all-or-nothing. Purpose: a real organisation's directory, and HTTP with OAuth for multi-user serving.</p><span class="meta"><span>Carried over from Phase 2</span><span class="str str-na">To do</span></span></li>
-      <li><strong>Improve the golden sets (v0.2)</strong><p>Check every "not in the corpus" question against the corpus, require questions to name what they ask about, keep policy pairs in one split, and drop questions drawn from catalogue rows. Also fix the evidence bias Phase 1 found: overview and procedure evidence is exactly one baseline chunk, which favours the baseline chunker. Purpose: fair questions for every chunker.</p><span class="meta"><span>Carried over</span><span class="str str-na">To do</span></span></li>
+      <li><strong>Improve the golden sets (v0.3)</strong><p>Gov v0.2 now names the re-pin copy (<a href="#rs-rebuild">section 2.10</a>), so these changes become v0.3. Check every "not in the corpus" question against the corpus, require questions to name what they ask about, keep policy pairs in one split, and drop questions drawn from catalogue rows. Also fix the evidence bias Phase 1 found: overview and procedure evidence is exactly one baseline chunk, which favours the baseline chunker. Purpose: fair questions for every chunker.</p><span class="meta"><span>Carried over</span><span class="str str-na">To do</span></span></li>
       <li><strong>Harden the reply parser</strong><p>Three rare cases remain: a JSON example quoted after the answer, a cut-off reply with a nested object, and a reply that is a list. Purpose: a recovered reply should always be the one the model meant.</p><span class="meta"><span>Carried over</span><span class="str str-na">To do</span></span></li>
       <li><strong>Add a layout parser</strong><p>Bounding boxes for born-digital elements, and routed parsing across several backends. Purpose: the two Phase 1 exit criteria still open (one partly met, one deferred). Needs layout models.</p><span class="meta"><span>Carried over</span><span class="str str-na">To do</span></span></li>
       <li><strong>A better reranker, or none</strong><p>The one cross-encoder tried, trained on web search queries, lowered quality on every corpus. Purpose: try one that suits these corpora, or leave reranking off.</p><span class="meta"><span>Carried over</span><span class="str str-na">To do</span></span></li>
@@ -1155,7 +1600,7 @@
     <div class="cards">
       <div><strong>One repeat end to end</strong><p>Phase 1 answers were generated and judged once, so answer agreement across repeats is not measured.</p></div>
       <div><strong>Small dev splits</strong><p>43, 45 and 141 items, so the tuned weights are noisy. They were fixed before the test split was read.</p></div>
-      <div><strong>Golden evidence favours the baseline</strong><p>Overview and procedure evidence was drawn as exactly one baseline chunk, so it rarely fits one Phase 1 chunk. Golden set v0.2 should fix this.</p></div>
+      <div><strong>Golden evidence favours the baseline</strong><p>Overview and procedure evidence was drawn as exactly one baseline chunk, so it rarely fits one Phase 1 chunk. Golden set v0.3 should fix this.</p></div>
       <div><strong>One model each</strong><p>One embedding model (the baseline's) and one reranker were tried. A better model might change the picture.</p></div>
       <div><strong>Same model family</strong><p>The judge and the generator come from the same family, as in Phase 0.</p></div>
       <div><strong>One machine</strong><p>The 8.4-minute install timing is for one idle 4-core machine, with the embedding model already downloaded.</p></div>
@@ -1167,11 +1612,12 @@
       <div><strong>Temperature is not pinned</strong><p>Claude Code has no temperature setting. Saved calls replay exactly; a cold rerun may draft different questions.</p></div>
       <div><strong>Golden items are not human-checked</strong><p>They are model-drafted and code-verified only.</p></div>
       <div><strong>Questions favour keyword search</strong><p>A model wrote them while reading the source text, so they share its vocabulary. BM25's strength in the baseline may partly come from this.</p></div>
-      <div><strong>Others cannot fully reproduce the runs yet</strong><p>The research corpus needs the local PDF library, the research and bench golden sets are local only, and the gov corpus is fetched from live government sites that may change.</p></div>
+      <div><strong>Others cannot fully reproduce the runs yet</strong><p>The research corpus needs the local PDF library, and the research and bench golden sets are local only; both were lost with the old machine. The gov IRM pages change bytes on every download, so gov can only be rebuilt from saved files or by another re-pin.</p></div>
     </div>
   </section>
 
   <!-- =================== PART 4: REFERENCE =================== -->
+
   <div class="banner" id="sr" data-pn="04">
     <span class="tag"><svg class="ic" aria-hidden="true"><use href="#i-book"/></svg>Part 4 · Reference</span>
     <h2>Where things live and how to run them</h2>
@@ -1191,10 +1637,10 @@
           <tr><th scope="row"><code>docs/eval/providers.md</code></th><td>How to set up each model provider</td></tr>
           <tr><th scope="row"><code>src/adr_eval/</code></th><td>The evaluation harness, with its system registry and retrieval-only track</td></tr>
           <tr><th scope="row"><code>src/adr_store/</code></th><td>The evidence store: record format, structure parsers, store, structure-led chunks, retrieval and the <code>adr</code> tools (Phase 1); applicability and dedup overlays, the ACL snapshot and its enforcement, tool records and the tool index, snapshot handles and the MCP server (Phase 2); typed tables, entity resolution, the query engine, guarded SQL, the merge gate and the extractor in <code>tables/</code> (Phase 3)</td></tr>
-          <tr><th scope="row"><code>tests/</code></th><td>2,533 tests for the harness and the store</td></tr>
+          <tr><th scope="row"><code>tests/</code></th><td>6,769 tests for the harness and the store, 49 of them run on demand against the real data</td></tr>
           <tr><th scope="row"><code>config/</code></th><td>Run settings, model profiles and the price table; the synthetic ACL directory and policy in <code>config/acl/</code>; table contracts and extraction specs in <code>config/tables/</code>; no keys</td></tr>
           <tr><th scope="row"><code>corpora/</code></th><td>Pinned manifests for gov, research, bench and the ToolRet tool catalog; files download into <code>data/</code>, which is not committed</td></tr>
-          <tr><th scope="row"><code>golden/</code></th><td>Golden sets v0.1: gov items and its review exclusions; hash-pinned READMEs for research and bench; gov-tables v0.1, Phase 3's 120 drawbridge questions</td></tr>
+          <tr><th scope="row"><code>golden/</code></th><td>Golden sets v0.1: gov items and its review exclusions; hash-pinned READMEs for research and bench; gov-tables v0.1, Phase 3's 120 drawbridge questions. Gov v0.2, the same items after the IRM re-pin, is the set runs now read</td></tr>
           <tr><th scope="row"><code>results/</code></th><td>The six recorded baseline runs and their summary; the Phase 1, 2 and 3 results and run summaries in <code>results/phase1/</code>, <code>results/phase2/</code> and <code>results/phase3/</code></td></tr>
         </tbody>
       </table>
@@ -1229,7 +1675,7 @@ adr mcp --store &lt;store&gt; --as user:acme-0</code></pre>
     <p class="note"><code>adr</code> is not a security boundary; the enforcement point is the Tools API, served over MCP with one caller per server process. <code>adr mcp</code> needs the <code>[mcp]</code> extra. The Phase 2 measurements run with <code>adr-eval probes</code>, <code>p2-compare</code>, <code>tools-retrieval</code>, <code>tools-probes</code> and <code>mcp-probes</code>, with no model calls.</p>
     <p>Phase 3 adds typed tables, built as a candidate and promoted through the merge gate, and the two table tools:</p>
     <pre class="cmd" tabindex="0" aria-label="Phase 3 commands"><code>adr tables build --store &lt;store&gt;
-adr tables gate --store &lt;store&gt; --candidate &lt;tables id&gt; --gold golden/gov/v0.1 --max-flips 0
+adr tables gate --store &lt;store&gt; --candidate &lt;tables id&gt; --gold golden/gov/v0.2 --max-flips 0
 adr tables show --store &lt;store&gt;
 adr query --store &lt;store&gt; --as user:acme-0 --table fr_documents --filters '{"type": "Rule"}' --op count
 adr sql --store &lt;store&gt; --as user:acme-0 "SELECT type, count(*) FROM fr_documents GROUP BY type"
@@ -1238,7 +1684,7 @@ adr tables extract --store &lt;store&gt; --generator &lt;profile&gt; --max-calls
   </section>
 
   <section id="sr-commits" aria-labelledby="h-sr3">
-    <h3 id="h-sr3"><svg class="ic hic" aria-hidden="true"><use href="#i-audit"/></svg><span class="no">4.3</span>Commit trail for Phases 0 to 3</h3>
+    <h3 id="h-sr3"><svg class="ic hic" aria-hidden="true"><use href="#i-audit"/></svg><span class="no">4.3</span>Commit trail</h3>
     <div class="tbl-wrap">
       <table style="min-width:760px">
         <thead><tr><th>Commit</th><th>What it added</th><th>Purpose</th></tr></thead>
@@ -1295,6 +1741,17 @@ adr tables extract --store &lt;store&gt; --generator &lt;profile&gt; --max-calls
           <tr><td class="n">8ba36cf · 24882db · e6e6b10 · 2273dbd</td><th scope="row">Grounded extractor and second pass; gov-tables generator and the tables mode (stub-tested)</th><td>Everything 3B needs, tested before any model call</td></tr>
           <tr><td class="n">dfa8434 · 3f0e497 · 679e985</td><th scope="row">P22; the 3B run, gov-tables v0.1, Q2, E1, E2, T1–T6</th><td>1,411 of 1,500 approved calls; Q2 and E1 fail, the rest pass</td></tr>
           <tr><td class="n">d33c5fe · 51b0849</td><th scope="row">Probe references with the extraction tables; probes on the 3B build; then X1 and the Phase 3 write-up; squash-merged as 844cda1 (#8)</th><td>No leak on the 3B build; determinism; the Phase 3 verdict</td></tr>
+          <tr><td class="n">9e9dd0f … a751f01</td><th scope="row">Phase 4 design, plan and every no-call task, with review fix rounds and the whole-branch pre-run review</th><td>Knowledge units, rule compiler, gate and simulation, ready for the model runs</td></tr>
+          <tr><td class="n">a925c08 · 8a4016a · ba13f8d</td><th scope="row">Rebuild after the container change; gov IRM re-pin and golden gov v0.2; gov rebuilt through 3A</th><td>Stores back with no model calls; recorded figures reproduced</td></tr>
+          <tr><td class="n">1ce610f · 891e7c1 · 6779e3b</td><th scope="row">gov-rules and gov-procedures question sets; bench tuning</th><td>The new rule and procedure questions 4A is scored on</td></tr>
+          <tr><td class="n">0110a04 · c2d5c82 · 39f8bae · 685ecdd</td><th scope="row">Rulings P55, P56 and P57, with review fixes</th><td>Reference systems build without the lost replies and golden items</td></tr>
+          <tr><td class="n">abd39b1 · bc0185b</td><th scope="row">gov tuning; the 4A write-up and run summaries</th><td>R2 passes, R1 fails; 399 of 465 calls</td></tr>
+          <tr><td class="n">4157a22 · 4d26f4c</td><th scope="row">gov-graph question set; settings frozen for the 5A run</th><td>100 graph questions with checked answers; nothing tuned on test results</td></tr>
+          <tr><td class="n">ac0d4f2 · 8bbc861</td><th scope="row">The 5A run, layer verdicts and write-up, with review fixes</th><td>K2 fails and all five layers are dropped; 1,556 of 1,710 calls</td></tr>
+          <tr><td class="n">3828528 · 8df490f · 9020860</td><th scope="row">Same agent prompts on Python 3.12 and 3.13; two timing bugs in extraction and the gate</th><td>CI had failed since 13 December, first on 3.12 only; no measured result changes</td></tr>
+          <tr><td class="n">d6e2f68</td><th scope="row">Phases 4 and 5 squash-merged to <code>main</code> (#9)</th><td>The merged files equal the tested commit exactly</td></tr>
+          <tr><td class="n">1d66cda</td><th scope="row">Phase 6A: audit and repair, after its final review; every criterion measured on this commit</th><td>Faults found, and repaired only with a person's approval</td></tr>
+          <tr><td class="n">5864f3d</td><th scope="row">Phase 6A squash-merged to <code>main</code> (#10)</th><td>The merged files equal the tested commit exactly</td></tr>
         </tbody>
       </table>
     </div>
@@ -1306,7 +1763,11 @@ adr tables extract --store &lt;store&gt; --generator &lt;profile&gt; --max-calls
     <p>As a retriever it is level with the baseline, not better. The one gain, gov Recall@10 from 0.771 to 0.802, is fragile; answer accuracy shows no significant difference on any corpus; and the reranker made things worse and is switched off. So <code>baseline-linear</code> stays the reference for answers, and the store, its spans and its tools became the base for later phases. Phase 1 is merged (#6).</p>
     <p>Phase 2 is built, measured and merged (#7), and all 16 of its exit criteria pass with thresholds fixed in advance. Default search no longer shows superseded versions, and <code>as_of</code> serves dated questions much better (gov nDCG@10 +0.254 on dated questions). Each caller sees only their view: no leak in 1,403 probes through the Python API or in 300 of them re-run through the MCP server, and filtering equals an allowed-only index exactly. Tools are stored and searched as data with 99.8% less context, and every result carries a replayable snapshot handle. The limits are real: synthetic tenants, dates that come from snapshots, a stdio-only server, a thin tool-search margin, and 21 gov questions that need dates in golden set v0.2. </p>
     <p>Phase 3, the typed database, is merged (#8): 13 of its 15 exit criteria pass. Its tables rebuild byte for byte from the cache with zero calls, every value re-slices to its quote and names its spec, no table probe leaked, and every run repeats exactly. The metadata tables answer the frozen counting questions exactly, by construction. On new drawbridge questions the typed answers reach 0.680 against the baseline's 0.237, short of the 0.80 bar, so Q2 fails; most misses are disagreements between the two model extraction passes, and which is right is not known. Extraction grounding fails its bar on two of nine columns (E1).</p>
-    <p class="note">Status as of 21 November 2026: <code>main</code> at commit <code>844cda1</code> (Phase 3, #8); Phase 4 design on <code>claude/magical-lamport-n94rs3</code>. Baseline and Phase 1 figures are from the test split with one repeat under metric definitions version 2; Phase 2 figures are retrieval and probe measurements with no model calls (<code>results/phase2/README.md</code>); Phase 3 figures are in <code>results/phase3/README.md</code>.</p>
+    <p>Phase 4, knowledge units and rule enforcement, has finished its 4A run. Knowledge units find procedures much better than current search (Hit@5 +0.237 pooled, R2 passes), but not rules: current search was already at 0.926 and the units add +0.012, short of the bar, so R1 fails, though they return related provisions far more often and use about a third fewer tokens. Before 4A, measured without the model: no leak in 400 unit probes or 60 re-run through the MCP server; 120 of 120 fail-closed probes refused; the gate denied all 144 of its fault probes, its log verifies and every line replays to the same decision; and the rule compiler agreed with an independent reading of the rules on about 5.4 million checks. Two results are honest misses so far: citation resolution reaches 98.68% against a 99% bar, and on the older gov question set the new rule tools trail the current search (recall 0.307 against 0.411), because most of that set's answers are not binding rule statements; on the new gov-rules set the units are level or slightly ahead. The 4B run, which tests rule enforcement, waits for approval.</p>
+    <p>On 7–9 December everything that needs no model call was rebuilt on a new machine. Research, bench and the tool store match every recorded id. gov needed four IRM pages re-pinned and golden gov v0.2; under its new ids the recorded gov retrieval, temporal and 3A figures reproduce, with one difference of 8 tokens in one run's average result length. gov's drawbridge extraction must be restored from a backup or redone with model calls before Phase 4's runs.</p>
+    <p>Phase 5, graph and navigation, has finished its 5A run. The graph is sound: following it in code answers all 180 graph questions exactly. But the agent does worse with the graph tools than without them (42% against 74% exact), worse with the navigation tree (44% against 61%), and the other three layers do not help either. All five are off by default. The result is about these tools as built, with three replies per question; it does not show that a graph cannot help.</p>
+    <p>Phase 6A, audit and repair, is built, measured and merged (#10). The audit found every planted fault and flagged no near miss; approved repairs can be applied, interrupted and undone without damage; and a store without decisions behaves exactly as before. The faults were planted, so this does not show that unknown kinds are found, and no real usage exists to show that closing gaps helps users.</p>
+    <p class="note">Status as of 30 December 2026: <code>main</code> at commit <code>5864f3d</code> (Phase 6A, #10), on top of <code>d6e2f68</code> (Phases 4 and 5, #9), which was squash-merged from the Phase 4 build, the rebuild and the 4A run on <code>claude/magical-lamport-n94rs3</code> and the Phase 5 build and 5A run, at <code>9020860</code>. Baseline and Phase 1 figures are from the test split with one repeat under metric definitions version 2; Phase 2 figures are retrieval and probe measurements with no model calls (<code>results/phase2/README.md</code>); Phase 3 figures are in <code>results/phase3/README.md</code>; Phase 4A figures are in <code>results/phase4/README.md</code>; Phase 5A figures are in <code>results/phase5/README.md</code>; Phase 6A figures are in <code>results/phase6/README.md</code>.</p>
   </section>
 </main>
 </div>
@@ -1396,3 +1857,6 @@ adr tables extract --store &lt;store&gt; --generator &lt;profile&gt; --max-calls
     update();
   })();
 </script>
+
+</body>
+</html>
