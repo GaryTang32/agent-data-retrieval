@@ -7,13 +7,17 @@
 > database (merged, #8): 13 of its 15 exit criteria pass, and two (Q2 and E1) fail. Phase 4,
 > knowledge units: Part 4A is measured (the procedure criterion R2 passes, the rule criterion R1
 > fails), and Part 4B waits for approval to run; Phase 5's Part 5A is measured and keeps no layer; Phase 6's
-> Part 6A, audit and repair, is built and measured, and Parts 6B and 6C are not designed yet. Interfaces, file formats and
+> Part 6A, audit and repair, is measured and merged (#10), and Parts 6B and 6C are not designed yet. Interfaces, file formats and
 > results may change without notice.
 
 An all-in-one toolkit that turns unstructured documents and tools into a data lake that AI
 agents can retrieve from deterministically, built on schema engineering and graph
 engineering. It targets domain-specific and rare knowledge, where general-purpose search
 is weakest.
+
+**To review the project end to end** (objective, logic, implementation, tests, results and
+adoption), open [`reports/agent-data-retrieval-status.html`](reports/agent-data-retrieval-status.html)
+in a browser; Part 0 is the overview.
 
 ## Vision
 
@@ -73,7 +77,7 @@ flowchart LR
 | 3. Typed database | Grounded extraction into typed tables, guarded SQL, identical rebuilds | ✅ Merged (#8, [results](results/phase3/README.md)): 13 of 15 criteria pass; Q2 and E1 fail | 12 of 12 | `██████████` |
 | 4. Knowledge units | Rules, procedures and concepts as searchable records with citations | 🟡 Part 4A measured ([results](results/phase4/README.md)): R2 passes, R1 fails, and U2 is below its bar. Part 4B (rule bindings, the gate and the simulation) has not run and waits for approval | 21 of 23 | `█████████░` |
 | 5. Graph and navigation | Statement graph and navigation tree, kept only if they beat Phases 1–4 | 🟡 Part 5A measured ([results](results/phase5/README.md)): the builds pass their checks, but K2 fails and all five layers are dropped (off by default). Part 5B not run | 16 of 16 | `██████████` |
-| 6. Closed loop and governance | Audits, gap mining, exporters, a public harness | 🟡 Part 6A, audit and repair, measured ([results](results/phase6/README.md)): 11 of 12 criteria pass; A4 passes on gov and is not measured on the other two stores. The 26 errors found in the gov store are [decided and applied](results/phase6/gov-decisions/README.md). 6B (exporters) and 6C (public harness) are not designed | 13 of 13 (6A) | `███░░░░░░░` |
+| 6. Closed loop and governance | Audits, gap mining, exporters, a public harness | 🟡 Part 6A, audit and repair, merged (#10, [results](results/phase6/README.md)): 11 of 12 criteria pass; A4 passes on gov and is not measured on the other two stores. The 26 errors found in the gov store are [decided and applied](results/phase6/gov-decisions/README.md). 6B (exporters) and 6C (public harness) are not designed | 13 of 13 (6A) | `███░░░░░░░` |
 
 Phases 3 and 4 can run in parallel. "Steps" are the steps in each phase's implementation plan,
 so a bar shows work done, not quality reached: a phase counts as done only when its exit
@@ -152,7 +156,7 @@ design targets taken from the research, not results.
 | **3. Typed deterministic database** | Schema contracts, grounded extraction with span checks, entity resolution, a semantic layer with guarded SQL, zero-call rebuilds with identical checksums. | **Merged (#8).** 13 of 15 exit criteria pass; Q2 (accuracy on new drawbridge questions) and E1 (grounding of two columns) fail ([results](results/phase3/README.md)) |
 | **4. Knowledge units and enforcement** | Concepts, rule cards with citations, procedure records, FAQ and table records, executable rule bindings behind review and tests. | **Part 4A measured.** Procedures (R2) pass; rules (R1) fail ([results](results/phase4/README.md)). Part 4B, the rule bindings, has not run |
 | **5. Graph and navigation layers** | Bitemporal statement graph with typed graph tools, markdown navigation tree, facet taxonomy. Each layer is kept only if it beats the earlier phases on accuracy or tokens. | **Part 5A measured; no layer kept.** The graph agent answers 0.420 of the held-out graph questions exactly, against a 0.90 bar and 0.739 for the earlier tools ([results](results/phase5/README.md)). Part 5B not run |
-| **6. Closed loop, interoperability and governance** | Gap mining and audits, spec v1.0, exporters to external catalogs and graph stores, a public neutral harness. | **Part 6A measured** (gap mining and audits, with repairs that a person approves): 11 of 12 criteria pass and one is measured on one store only ([results](results/phase6/README.md)). The rest is not designed |
+| **6. Closed loop, interoperability and governance** | Gap mining and audits, spec v1.0, exporters to external catalogs and graph stores, a public neutral harness. | **Part 6A merged (#10)** (gap mining and audits, with repairs that a person approves): 11 of 12 criteria pass and one is measured on one store only ([results](results/phase6/README.md)). The rest is not designed |
 
 The full roadmap with exit criteria is in
 [`reports/Agent data retrieval research summary.md`](reports/Agent%20data%20retrieval%20research%20summary.md).
@@ -214,7 +218,7 @@ and eCFR dates come from pinned snapshots; the write-up lists every limit.
 
 ### Phase 3 results
 
-Measured on the branch, not yet merged ([`results/phase3/README.md`](results/phase3/README.md)).
+Merged (#8) ([`results/phase3/README.md`](results/phase3/README.md)).
 Part 3A made no model call; part 3B made 1,411 of the 1,500 calls the user approved. 13 of the
 15 exit criteria pass, with thresholds fixed before any result:
 
