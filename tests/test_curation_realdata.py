@@ -13,7 +13,9 @@ from pathlib import Path
 
 import pytest
 
+from adr_store.curation.state import read_base
 from adr_store.store import Store
+from tests.realdata_stores import before_decisions
 
 pytestmark = pytest.mark.realdata
 
@@ -29,15 +31,21 @@ def listing(path: Path) -> dict[str, tuple[int, int]]:
 
 
 @pytest.fixture(scope="module")
-def audits():
+def copies(tmp_path_factory):
+    return tmp_path_factory.mktemp("before-decisions")
+
+
+@pytest.fixture(scope="module")
+def audits(copies):
     """`audits(corpus)`: [(seconds, bytes)] of `adr audit --json` in two fresh processes, each with
-    its own hash seed."""
+    its own hash seed, on the store before any decision."""
     done: dict[str, list[tuple[float, bytes]]] = {}
 
     def run(corpus: str) -> list[tuple[float, bytes]]:
         path = REPO / ".cache" / "store-p2" / corpus
         if not (path / "units" / "HEAD").is_file():
             pytest.skip(f"no scratch store with units at {path}")
+        path = before_decisions(path, copies)
         if corpus not in done:
             before, runs = listing(path), []
             for _ in range(2):
@@ -75,11 +83,25 @@ def test_two_processes_give_the_same_report(corpus, audits):
     assert report["corpus"] == corpus and report["coverage"]["units"] > 0
 
 
-def test_real_suggestions_validate_and_write_nothing():
+def test_no_error_is_left_on_a_store_with_decisions():
+    """The owner's decisions of 2026-12-30: each of the 26 errors is repaired or waived."""
+    path = REPO / ".cache" / "store-p2" / "gov"
+    if not (path / "units" / "HEAD").is_file() or read_base(path) is None:
+        pytest.skip(f"no scratch store with decisions at {path}")
+    report = json.loads(subprocess.run(
+        [sys.executable, "-m", "adr_store.cli", "audit", "--store", str(path),
+         "--as-of", "2026-12-30", "--json"], capture_output=True, check=True, cwd=REPO,
+        env={**os.environ, "HF_HUB_OFFLINE": "1"}).stdout)
+    assert not [f for f in report["findings"] if f["severity"] == "error"]
+    assert len(report["waived"]) == 15 and not report["orphaned"]
+
+
+def test_real_suggestions_validate_and_write_nothing(copies):
     """What is suggested for the gov store is for its stewards: only a dry run, twice."""
     path = REPO / ".cache" / "store-p2" / "gov"
     if not (path / "units" / "HEAD").is_file():
         pytest.skip(f"no scratch store with units at {path}")
+    path = before_decisions(path, copies)
     before = listing(path)
     first, second = (subprocess.run(
         [sys.executable, "-m", "adr_store.cli", "curate", "suggest", "--store", str(path),

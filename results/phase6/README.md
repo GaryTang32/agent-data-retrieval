@@ -2,8 +2,8 @@
 
 > **Part 6A only**, measured on 2026-12-29 under the
 > [Phase 6 design](../../docs/superpowers/specs/2026-12-28-phase6-design.md) (§11, criteria and bars
-> fixed before anything was built). **No model call was made.** Everything ran on scratch copies; the
-> real stores were only read. Parts 6B (exporters) and 6C (public harness) are outlined, not designed.
+> fixed before anything was built). **No model call was made.** Every measurement ran on scratch copies; the
+> real stores were only read until the owner's [decisions](#the-real-stores) of 2026-12-30. Parts 6B (exporters) and 6C (public harness) are outlined, not designed.
 
 **Verdict.** Of the twelve criteria, eleven pass on every store they apply to. A4 passes on gov and is **not
 measured** on research and bench: each lacks a golden set for one of the two gates. What could be run there
@@ -122,8 +122,12 @@ reference is better than the suggested waiver. Seven get no suggestion.
 
 **Rehearsal.** On a scratch copy of gov, all 26 were decided as recommended (5 references corrected, 6 end dates added,
 15 left as they are) and applied with the committed tuning: 0 flips, no dev item lost, no decision without effect. The dry run took 196 s and
-the apply 184 s. The audit afterwards lists no `error`. Nothing was decided on the real store: that is
-for its owner.
+the apply 184 s. The audit afterwards lists no `error`.
+
+**The real decisions.** On 2026-12-30 the owner of the gov store approved the same 26 recommendations, as one list. They were recorded as `user:owner`
+and applied to the real store: 0 flips, no dev item lost, and no `error` left. Every table above describes the store before that.
+Afterwards 48 expired documents, five more, are still returned by default search, because five of the six rules that got an end date have ended.
+[`gov-decisions/`](gov-decisions/README.md) lists each decision and holds a copy, from which the repaired store was rebuilt with the same ids.
 
 ## Corrections to the probes
 
@@ -185,3 +189,4 @@ adr-eval curation --criterion R1 --store .cache/store-p2/gov --before-src T/befo
 Totals only: no id, title or text of research or bench.
 
 - [`criteria.json`](criteria.json): the result and counts of each criterion on each store, with the commit it was measured on.
+- [`gov-decisions/`](gov-decisions/README.md): the owner's decisions on the gov store.
