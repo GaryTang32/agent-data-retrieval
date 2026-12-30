@@ -195,6 +195,7 @@ from adr_eval.probes.acl import (
 from adr_eval.probes.temporal import first_line
 from adr_store import acl, handles
 from adr_store import tools_graph as tg
+from adr_store.curation.model import set_of
 from adr_store.graph import facets as facets_mod
 from adr_store.graph import tree as tree_mod
 from adr_store.graph import view as graph_view
@@ -876,7 +877,7 @@ def stored_built(store_path: Path, graph_id: str) -> BuiltGraph:
                       units_id=m.units_id, shards=shards, cross=cross,
                       predicates_sha256=m.predicates_sha256, patterns_sha256=m.patterns_sha256,
                       index_fingerprint=m.index_fingerprint, dedup_id=m.dedup_id,
-                      code_version=m.code_version, pages=pages)
+                      code_version=m.code_version, pages=pages, curation=set_of(m))
 
 
 def restrict(built: BuiltGraph, docs: frozenset[str], text: Callable[[str], str]

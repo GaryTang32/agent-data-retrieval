@@ -92,7 +92,7 @@ def text_differs_from_newest(store: Store, p) -> bool:
 
 
 def valid_from(store: Store, doc_id: str) -> date:
-    return ap.load_overlay(store.path, store.snapshot_id).records[doc_id].valid_from
+    return ap.load_overlay(store.path, store.snapshot_id, curation=None).records[doc_id].valid_from
 
 
 # -- the rule universe and the draw ----------------------------------------------------------------

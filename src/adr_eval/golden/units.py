@@ -264,7 +264,9 @@ def rule_universe(store: Store) -> dict[str, list[Provision]]:
 
 
 def _overlay(store: Store) -> ap.Applicability:
-    overlay = ap.load_overlay(store.path, store.snapshot_id)
+    from adr_store.handles import served_overlay  # it loads a module of the graph package
+
+    overlay = served_overlay(store.path, store.snapshot_id)
     if overlay is None:
         raise GoldenError(f"{store.path}: no applicability overlay for snapshot "
                           f"{store.snapshot_id[:12]}: an older version's valid_from is unknown"

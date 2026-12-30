@@ -1,6 +1,7 @@
 """Phase 5 on the real corpora's scratch stores (`.cache/store-p2/<corpus>`) with no model call
 (spec §4.1, §16.1 T1, N1, F1 and the S1 build check; Task 14): the promoted `graph/HEAD` is the
-graph of the store's current units and tables, its counts are the survey's, every node
+graph of the store's current units and tables (of a store with decisions in force: of the base they
+were applied to, in a copy), its counts are the survey's, every node
 contribution's evidence lies in its home document, every document of a view has a document node,
 and a rebuild in a fresh process (in a hard-linked scratch copy under `tmp_path`, without the
 store's graph and log) gives the same graph id, the same files, the same lint report and the same
@@ -21,12 +22,18 @@ import pytest
 from adr_eval.probes import graph as pg
 from adr_store import acl
 from adr_store.graph.facets import view_docs
-from adr_store.graph.overlay import CODE_VERSION, load_graph_manifest, read_graph_head
+from adr_store.graph.overlay import (
+    CODE_VERSION,
+    _manifest_bytes,
+    load_graph_manifest,
+    read_graph_head,
+)
 from adr_store.graph.tree import INDEX_LIMIT, MAX_DEPTH
 from adr_store.graph.view import load, visible
 from adr_store.store import Store
 from adr_store.tables.overlay import read_head
 from adr_store.units.overlay import read_units_head
+from tests.realdata_stores import before_decisions
 
 pytestmark = pytest.mark.realdata
 
@@ -76,13 +83,23 @@ NODES = {
 
 
 _SYNCED: set[str] = set()
+_COPIES = Path()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _copies(tmp_path_factory):
+    """Where the copies of stores with decisions go."""
+    global _COPIES
+    _COPIES = tmp_path_factory.mktemp("before-decisions")
 
 
 def store_path(corpus: str) -> Path:
-    """The corpus's store, its ACL snapshot refreshed once per session."""
+    """The corpus's store (before its decisions, if it has any), its ACL snapshot refreshed once
+    per session."""
     path = SCRATCH / corpus
     if not (path / "HEAD").is_file() or read_graph_head(path) is None:
         pytest.skip(f"no scratch store with a graph/HEAD at {path}")
+    path = before_decisions(path, _COPIES)
     if corpus not in _SYNCED:
         acl.sync(path)
         _SYNCED.add(corpus)
@@ -123,6 +140,17 @@ def test_head_is_the_graph_of_the_current_units_and_tables(corpus):
     assert m.snapshot == Store.open(path).snapshot_id
     assert (read_head(path), read_units_head(path)) == HEADS[corpus]
     assert (m.tables_id, m.units_id) == HEADS[corpus]
+
+
+@pytest.mark.parametrize("corpus", CORPORA)
+def test_the_head_manifest_is_its_own_bytes(corpus):
+    """Phase 6A changes no id (R1). Reads only, so not through `store_path`."""
+    path = SCRATCH / corpus
+    head = read_graph_head(path)
+    if head is None:
+        pytest.skip(f"no graph/HEAD at {path}")
+    data = (path / "graph" / "builds" / head / "manifest.json").read_bytes()
+    assert _manifest_bytes(load_graph_manifest(path, head)) == data
 
 
 @pytest.mark.parametrize("corpus", CORPORA)

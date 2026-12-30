@@ -170,8 +170,11 @@ snapshots only), and an older tool snapshot's tools likewise; the `view` logged 
 snapshot read. A replay gives the result again, the dedup note of a handle without a dedup
 overlay included (an overlay built since is not used, and the note is `dedup.missing`'s, as
 before). Without a handle, a result's handle is the store as the call found it: what the call
-used, and the rest as it is now (`handles.current`, which never fails: a damaged record is a
-null part, so such a call behaves as before handles existed). A handle given is logged in
+used, and the rest as it is now (`handles.current`: a damaged record is a null part, so such a
+call behaves as before handles existed). The units, the graph, the decision set in force and
+with it the applicability overlay come from one reading per call (`Tools._served`), so a move
+of them (`curation.state.move`) during the call does not mix two states; a damaged curation
+state refuses the call, whatever the tool (Phase 6 spec §8). A handle given is logged in
 `args` (as a dict); every line carries `handle` (the result's, or the one given when the call
 failed). `search` and `grep` page with `cursor`, the previous result's `next_cursor`: for
 `search` a rank offset (ranks offset+1 to offset+top of the same ranking, at most `CHANNEL_K`
@@ -280,6 +283,14 @@ given the store, so a path under `/communities/` computes the caller's communiti
 time (`graph.communities`, cached write-once in the store, Task 9). `tree_view` is an
 operator call, not served over MCP, that gives the same tree (view, facet checks, hidden titles,
 store) to `adr graph export-tree | lint | facets`; it is logged as `tree_view`.
+
+`report_gap(question, tried)` and `kb_propose(kind, target, change, evidence, reason)` (Phase 6 spec
+§6.2, §7, §9) are the only tool calls that write more than the log: a line of `curation/gaps.jsonl`,
+or a proposal, in the caller's name, for a steward to decide on. No build, HEAD or result changes.
+They need the ACL layer and units in use, and take no handle. Their log lines carry `units`, the
+number of characters of the text given (`args`) and the id of the proposal, never the text; a
+refusal that can quote the text is logged without it (`Unquoted`). What they check is in
+`adr_store.curation.agent`.
 """
 
 from __future__ import annotations
@@ -317,8 +328,9 @@ from adr_store.applicability import (
     Filters,
     exclusion_reason,
     load_overlay,
-    overlay_path,
+    overlay_file,
 )
+from adr_store.curation.state import Ids
 from adr_store.embedding import EmbeddingCache
 from adr_store.graph import facets as facets_mod
 from adr_store.graph import tree as tree_mod
@@ -353,7 +365,8 @@ from adr_store.units import tools_units as tu
 from adr_store.units.concepts import _KIND_RANK, _UNIT_ID, scope_contains
 from adr_store.units.contracts import UNIT_TYPES
 from adr_store.units.ecfr import normalise_rule_id
-from adr_store.units.envelope import Unit
+from adr_store.units.envelope import RETIRED, Unit, is_retired
+from adr_store.units.overlay import load_units_manifest
 from adr_store.units.procedures import ProcedureBody
 from adr_store.units.render import render_mermaid, render_skill
 
@@ -391,6 +404,9 @@ NO_BINDINGS = ("no bindings for snapshot {}…; run `adr units review` and `adr 
                "promote`")
 BINDINGS_UNITS = ("the current bindings {} were built against units {}, not the units {} this "
                   "call reads; promote bindings built against them")
+BINDINGS_RETIRED = ("the current bindings {} hold a rule of a rule card that a decision retired; a "
+                    "person must either remove the rule from the rulebook or withdraw the "
+                    "retirement")
 ENFORCEMENT_CACHE = 4  # loaded bindings contexts kept in memory (by store, bindings, units)
 UNKNOWN_RULE = "no rule card with that rule_id is in force for this caller"
 UNKNOWN_PROCEDURE = "no procedure with that id"
@@ -399,6 +415,7 @@ UNIT_LIMIT_MAX = 100  # most hits, cards or catalog entries one unit call return
 NEAREST = 5  # labels `define` suggests for an unknown term
 HIT_TEXT_MAX = 1_000  # characters of reader text in a `unit_search` hit (`truncated` beyond)
 PROCEDURE_VIEWS = ("catalog", "skill", "mermaid", "ir")
+NO_WRITER = "this call is made in a caller's name, and runs only with the ACL layer"
 
 
 class ToolError(Exception):
@@ -412,6 +429,14 @@ class AccessDenied(ToolError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+class Unquoted(ToolError):
+    """A refusal whose message can quote the call; the log gets `logged` in its place."""
+
+    def __init__(self, message: str, logged: str):
+        super().__init__(message)
+        self.logged = logged
 
 
 @dataclass(frozen=True)
@@ -445,9 +470,14 @@ def make_reranker() -> CrossEncoderReranker:
 # -- results ------------------------------------------------------------------------------
 
 
+def _fields(items: list[tuple[str, Any]]) -> dict:
+    """A result's fields; those that only a curated unit gives are left out when null."""
+    return {k: v for k, v in items if v is not None or k not in ("curated", "status")}
+
+
 class _Result:
     def to_dict(self) -> dict:
-        return asdict(self)
+        return asdict(self, dict_factory=_fields)
 
 
 @dataclass(frozen=True)
@@ -657,6 +687,7 @@ class Sense(_Result):
     doc_id: str
     start: int  # the definition's span in the document
     end: int
+    curated: bool | None = None  # true for a unit that a decision changed or added
 
 
 @dataclass(frozen=True)
@@ -686,6 +717,7 @@ class RuleCard(_Result):
     conditions: list | None  # where extracted (enrichment), else None
     bindings: list[dict]
     closure: list[dict]
+    curated: bool | None = None  # as `Sense.curated`
 
 
 @dataclass(frozen=True)
@@ -707,7 +739,7 @@ class ProcedureLookupResult(_Result):
     id: str | None
     view: str
     catalog: list[dict] | None  # {rank, unit_id, canonical_ref, title, when_to_use, doc_id,
-    #                             score}
+    #                             score}; `curated` and `status` as below, only when set
     rendering: str | dict | None  # SKILL.md, Mermaid or the IR of the procedure `id`
     snapshot: str
     units: str
@@ -716,11 +748,19 @@ class ProcedureLookupResult(_Result):
 
 
 @dataclass(frozen=True)
+class CuratedProcedureResult(ProcedureLookupResult):
+    """The rendering of a procedure that a decision changed: a rendering has no room to say so."""
+
+    curated: bool | None = None  # as `Sense.curated`
+    status: str | None = None  # "retired", or left out
+
+
+@dataclass(frozen=True)
 class UnitSearchResult(_Result):
     query: str
     types: list[str]
     hits: list[dict]  # {rank, unit_id, type, title, canonical_ref, doc_id, start, end,
-    #                   status, score, text, truncated, pointer}
+    #                   status, score, text, truncated, pointer}; and `curated` as above
     snapshot: str
     units: str
     applicability_filters: dict
@@ -744,6 +784,18 @@ class CheckRulesResult(_Result):
     snapshot: str
     units: str
     handle: dict | None = None
+
+
+@dataclass(frozen=True)
+class Acknowledged(_Result):
+    received: bool
+
+
+@dataclass(frozen=True)
+class Proposed(_Result):
+    """The id of the open proposal that says what was proposed."""
+
+    proposal_id: str
 
 
 # -- helpers ------------------------------------------------------------------------------
@@ -1086,11 +1138,11 @@ class Tools:
     Only the tool methods (`search`, `read`, `grep`, `search_tools`, `load_tool`,
     `describe_tables`, `query_table`, `sql`, `define`, `rule_lookup`, `procedure_lookup`,
     `unit_search`, `check_rules`, `graph_find`, `graph_neighbors`, `graph_paths`, `related`,
-    `browse`) serve a caller; the MCP layer must call nothing else (`tree_view` gives the
-    operator a caller's tree to export or lint). `index`, `tools_index`, `active_index`,
-    `active_system` and `active_tool_index` are operator calls, refused with the ACL layer
-    (`index` and `tools_index` after resolving access, so they are logged with the caller's
-    decision)."""
+    `browse`, and `report_gap` and `kb_propose`, which write) serve a caller; the MCP layer must
+    call nothing else (`tree_view` gives the operator a caller's tree to export or lint).
+    `index`, `tools_index`, `active_index`, `active_system` and `active_tool_index` are operator
+    calls, refused with the ACL layer (`index` and `tools_index` after resolving access, so they
+    are logged with the caller's decision)."""
 
     def __init__(self, store_path: Path, *, emb_cache: Path = DEFAULT_EMB_CACHE,
                  acl: bool = False, caller: str | None = None,
@@ -1183,7 +1235,9 @@ class Tools:
                 result, ids, extra = fn()
                 read = self.snapshot  # the content snapshot the call read
             except BaseException as e:  # refused, unexpected or interrupted: logged, re-raised
-                if isinstance(e, (ToolError, StoreError)):
+                if isinstance(e, Unquoted):
+                    error = e.logged
+                elif isinstance(e, (ToolError, StoreError)):
                     error = str(e)
                 elif isinstance(e, KeyboardInterrupt):
                     error = "interrupted"
@@ -1331,7 +1385,18 @@ class Tools:
             known["dedup"] = handles_mod.file_sha256(dedup_mod.overlay_path(
                 self.store_path, self.snapshot, self._index.chunker,
                 self._content_sha256(self._index)))
-        return handles_mod.current(self.store_path, self.snapshot, **known).model_dump()
+        return handles_mod.current(self.store_path, self.snapshot, ids=self._served(),
+                                   **known).model_dump()
+
+    def _served(self) -> Ids:
+        """The decision set, units and graph the call runs on: the handle's, or the store's as
+        the call first read them (`handles.served`), so one call never mixes two moves. Every
+        result needs them for its handle, so a damaged curation state refuses the call."""
+        if "served" not in self._memo:
+            h = None if self._pin is None else self._pin.handle
+            self._memo["served"] = handles_mod.served(self.store_path, self.snapshot) \
+                if h is None else Ids(h.curation, h.units, h.graph)
+        return self._memo["served"]
 
     def _access(self) -> Access | None:
         """The caller's access to the store as it is now (None without the ACL layer); a
@@ -1400,9 +1465,10 @@ class Tools:
     # -- applicability ------------------------------------------------------------------
 
     def _applicability(self) -> Applicability | None:
-        """The applicability overlay of the snapshot, or None: a stat on every call, the
-        parse reused while the file is the same. With a handle: the overlay it names (by id),
-        or none when it names none."""
+        """The applicability overlay of the snapshot and the decision set in force (its curated
+        overlay, when it has one), or None: a stat on every call, the parse reused while the
+        file is the same. With a handle: the overlay it names (by id), or none when it names
+        none."""
         overlay = self._applicability_file()
         if self._pin is not None and (overlay is None or overlay.overlay_id !=
                                       self._pin.applicability):
@@ -1414,13 +1480,18 @@ class Tools:
         return overlay
 
     def _applicability_file(self) -> Applicability | None:
-        key = _stat_key(overlay_path(self.store_path, self.snapshot))
+        ids, pin = self._served(), self._pin
+        curation = ids.curation
+        named = None if curation is None else (
+            pin and pin.applicability or handles_mod.dates_of(self.store_path, ids))
+        path = overlay_file(self.store_path, self.snapshot, curation, named)
+        key = _stat_key(path)
         if key is None:
             return None
-        key = (self.snapshot, key)
+        key = (self.snapshot, path.name, key)
         if self._overlay is not None and self._overlay[0] == key:
             return self._overlay[1]
-        overlay = load_overlay(self.store_path, self.snapshot)
+        overlay = load_overlay(self.store_path, self.snapshot, named, curation=curation)
         self._overlay = None if overlay is None else (key, overlay)
         return overlay
 
@@ -2473,7 +2544,7 @@ class Tools:
             if units_id is None:
                 raise ToolError(NO_HANDLE_UNITS)
         else:
-            units_id = handles_mod.units_head(self.store_path, self.snapshot)
+            units_id = self._served().units
             if units_id is None:
                 raise ToolError(NO_UNITS.format(self.snapshot[:12]))
         m = handles_mod.units_manifest(self.store_path, units_id)
@@ -2495,12 +2566,16 @@ class Tools:
                 raise ToolError(NOT_PINNED.format(units_id[:12], self.store_path))
         fields["units"] = self._memo["units"] = units_id
         self._memo["unit_index"] = unit_index
-        emb = make_embedding_cache(self.emb_cache) if tuning["w"] < 1 else None
+        emb = self._unit_embedding() if tuning["w"] < 1 else None
         try:
             return tu.UnitSet.of(self.store_path, units_id, m, tuning, emb)
         except units_index.UnitVectorsMissing as e:
             raise ToolError(f"{e}; {NOT_PINNED.format(units_id[:12], self.store_path)}") \
                 from e
+
+    def _unit_embedding(self) -> EmbeddingCache:
+        """The embedding cache of a call's unit index; a new one hashes the model file."""
+        return make_embedding_cache(self.emb_cache)
 
     def _unit_scope(self, filters: dict, fields: dict
                     ) -> tuple[_Applied, frozenset[str] | None, frozenset[str] | None,
@@ -2550,6 +2625,12 @@ class Tools:
                     None)
         return ref, None if unit is None else tu.subpart(unit), None
 
+    def _nearest(self, key: str, concepts: list[Unit]) -> list[str]:
+        """The `NEAREST` labels of `concepts` closest to the base key `key`. It takes time by the
+        length of the term, so `curation.gaps`, which runs lookups again, leaves it out."""
+        labels = sorted({x for u in concepts for x in tu.labels(u)})
+        return sorted(labels, key=lambda x: (tu.edit_distance(key, base_key(x)), x))[:NEAREST]
+
     def define(self, term: str, context: str | None = None, *, as_of=None,
                include_superseded: bool = False,
                handle: handles_mod.Handle | dict | None = None) -> DefineResult:
@@ -2584,12 +2665,9 @@ class Tools:
 
             senses = [Sense(u.unit_id, u.body["pref_label"], dict(u.body["scope"]),
                             u.body["definition"]["text"], u.doc_id,
-                            *u.body["definition"]["span"]) for u in sorted(found, key=rank)]
-            nearest = []
-            if not senses:
-                labels = sorted({x for u in concepts for x in tu.labels(u)})
-                nearest = sorted(labels, key=lambda x: (tu.edit_distance(key, base_key(x)), x)
-                                 )[:NEAREST]
+                            *u.body["definition"]["span"], curated=tu.curated(u))
+                      for u in sorted(found, key=rank)]
+            nearest = [] if senses else self._nearest(key, concepts)
             res = DefineResult(term, senses, nearest, self.snapshot, us.units_id,
                                applied.filters.to_dict(), handle=self._result_handle())
             return res, [x.unit_id for x in senses], {}
@@ -2691,7 +2769,8 @@ class Tools:
             b = u.body
             out.append(RuleCard(u.unit_id, u.canonical_ref, u.version, u.doc_id, b["modality"],
                                 b["text"], *tu.span(u), tu.model_value(b.get("conditions")),
-                                [{"id": x} for x in b.get("bindings", [])], entries))
+                                [{"id": x} for x in b.get("bindings", [])], entries,
+                                tu.curated(u)))
         return out
 
     def procedure_lookup(self, task: str | None = None, *, id: str | None = None,
@@ -2703,8 +2782,9 @@ class Tools:
         for `task`, at most `limit`; or the procedure `id` (a unit id or canonical ref) as
         its catalog entry, SKILL.md, Mermaid or IR (`view`). Only procedures of the
         documents of the caller's view that the filters admit (`as_of`; superseded ones
-        excluded) are considered; an unknown or hidden id is `UNKNOWN_PROCEDURE`. One level
-        of disclosure. `handle` pins the call."""
+        excluded) are considered; an unknown or hidden id is `UNKNOWN_PROCEDURE`. One that a
+        decision retired is found by its unit id only, and says so. One level of
+        disclosure. `handle` pins the call."""
         fields = self._unit_fields()
 
         def run():
@@ -2721,7 +2801,7 @@ class Tools:
             n = _unit_limit(limit)
             us = self._units(fields)
             applied, docs, admitted, allowed = self._unit_scope({"as_of": as_of}, fields)
-            catalog = rendering = None
+            catalog = rendering = marks = None
             if task is not None:
                 catalog = [tu.catalog_entry(us.units[i], rank, score) for rank, (i, score)
                            in enumerate(us.index.search(task, types=("procedure",), view=docs,
@@ -2743,10 +2823,12 @@ class Tools:
                     rendering = render_mermaid(ProcedureBody.model_validate(unit.body))
                 else:
                     rendering = json.loads(json.dumps(unit.body))
+                if view != "catalog" and tu.curated(unit):
+                    marks = {"curated": True, "status": RETIRED if is_retired(unit) else None}
                 shown = [unit.unit_id]
-            res = ProcedureLookupResult(task, id, view, catalog, rendering, self.snapshot,
-                                        us.units_id, applied.filters.to_dict(),
-                                        handle=self._result_handle())
+            made = ProcedureLookupResult if marks is None else CuratedProcedureResult
+            res = made(task, id, view, catalog, rendering, self.snapshot, us.units_id,
+                       applied.filters.to_dict(), handle=self._result_handle(), **(marks or {}))
             return res, shown, {}
 
         args = {"task": _filters_arg(task), "id": _filters_arg(id), "view": _filters_arg(view),
@@ -2809,14 +2891,15 @@ class Tools:
         date or datetime; default the version not superseded) picks the 33 CFR 117 version in
         force. It executes nothing and issues no token. The bindings are `bindings/HEAD`'s
         (NO_BINDINGS when there is none for the snapshot the call reads; refused when they
-        were built against other units than the call reads); bindings that do not load, or
+        were built against other units than the call reads, or bind a rule to a retired card);
+        bindings that do not load, or
         anything the decision fails closed on, give a deny under `adr.gate.fail-closed@1`.
         Enforcement ignores visibility: the rule ids and versions are given whatever the
         caller can see, and a rule's text only when its source document is visible (P5).
         Logged as a read, with the SHA-256 of the facts and never the facts. `handle` pins
         the call's snapshot and units."""
         from adr_store.bindings import decide as dm
-        from adr_store.bindings.manifest import BINDINGS_DIR
+        from adr_store.bindings.manifest import BINDINGS_DIR, RetiredRuleError
 
         fields = {**self._unit_fields(), "bindings": None}
 
@@ -2830,6 +2913,8 @@ class Tools:
             fields["bindings"] = bindings_id
             try:
                 enf = self._enforcement(bindings_id, us.units_id)
+            except RetiredRuleError:
+                raise ToolError(BINDINGS_RETIRED.format(bindings_id[:12])) from None
             except Exception as e:  # noqa: BLE001 - bindings that do not load deny (P15)
                 enf, d = None, dm.fail_closed(f"the bindings do not load: {type(e).__name__}")
             if enf is not None:
@@ -2865,6 +2950,65 @@ class Tools:
                 "as_of": _filters_arg(as_of)}
         return self._call("check_rules", args, run, fields, handle=handle)
 
+    # -- what an agent may write (Phase 6) ---------------------------------------------
+
+    def report_gap(self, question: str, tried: list[str] | None = None) -> Acknowledged:
+        """Record for the store's stewards that the caller could not find enough about `question`,
+        with what they `tried` (Phase 6 spec §6.2). Nothing that is served changes. The limits are
+        those of `curation.agent`."""
+        def write(agent, caller, now):
+            agent.report(self.store_path, caller, question, tried, now)
+            return Acknowledged(True), []
+
+        return self._write_call("report_gap", (question, tried), write)
+
+    def kb_propose(self, kind: Literal["add_alias", "add_unit"], target: dict, change: dict,
+                   evidence: list[dict], reason: str | None = None) -> Proposed:
+        """Propose an alias of a concept (`target` {unit_id}, `change` {label}) or a unit that
+        quotes one document ({doc_id}, {type, title, body}) as the caller, for a steward to decide
+        on (Phase 6 spec §7). `evidence` is quotes {doc_id, start, end, quote}. Nothing that is
+        served changes. A target or a quoted document that the caller cannot see is refused in the
+        words for one that does not exist. The limits are those of `curation.agent`."""
+        def write(agent, caller, now):
+            pid = agent.offer(self.store_path, caller, kind, target, change, evidence, reason, now)
+            return Proposed(pid), [pid]
+
+        return self._write_call("kb_propose", (kind, target, change, evidence, reason), write)
+
+    def _write_call(self, tool: str, given: tuple, write: Callable):
+        """Run `write` for the caller as the call resolved them, on a store that serves units. The
+        log line has the length of the text `given`, and not the text (`Unquoted`)."""
+        from adr_store.curation import agent  # it imports this module
+        from adr_store.curation.audit import Caller
+
+        fields, length = {"units": None}, agent.characters(*given)
+
+        def run():
+            try:
+                access = self._access_now
+                if access is None:
+                    raise ToolError(NO_WRITER)
+                agent.check_length(length)
+                fields["units"] = self._whole_units()
+                caller = Caller(self.caller, access.docs, False, self.snapshot)
+                return *write(agent, caller, datetime.now(UTC)), {}
+            except AclDenied as e:
+                raise AccessDenied(e.code, str(e)) from e
+            except agent.CurationError as e:
+                raise Unquoted(str(e), agent.logged(e)) from e
+
+        return self._call(tool, {"characters": length}, run, fields)
+
+    def _whole_units(self) -> str:
+        """The units in use, for a call that searches nothing: refused as by `_units` when there
+        are none or a file is damaged, but with no index, and so without a model or a tuning."""
+        units_id = self._served().units
+        m = None if units_id is None else handles_mod.units_manifest(self.store_path, units_id)
+        if m is None or m.snapshot != self.snapshot:
+            raise ToolError(NO_UNITS.format(self.snapshot[:12]))
+        load_units_manifest(self.store_path, units_id)      # reads each file against its hash
+        return units_id
+
     # -- the statement graph (Phase 5) -------------------------------------------------
 
     @staticmethod
@@ -2883,7 +3027,7 @@ class Tools:
             if graph_id is None:
                 raise ToolError(tg.NO_HANDLE_GRAPH)
         else:
-            graph_id = handles_mod.graph_head(self.store_path, self.snapshot)
+            graph_id = handles_mod.graph_head(self.store_path, self.snapshot, self._served())
             if graph_id is None:
                 raise ToolError(tg.NO_GRAPH.format(self.snapshot[:12]))
         fields["graph"] = self._memo["graph"] = graph_id

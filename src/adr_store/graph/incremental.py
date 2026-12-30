@@ -457,7 +457,7 @@ def _rebuild_upstream(path: Path, old_snapshot: str, gov_config: dict, emb_cache
     from adr_store.units.gate import units_gate
 
     def applicability() -> None:
-        if ap.load_overlay(path, old_snapshot) is None:
+        if ap.load_overlay(path, old_snapshot, curation=None) is None:     # to derive it again
             return
         old = ap.ApplicabilityOverlay.model_validate_json(
             ap.overlay_path(path, old_snapshot).read_bytes())

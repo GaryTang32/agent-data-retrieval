@@ -40,7 +40,8 @@ from adr_eval.corpora.base import LoadedCorpus
 from adr_eval.corpora.gov import GovAdapter
 from adr_eval.models import GoldenItem
 from adr_eval.probes import SEED
-from adr_store.applicability import Applicability, Envelope, family_of, load_overlay
+from adr_store.applicability import Applicability, Envelope, family_of
+from adr_store.handles import served_overlay
 
 SETS = ("T1", "T2", "T3", "T4", "T5")
 SPEC_SIZES = {"T1": 40, "T2": 189, "T3": 145, "T4": 297, "T5": 171}  # spec §4.1, §10.2
@@ -263,7 +264,7 @@ def run(probes: list[Probe], tools, caller: str | None = None, *, dedup: bool = 
     if caller is not None:
         raise ValueError(f"caller {caller!r}: searching as a caller needs the ACL layer "
                          f"(Phase 2B); run without --as")
-    overlay = load_overlay(tools.store_path, tools.snapshot)
+    overlay = served_overlay(tools.store_path, tools.snapshot)
     if overlay is None:
         raise ValueError(f"{tools.store_path}: no applicability overlay; run `adr "
                          f"applicability derive`")

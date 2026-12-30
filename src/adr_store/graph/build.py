@@ -38,6 +38,7 @@ from typing import Any
 from adr_store import applicability as ap
 from adr_store.applicability import Applicability
 from adr_store.chunking import StoreChunk
+from adr_store.curation.model import set_of
 from adr_store.dedup import DedupOverlay
 from adr_store.graph.model import (
     PREDICATES_PATH,
@@ -49,7 +50,7 @@ from adr_store.graph.model import (
     merge_contributions,
     merge_nodes,
 )
-from adr_store.graph.overlay import BuiltGraph
+from adr_store.graph.overlay import BuiltGraph, load_graph_manifest, write_graph
 from adr_store.graph.pages import Page, pages_of
 from adr_store.graph.sources.common import PATTERNS_PATH
 from adr_store.store import Store, StoreError
@@ -57,7 +58,7 @@ from adr_store.tables import overlay as tables_overlay
 from adr_store.tables.overlay import TablesError
 from adr_store.tables.provenance import RowRecord
 from adr_store.units import overlay as units_overlay
-from adr_store.units.envelope import Unit
+from adr_store.units.envelope import Unit, is_retired
 
 Emitted = tuple[list[Node], list[Edge]]
 
@@ -72,6 +73,7 @@ class Inputs:
     index_fingerprint: str | None   # the active index (None: the store has none)
     dedup_id: str | None            # the dedup overlay of its chunks (None: there is none)
     patterns_sha256: str            # config/graph/patterns.json
+    curation: str | None = None     # the decision set that the units are of
 
 
 def _index_and_dedup(store_path: Path, snapshot: str):
@@ -98,13 +100,14 @@ def _index_and_dedup(store_path: Path, snapshot: str):
     return idx, dd
 
 
-def graph_inputs(store_path: Path) -> Inputs:
-    """The inputs of a graph build: the corpus and snapshot of `units/HEAD`, `tables/HEAD`
-    when there is one, the active index and its dedup overlay when there are (`_index_and_dedup`)
-    and the hash of the pattern file. Refuses (GraphError NO_UNITS) a store without units/HEAD,
-    and a tables/HEAD of another snapshot."""
+def graph_inputs(store_path: Path, *, units_id: str | None = None) -> Inputs:
+    """The inputs of a graph build: the corpus and snapshot of the units build `units_id` (default
+    `units/HEAD`), `tables/HEAD` when there is one, the active index and its dedup overlay when
+    there are (`_index_and_dedup`) and the hash of the pattern file. Refuses (GraphError
+    NO_UNITS) a store without units/HEAD, and a tables/HEAD of another snapshot."""
     store_path = Path(store_path)
-    units_id = units_overlay.read_units_head(store_path)
+    if units_id is None:
+        units_id = units_overlay.read_units_head(store_path)
     if units_id is None:
         raise GraphError(f"NO_UNITS: {store_path} has no units/HEAD; build and promote units "
                          f"first (`adr units build`, `adr units gate`)")
@@ -121,7 +124,7 @@ def graph_inputs(store_path: Path) -> Inputs:
                   tables_id=tables_id, units_id=units_id,
                   index_fingerprint=None if idx is None else idx.fingerprint,
                   dedup_id=None if dd is None else dd.overlay_id,
-                  patterns_sha256=_sha256_file(PATTERNS_PATH))
+                  patterns_sha256=_sha256_file(PATTERNS_PATH), curation=set_of(m))
 
 
 @dataclass
@@ -166,7 +169,8 @@ def load_ctx(inputs: Inputs, docs: frozenset[str] | None = None) -> SourceCtx:
     path = inputs.store_path
     store = Store.open(path, inputs.snapshot)
     m = units_overlay.load_units_manifest(path, inputs.units_id)
-    units = units_overlay.load_units(path, m)
+    # one that a decision retired is no statement of the store
+    units = [u for u in units_overlay.load_units(path, m) if not is_retired(u)]
     tables: dict[str, list[RowRecord]] = {}
     if inputs.tables_id is not None:
         tm = tables_overlay.load_manifest(path, inputs.tables_id)
@@ -177,8 +181,8 @@ def load_ctx(inputs: Inputs, docs: frozenset[str] | None = None) -> SourceCtx:
                 raise GraphError(str(e)) from e
     dd, chunks = _dedup_of(inputs)
     return SourceCtx(inputs=inputs, store=store, units=units, tables=tables,
-                     applicability=ap.load_overlay(path, inputs.snapshot), dedup=dd,
-                     docs=docs, chunks=chunks)
+                     applicability=ap.built_overlay(path, m, inputs.units_id),
+                     dedup=dd, docs=docs, chunks=chunks)
 
 
 # -- merge, check, shard -----------------------------------------------------------------------
@@ -274,7 +278,8 @@ def built_graph(inputs: Inputs, shards: Mapping[str, tuple[list[Node], list[Edge
                       predicates_sha256=predicates_sha256(),
                       patterns_sha256=inputs.patterns_sha256,
                       index_fingerprint=inputs.index_fingerprint, dedup_id=inputs.dedup_id,
-                      pages=None if pages is None else sorted(pages, key=lambda p: p.page_id))
+                      pages=None if pages is None else sorted(pages, key=lambda p: p.page_id),
+                      curation=inputs.curation)
 
 
 def graph_pages(ctx: SourceCtx, nodes: Mapping[str, Node], edges: Iterable[Edge]) -> list[Page]:
@@ -323,3 +328,18 @@ def restricted_pages(shards: Mapping[str, tuple[list[Node], list[Edge]]],
     edges = [e for d, (_, es) in shards.items() if d in docs for e in es] + [
         e for es in cross.values() for e in es if all(r.doc_id in docs for r in e.evidence)]
     return pages_of(nodes, edges, corpus, text)
+
+
+def without_decisions(store_path: Path, graph_id: str | None) -> str | None:
+    """The uncurated graph that the build `graph_id` is, or was made from."""
+    m = None if graph_id is None else load_graph_manifest(store_path, graph_id)
+    return graph_id if m is None or m.curation is None else m.curation.base
+
+
+def base_graph(store_path: Path, units_id: str, graph_id: str | None) -> tuple[str, bool]:
+    """The graph of the uncurated units `units_id`, which the graph of a decision set is a child of:
+    `graph_id` when it is one, else a new child of it. Whether it is new."""
+    if graph_id is not None and load_graph_manifest(store_path, graph_id).units_id == units_id:
+        return graph_id, False
+    built = build_graph(graph_inputs(store_path, units_id=units_id))
+    return write_graph(store_path, built, graph_id)[0], True

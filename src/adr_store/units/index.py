@@ -128,7 +128,7 @@ from adr_store.retrieval.lexical import masked_hits
 from adr_store.units.build import CORPUS_TYPES
 from adr_store.units.concepts import _Labels, _subpart_of, hidden_labels, scope_contains
 from adr_store.units.contracts import UNIT_CONTRACT_DIR, UNIT_TYPES
-from adr_store.units.envelope import Unit
+from adr_store.units.envelope import Unit, is_retired
 
 FIELDS = ("title", "ref", "labels", "body", "aids")
 WEIGHT_GRID = (1, 2, 3)
@@ -231,8 +231,10 @@ def _aids(u: Unit) -> tuple[str, ...]:
 
 
 def unit_docs(units: list[Unit], concept_units: list[Unit]) -> list[UnitDoc]:
-    """One `UnitDoc` per unit of `units`, sorted by unit id; `labels` come from the concepts
-    in scope (`concept_units`, module docstring)."""
+    """One `UnitDoc` per unit of `units` that is not retired, sorted by unit id; `labels` come
+    from the concepts in scope (those of `concept_units` that are not retired either, module
+    docstring)."""
+    units, concept_units = ([u for u in us if not is_retired(u)] for us in (units, concept_units))
     by_id = {u.unit_id: u for u in units}
     concepts = {c.unit_id: c for c in concept_units}
     index = _Labels(concept_units)

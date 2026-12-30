@@ -277,7 +277,8 @@ def compile_units(store: Store, units: list[Unit], client, cfg: PassConfig, *,
 def store_procedures(store: Store) -> list[Unit]:
     """The procedure units of `store` built by code, sorted by unit id: its procedure-like IRM
     sections and its drawn bench documents (a store of one corpus has only that corpus's)."""
-    overlay = ap.load_overlay(store.path, store.snapshot_id)
+    # the base that a decision set is applied to
+    overlay = ap.load_overlay(store.path, store.snapshot_id, curation=None)
     units = [u for corpus in ("gov", "bench") for u in procedure_units(store, corpus, overlay)[0]]
     return sorted(units, key=lambda u: u.unit_id)
 

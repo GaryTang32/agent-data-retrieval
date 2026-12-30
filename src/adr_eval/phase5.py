@@ -614,8 +614,8 @@ def caller_view(store, graph, access: frozenset[str] | None, f, cache: dict):
     caller's `access` (None: every document) that the applicability overlay admits under `f`
     (`graph.view.visible`, as `Tools._graph_scope` makes it for a graph call), memoised in
     `cache` by the filters."""
-    from adr_store.applicability import load_overlay
     from adr_store.graph import view as graph_view
+    from adr_store.handles import served_overlay
 
     key = ("view", json.dumps(f.to_dict(), sort_keys=True, default=str))
     if key in cache:
@@ -624,7 +624,7 @@ def caller_view(store, graph, access: frozenset[str] | None, f, cache: dict):
     docs = everything if access is None else [d for d in everything if d in access]
     hidden = access is not None and len(docs) < len(everything)
     if "overlay" not in cache:
-        cache["overlay"] = load_overlay(store.path, store.snapshot_id)
+        cache["overlay"] = served_overlay(store.path, store.snapshot_id)
     overlay = cache["overlay"]
     if overlay is None:
         if f.needs_overlay():

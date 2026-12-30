@@ -100,6 +100,14 @@ def canonical_json(model: BaseModel) -> bytes:
     return payload.encode("utf-8") + b"\n"
 
 
+def drop_empty(data: dict, key: str) -> dict:
+    """`data` without `key` when its value is null or empty: how an optional field added to a
+    stored record later stays out of the bytes, and so the ids, of records without it."""
+    if not data.get(key):
+        data.pop(key, None)
+    return data
+
+
 def schemas() -> dict[str, dict]:
     """File name -> JSON Schema for every record model: Phase 1 records, Phase 2 overlays,
     the ACL directory, policy and snapshot, the tool record and tool snapshot, the table

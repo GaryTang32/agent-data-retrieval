@@ -14,7 +14,10 @@ import pytest
 
 from adr_eval.corpora.base import load_corpus
 from adr_store import acl, handles, tool_catalog, tools
+from adr_store.curation import state
 from adr_store.store import Store
+from tests.store import curation_fixtures as cf
+from tests.store import units_fixtures as uf
 from tests.store.test_permissions import (
     ACME1,
     DOCS,
@@ -31,11 +34,13 @@ from tests.store.test_permissions import (
 )
 from tests.store.test_tool_index import fixture_records
 from tests.store.test_tool_search import TOOL_RULES
+from tests.store.units_fixtures import DOC_117_NEW
 
 MINI = Path(__file__).parents[1] / "fixtures" / "mini"
 ALL_RULES = [*TOOL_RULES, *RULES]
 CALLER = "user:acme-4"  # groups acme/0 and acme/1
 HEX = "0" * 64
+units_built = uf.units_built
 
 
 def mini_docs() -> list[tuple]:
@@ -512,3 +517,74 @@ def test_the_dedup_id_hashes_the_chunks_once_per_version_and_not_without_an_over
     calls.clear()
     res = tools.Tools(store.path).read(did(PUBLIC))
     assert res.handle["dedup"] is None and calls == []
+
+
+# -- the decision set a handle names (Phase 6A) --------------------------------------------------
+
+@pytest.fixture
+def curated(units_built, monkeypatch):
+    """The `units_built` store with a curated state in force; (store, its uncurated ids, the
+    ids in force)."""
+    monkeypatch.setattr(state.os, "fsync", lambda fd: None)
+    old = state.serving(units_built.path)
+    new = cf.curate(units_built, old, DOC_117_NEW)
+    cf.apply(units_built, old, new)
+    return units_built, old, new
+
+
+def test_handle_naming_a_missing_or_foreign_set_is_refused(curated):
+    store, old, new = curated
+    now = handles.current(store.path, store.snapshot_id).model_dump()
+    assert now["curation"] == new.curation and now["units"] == new.units
+    assert handles.resolve(store.path, now).handle.model_dump() == now
+    derived = handles.current(store.path, store.snapshot_id, units=old.units).model_dump()
+    assert "curation" not in derived and handles.resolve(store.path, derived)
+
+    def refused(h: dict, message: str) -> None:
+        with pytest.raises(tools.ToolError) as e:
+            handles.resolve(store.path, h)
+        assert str(e.value) == message
+        with pytest.raises(tools.ToolError) as e:
+            tools.Tools(store.path).search("bridge", handle=h)
+        assert str(e.value) == message
+
+    gone = "handle no longer available: curation"
+    refused({**now, "curation": "a" * 64}, gone)
+    refused({**now, "curation": "a" * 64, "units": None, "unit_index": None}, gone)
+    # another set that exists, but not the one its units name; and units without theirs
+    other = state.write_set(store.path, cf.end_set(DOC_117_NEW, "2026-03-01"))
+    over = cf.curate_overlay(store.path, store.snapshot_id, other, DOC_117_NEW,
+                             valid_to="2026-03-01")
+    short = new.units[:12]
+    refused({**now, "curation": other, "applicability": over},
+            f"bad handle: units {short} are of decision set {new.curation[:12]}, not "
+            f"{other[:12]}")
+    refused({**derived, "units": new.units},
+            f"bad handle: units {short} are of decision set {new.curation[:12]}, not none")
+    refused({**now, "units": old.units},
+            f"bad handle: units {old.units[:12]} are of decision set none, not "
+            f"{new.curation[:12]}")
+    # the overlay must be the one of the handle's set
+    refused({**now, "applicability": derived["applicability"]},
+            "handle no longer available: applicability")
+    for bad in ("x", "a" * 63, 7):
+        with pytest.raises(tools.ToolError, match="^bad handle: curation: "):
+            handles.resolve(store.path, {**now, "curation": bad})
+    cf.overlay_of(store.path, new.units).unlink()
+    refused(now, "handle no longer available: applicability")
+
+
+def test_handle_naming_a_graph_of_another_set_is_bad(tmp_path):
+    from tests.store.graph_fixtures import DOC_FR1, make_gov_graph_store
+
+    store = make_gov_graph_store(tmp_path / "gov")
+    old = state.serving(store.path)
+    new = cf.curate(store, old, DOC_FR1)
+    foreign = cf.curate_graph(store.path, old.graph, new.units, None)
+    h = handles.current(store.path, store.snapshot_id, ids=new).model_dump()
+    assert (h["curation"], h["units"], h["graph"]) == (new.curation, new.units, new.graph)
+    assert handles.resolve(store.path, h).handle.model_dump() == h      # before any HEAD moves
+    for changed in ({"graph": foreign}, {"graph": foreign, "units": None, "unit_index": None}):
+        with pytest.raises(tools.ToolError, match=f"^bad handle: graph {foreign[:12]} is of "
+                                                  f"decision set none, not {new.curation[:12]}$"):
+            handles.resolve(store.path, {**h, **changed})

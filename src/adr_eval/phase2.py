@@ -237,7 +237,7 @@ def identical(run_a: dict, run_b: dict) -> dict:
 def _store_view(store_path: Path, settings: dict):
     """(store, chunks by id, applicability, dedup, notes) of a store for a run's chunker;
     `notes` says which overlay is missing and so which counts are None."""
-    from adr_store import applicability, dedup
+    from adr_store import dedup, handles
     from adr_store.chunking import chunk_store, chunker_config
     from adr_store.retrieval.index import chunk_content_sha256
     from adr_store.store import Store, StoreError
@@ -256,7 +256,7 @@ def _store_view(store_path: Path, settings: dict):
     chunks = {c.chunk_id: c for c in chunk_store(store, chunker["max_tokens"],
                                                  chunker["min_tokens"])}
     try:
-        app = applicability.load_overlay(store.path, store.snapshot_id)
+        app = handles.served_overlay(store.path, store.snapshot_id)
         dd = dedup.load_overlay(store.path, store.snapshot_id, chunker,
                                 chunk_content_sha256(chunks.values()))
     except StoreError as e:

@@ -742,7 +742,8 @@ def test_related_text_seeds_from_the_deduped_search(gov_store):                 
     g = load_graph(gov_store.path, read_graph_head(gov_store.path))
     # the default filters leave out the superseded 33 CFR 117 version: the call's view is of
     # the documents they admit
-    admitted, excluded = load_overlay(gov_store.path, gov_store.snapshot_id).allowed_docs(
+    admitted, excluded = load_overlay(
+        gov_store.path, gov_store.snapshot_id, curation=None).allowed_docs(
         gov_store.doc_ids(), Filters())
     assert excluded == 1 and DOC_117_OLD not in admitted
     in_force = visible(g, admitted, as_of=None, include_superseded=False, known_at=None)

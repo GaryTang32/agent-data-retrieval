@@ -24,13 +24,21 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_serializer,
+    model_validator,
+)
 
-from adr_store.records import _HEX64, canonical_json
+from adr_store.curation.model import CurationRef
+from adr_store.records import _HEX64, canonical_json, drop_empty
 from adr_store.store import StoreError, write_atomic
 from adr_store.tables.overlay import TablesError, _write_once
 from adr_store.units.contracts import (
@@ -71,7 +79,8 @@ class UnitFile(BaseModel):
 
 
 class UnitsManifest(BaseModel):
-    """The content of `units-<id[:16]>.json`: every unit file of one build."""
+    """The content of `units-<id[:16]>.json`: every unit file of one build. `curation` is there
+    only for a build that a decision set was applied to (Phase 6 spec §8)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, title="UnitsManifest")
 
@@ -82,6 +91,11 @@ class UnitsManifest(BaseModel):
     applicability: str | None = Field(pattern=_HEX64)  # the applicability overlay id
     passes: dict[str, dict]  # model pass -> what filled its fields (prompt, cache, counts)
     units: list[UnitFile]  # sorted by type
+    curation: CurationRef | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_empty(self, handler):
+        return drop_empty(handler(self), "curation")
 
     @model_validator(mode="after")
     def _sorted(self) -> UnitsManifest:
@@ -135,13 +149,16 @@ def _summaries(units: list[Unit]) -> tuple[dict, dict]:
 
 
 def write_units(store_path: Path, snapshot: str, c: UnitContract, units: list[Unit],
-                report: dict, check: Callable[[Unit], list[str]] | None = None) -> UnitFile:
+                report: dict, check: Callable[[Unit], list[str]] | None = None, *,
+                rejected: Iterable[dict] = ()) -> UnitFile:
     """Validate `units` against `c` and write the valid ones once, sorted by unit id, with a
     `.report.json` beside them. A unit that fails validation, or for which `check` (the
     caller's further checks, such as the build's span re-slice) reports a problem, is
     rejected and counted, not stored. Two units with the same id are a compiler error and
     refused (UnitsError) before anything is written, so the file never depends on input
-    order. `report` is filled in place (and written): `type`, `contract_version`,
+    order. `rejected` holds the entries of units that were rejected before, in the build these
+    units are taken from; they are counted and reported with the others. `report` is filled in
+    place (and written): `type`, `contract_version`,
     `contract_sha256`, `sha256`, `units`, `rejected` (one entry per rejected unit: `unit_id`,
     `doc_id`, `problems`), `null_reasons` and `grounding` (over the stored units'
     model-written fields). An existing unit file of
@@ -154,7 +171,7 @@ def write_units(store_path: Path, snapshot: str, c: UnitContract, units: list[Un
             raise UnitsError(f"two {c.type} units have the id {u.unit_id!r}; unit ids must be "
                              f"unique (one unit per document and source element)")
         seen.add(u.unit_id)
-    rejected: list[dict] = []
+    rejected = list(rejected)
     stored: list[tuple[bytes, Unit]] = []
     for u in units:
         if problems := validate_unit(c, u) + (check(u) if check is not None else []):

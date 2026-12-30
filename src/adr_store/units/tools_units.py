@@ -31,7 +31,7 @@ from pathlib import Path
 
 from adr_store.units import index as units_index
 from adr_store.units.ecfr import _TITLE_OF_PART, normalise_rule_id
-from adr_store.units.envelope import Unit
+from adr_store.units.envelope import RETIRED, Unit, is_retired
 from adr_store.units.overlay import UnitsManifest, load_units, load_units_manifest
 
 UNIT_CACHE = 4  # unit builds (units, index) kept in memory, by store, units id and tuning
@@ -46,8 +46,8 @@ class UnitSet:
     units_id: str
     corpus: str
     types: tuple[str, ...]
-    units: dict[str, Unit]
-    by_type: dict[str, list[Unit]]  # each sorted by unit id
+    units: dict[str, Unit]  # the retired ones too
+    by_type: dict[str, list[Unit]]  # each sorted by unit id; no retired unit
     index: units_index.UnitIndex
 
     @classmethod
@@ -65,7 +65,8 @@ class UnitSet:
         units = sorted(load_units(store_path, manifest), key=lambda u: u.unit_id)
         by_type: dict[str, list[Unit]] = {}
         for u in units:
-            by_type.setdefault(u.type, []).append(u)
+            if not is_retired(u):
+                by_type.setdefault(u.type, []).append(u)
         docs = units_index.unit_docs(units, by_type.get("concept", []))
         index = units_index.UnitIndex.build(store_path, units_id, docs, emb, tuning,
                                             install=False, stored_only=True) \
@@ -201,23 +202,44 @@ def reader_text(unit: Unit) -> str:
     return unit.title
 
 
+def curated(unit: Unit) -> bool | None:
+    """True for a unit that a decision changed or added (Phase 6 spec §8), else None: a result
+    then has no such key."""
+    return True if unit.lineage.curated_by else None
+
+
+def said_of(x) -> str:
+    """What a result says of a curated or retired unit (`x`: a result or a hit), before its line."""
+    get = x.get if isinstance(x, dict) else lambda k: getattr(x, k, None)
+    marks = [m for m, on in (("retired", get("status") == "retired"), ("curated", get("curated")))
+             if on]
+    return f"({', '.join(marks)}) " if marks else ""
+
+
+def _marks(unit: Unit) -> dict:
+    return {"curated": True} if curated(unit) else {}
+
+
 def catalog_entry(unit: Unit, rank: int, score: float | None) -> dict:
+    """A procedure in the catalog; `curated`, and `status` for a retired one, only when set."""
     value = model_value(unit.body.get("when_to_use"))
     return {"rank": rank, "unit_id": unit.unit_id, "canonical_ref": unit.canonical_ref,
             "title": unit.title, "when_to_use": value if isinstance(value, str) else None,
-            "doc_id": unit.doc_id, "score": score}
+            "doc_id": unit.doc_id, "score": score, **_marks(unit),
+            **({"status": RETIRED} if is_retired(unit) else {})}
 
 
 def hit(unit: Unit, rank: int, score: float, text_max: int) -> dict:
     """A `unit_search` hit: the envelope, the first span, the reader text cut at `text_max`
-    characters (`truncated` beyond) and a table record's pointer."""
+    characters (`truncated` beyond), a table record's pointer, and `curated` when it is."""
     text = reader_text(unit)
     start, end = span(unit)
     return {"rank": rank, "unit_id": unit.unit_id, "type": unit.type, "title": unit.title,
             "canonical_ref": unit.canonical_ref, "doc_id": unit.doc_id, "start": start,
             "end": end, "status": unit.applicability.status, "score": score,
             "text": text[:text_max], "truncated": len(text) > text_max,
-            "pointer": unit.body.get("pointer") if unit.type == "table_record" else None}
+            "pointer": unit.body.get("pointer") if unit.type == "table_record" else None,
+            **_marks(unit)}
 
 
 def card_order(unit: Unit) -> tuple:

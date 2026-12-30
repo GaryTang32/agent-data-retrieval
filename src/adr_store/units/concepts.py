@@ -60,6 +60,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -80,7 +81,7 @@ from adr_store.units.envelope import Unit, make_unit, text_sha12, unit_id
 __all__ = ["DEFINING", "LONG_FORM_STOP", "Definition", "concept_census", "concepts",
            "defines_entries",
            "ecfr_definitions", "hidden_labels", "irm_acronyms", "link_concepts", "long_forms",
-           "scope_contains"]
+           "place_of", "scope_contains"]
 
 DEFINING = ("means", "includes", "is defined", "refers to", "shall mean")
 LONG_FORM_STOP = ("of", "and", "for", "the", "in", "on")
@@ -325,14 +326,15 @@ def _miss(misses: list | None, doc_id: str, where: str, reason: str, detail: str
         misses.append({"doc_id": doc_id, "where": where, "reason": reason, "detail": detail})
 
 
-def _ecfr_found(store: Store, doc_id: str, misses: list | None = None) -> list[_Found]:
-    title, part = ecfr._part_of(store, doc_id)
+def _ecfr_sections(store: Store, doc_id: str, misses: list | None = None
+                   ) -> Iterator[tuple[list[ecfr.Provision], list[list[tuple]]]]:
+    """Each section's provisions, with the defined terms of each (`_candidates`)."""
+    title, _ = ecfr._part_of(store, doc_id)
     provs = ecfr.provisions(store, doc_id)
     by_section: dict[str, list[ecfr.Provision]] = {}
     for p in provs:
         by_section.setdefault(p.section, []).append(p)
     _, divs = located_div8(store, doc_id)
-    out: list[_Found] = []
     seen: set[str] = set()
     for div, _, _, _ in divs:
         number = div.get("N") or ""
@@ -357,6 +359,17 @@ def _ecfr_found(store: Store, doc_id: str, misses: list | None = None) -> list[_
         for prov in section[k:]:
             _miss(misses, doc_id, prov.provision_id, "provision_unaligned", prov.text[:80])
         cands += [[] for _ in range(len(section) - len(cands))]
+        yield section, cands
+
+
+def _ecfr_path(prov: ecfr.Provision, term: str) -> tuple[str, ...]:
+    return (prov.part, *([f"Subpart {prov.subpart}"] if prov.subpart else []), prov.heading, term)
+
+
+def _ecfr_found(store: Store, doc_id: str, misses: list | None = None) -> list[_Found]:
+    title, part = ecfr._part_of(store, doc_id)
+    out: list[_Found] = []
+    for section, cands in _ecfr_sections(store, doc_id, misses):
         for i, prov in enumerate(section):
             for j, (stmt, _, raw, pair) in enumerate(cands[i]):
                 end = cands[i][j + 1][0] if j + 1 < len(cands[i]) else len(prov.text)
@@ -366,13 +379,11 @@ def _ecfr_found(store: Store, doc_id: str, misses: list | None = None) -> list[_
                 kind, ref = _scope(prov, i, section, cands, stmt, title, part)
                 term, alts = _split_long_form(_term(raw))
                 alts = tuple(dict.fromkeys(alts + pair))
-                path = [prov.part] + ([f"Subpart {prov.subpart}"] if prov.subpart else []) + [
-                    prov.heading]
                 out.append(_Found(Definition(
                     doc_id=doc_id, term=term, term_key=base_key(term), text=body,
                     start=prov.start + stmt, end=prov.start + stmt + len(body),
                     scope_kind=kind, scope_ref=ref, alt_labels=alts),
-                    (*path, term), prov.subpart))
+                    _ecfr_path(prov, term), prov.subpart))
     return out
 
 
@@ -492,9 +503,13 @@ def irm_acronyms(store: Store, doc_id: str, misses: list | None = None) -> list[
 
 # -- long-form concepts of research and bench ------------------------------------------------
 
+def _doc_title(text: str, doc_id: str) -> str:
+    return next((ln.strip() for ln in text.split("\n") if ln.strip()), doc_id)[:200]
+
+
 def _long_form_found(store: Store, doc_id: str, corpus: str) -> list[_Found]:
     text = store.text(doc_id)
-    title = next((ln.strip() for ln in text.split("\n") if ln.strip()), doc_id)[:200]
+    title = _doc_title(text, doc_id)
     out = []
     for long, abbr, start, end in long_forms(text):
         term = _term(long)
@@ -611,6 +626,26 @@ def concepts(store: Store, corpus: str, overlay: Applicability | None,
             spans=[(f.definition.start, f.definition.end, _SPEC) for f in fs], body=body,
             store=store, overlay=overlay, corpus=corpus))
     return sorted(units, key=lambda u: u.unit_id)
+
+
+def place_of(store: Store, corpus: str, doc_id: str, start: int, term: str
+             ) -> tuple[ScopeKind, str, tuple[str, ...]]:
+    """(scope kind, scope ref, heading path) of a definition of `term` at `start` of the document,
+    by the rules for those read from it (module docstring): the scope its words or its section
+    give in an eCFR part, the chapter in the IRM, else the document. A statement in no provision
+    of an eCFR part is the document's."""
+    family = ap.family_of(store.source(doc_id).uri)
+    if family == "irm":
+        chapter = "IRM " + (ap.chain_of(store.source(doc_id)) or "").split(":", 1)[1]
+        return "document", chapter, (chapter, term)
+    if doc_id in ecfr.ecfr_docs(store):
+        title, part = ecfr._part_of(store, doc_id)
+        for section, cands in _ecfr_sections(store, doc_id):
+            for i, prov in enumerate(section):
+                if prov.start <= start < prov.end:
+                    kind, ref = _scope(prov, i, section, cands, start - prov.start, title, part)
+                    return kind, ref, _ecfr_path(prov, term)
+    return "document", f"{corpus}:{doc_id}", (_doc_title(store.text(doc_id), doc_id), term)
 
 
 # -- linking -----------------------------------------------------------------------------------

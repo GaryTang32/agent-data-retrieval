@@ -52,6 +52,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal
 
@@ -65,10 +66,12 @@ from adr_store.bindings.review import VERIFIER, served_problem
 from adr_store.records import _HEX64, canonical_json
 from adr_store.store import StoreError, write_atomic
 from adr_store.tables.overlay import TablesError, _write_once
+from adr_store.units.envelope import Unit, is_retired
 
 __all__ = ["BINDINGS_DIR", "INSTALL_ANALYSIS", "BindingsError", "BindingsManifest",
-           "CandidatesManifest", "by_draw", "draw_keys", "draw_sizes", "load_bindings",
-           "load_candidates", "promote_bindings", "read_bindings_head", "write_bindings",
+           "CandidatesManifest", "RetiredRuleError", "by_draw", "draw_keys", "draw_sizes",
+           "load_bindings", "load_candidates", "promote_bindings", "read_bindings_head",
+           "refuse_retired", "write_bindings",
            "write_candidates"]
 
 BINDINGS_DIR = "bindings"
@@ -78,6 +81,23 @@ INSTALL_ANALYSIS = "install the analysis extra: pip install -e '.[analysis]'"
 
 class BindingsError(StoreError):
     """A bindings file or manifest is missing, altered, unsigned or would be overwritten."""
+
+
+class RetiredRuleError(BindingsError):
+    """A reviewed rule is bound to a rule card that a curation decision retired."""
+
+
+def refuse_retired(bindings: Iterable[Binding], cards: Iterable[Unit]) -> None:
+    """RetiredRuleError when a binding is of a retired card of `cards` (Phase 6 spec §8). To
+    leave the rule out or to keep it would change what the gate enforces without anyone having
+    decided that."""
+    retired = {(c.canonical_ref, c.version, c.doc_id): c.unit_id for c in cards if is_retired(c)}
+    for b in bindings if retired else ():
+        if (card := retired.get((b.rule_id, b.rule_version, b.doc_id))) is not None:
+            raise RetiredRuleError(
+                f"rule {b.rule_id} (binding {b.binding_id}) is bound to the rule card {card}, "
+                f"which a decision retired: a person must either remove the rule from the rulebook "
+                f"or withdraw the retirement")
 
 
 def _pair_list(v: list) -> list:

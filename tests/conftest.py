@@ -94,6 +94,14 @@ def _default_unit_tuning(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _wide_terminal(monkeypatch):
+    """A terminal on which no line of the curation commands is broken, so that a test can look for a
+    whole line, in a UTF-8 locale; `tests/store/test_curation_print.py` sets its own of both."""
+    monkeypatch.setenv("COLUMNS", "100000")
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     """Keep tests from writing the repo's .cache/: the shipped config's index, LLM cache, store
     and embedding cache dirs and DenseIndex's default embedding cache point at the session
@@ -125,7 +133,8 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     `adr-eval golden graph --verify --plans` (`golden.graph_plans.OUT_ROOT`) goes to the session
     directory's `runs`.
     The default output roots of `adr-eval p4-retrieval` and `adr-eval p5-retrieval`
-    (`phase4.OUT_ROOT`, `phase5.OUT_ROOT`) go there too, the PPR tuning file
+    (`phase4.OUT_ROOT`, `phase5.OUT_ROOT`) go there too, as do those of `adr-eval curation`
+    (`phase6.OUT_ROOT`, and `phase6.SCRATCH_ROOT` for its scratch copies), the PPR tuning file
     (`phase5.TUNING_PATH`, which `adr-eval p5-tune` writes) is a fresh path per test (absent
     until a test writes it: the defaults apply), and
     the unit-index tuning file (`units.index.TUNING_PATH`, which `adr-eval p4-tune` writes and
@@ -137,6 +146,8 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     `config/runtime.json`, which `adr-eval sim runtime-check` writes) are a fresh copy of the
     committed file per test, so no test writes the real one (N9); the environment process gets
     the copy's path from its factory.
+    The golden files an audit reads for `stale_golden` (`curation.config.GOLDEN_ROOT` holds them)
+    are absent: a fresh empty directory per test.
     The fastembed model store (.cache/fastembed) is only read."""
     from adr_eval import runner
     from adr_eval.retrieval.dense import DenseIndex
@@ -219,6 +230,13 @@ def _isolate_writable_state(writable_state, monkeypatch, tmp_path_factory):
     flags = tmp_path_factory.mktemp("runtime-config") / "runtime.json"
     flags.write_bytes(sim_runtime.RUNTIME_CONFIG.read_bytes())
     monkeypatch.setattr(sim_runtime, "RUNTIME_CONFIG", flags)
+    from adr_eval import phase6
+
+    monkeypatch.setattr(phase6, "OUT_ROOT", writable_state / "runs")
+    monkeypatch.setattr(phase6, "SCRATCH_ROOT", writable_state / "curation-probes")
+    from adr_store.curation import config as curation_config
+
+    monkeypatch.setattr(curation_config, "GOLDEN_ROOT", tmp_path_factory.mktemp("golden-audit"))
     tuning = _default_tuning_file(tmp_path_factory.mktemp("units-tuning") / "tuning.json")
     monkeypatch.setattr(units_index, "TUNING_PATH", tuning)
     monkeypatch.setenv(units_index.TUNING_ENV, str(tuning))

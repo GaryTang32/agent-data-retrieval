@@ -238,9 +238,10 @@ def reference_draws(store_path: Path, bindings_id: str):
 def _scenario_days(store_path: Path, snapshot: str, doc: str) -> list[date]:
     """The days from FIRST_DATE through LAST_DATE on which `doc` is the one 33 CFR 117 version
     in force (P31)."""
-    from adr_store.applicability import Filters, admits, load_overlay
+    from adr_store.applicability import Filters, admits
+    from adr_store.handles import served_overlay
 
-    overlay = load_overlay(store_path, snapshot)
+    overlay = served_overlay(store_path, snapshot)
     if overlay is None:
         raise SimError(f"no applicability overlay for snapshot {snapshot[:12]}")
     envs = {d: e for d, e in overlay.records.items() if e.chain_id == "ecfr:33:117"}

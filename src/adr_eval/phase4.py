@@ -702,7 +702,7 @@ class _TuneSet:
 
 def _tune_set(store_path: Path, corpus: str, items: list[P4Item]) -> _TuneSet:
     from adr_store import handles
-    from adr_store.applicability import Filters, load_overlay
+    from adr_store.applicability import Filters
     from adr_store.store import Store
     from adr_store.units import index as ui
     from adr_store.units.overlay import load_units, load_units_manifest
@@ -723,7 +723,7 @@ def _tune_set(store_path: Path, corpus: str, items: list[P4Item]) -> _TuneSet:
     if (Path(store_path) / "acl").is_dir():
         access = _unit_tools(Path(store_path), AUDITOR)._access()
         view = frozenset(access.docs) if access is not None else None
-    overlay = load_overlay(store_path, store.snapshot_id)
+    overlay = handles.served_overlay(store_path, store.snapshot_id)
     docs_in_view = sorted(view) if view is not None else store.doc_ids()
     admitted = {}
     for i in items:
@@ -853,6 +853,8 @@ _GATE_BUILDS: dict[tuple, _GateBuild] = {}
 
 def _gate_build(store_path: Path, units_id: str) -> _GateBuild:
     from adr_store import handles
+    from adr_store.curation.model import set_of
+    from adr_store.curation.state import CURATION_DIR, Ids
     from adr_store.store import Store
     from adr_store.units import index as ui
     from adr_store.units.overlay import load_units
@@ -871,7 +873,11 @@ def _gate_build(store_path: Path, units_id: str) -> _GateBuild:
 
             emb = make_embedding_cache()
         tid = pin_build(store_path, units_id, entry, emb)      # the gate is promotion's path
-        handle = handles.current(store_path, store.snapshot_id, units=units_id, unit_index=tid)
+        # a build of decisions that are not in force yet; without any, the handle is as ever
+        own = {"ids": Ids(set_of(m), units_id, None)} if (
+            Path(store_path) / CURATION_DIR).is_dir() else {}
+        handle = handles.current(store_path, store.snapshot_id, units=units_id, unit_index=tid,
+                                 **own)
         procedures = {u.unit_id: u for u in load_units(store_path, m) if u.type == "procedure"}
         _GATE_BUILDS[key] = _GateBuild(_unit_tools(Path(store_path), AUDITOR),
                                        handle.model_dump(), procedures, irm_section_map(store))

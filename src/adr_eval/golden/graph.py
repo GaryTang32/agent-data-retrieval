@@ -328,7 +328,9 @@ def _under(provision_id: str, target: str) -> bool:
 class _Gov:
     def __init__(self, store: Store):
         self.store = store
-        overlay = ap.load_overlay(store.path, store.snapshot_id)
+        from adr_store.handles import served_overlay  # it loads a module of the graph package
+
+        overlay = served_overlay(store.path, store.snapshot_id)
         if overlay is None:
             raise GraphGoldenError(f"{store.path}: no applicability overlay for snapshot "
                                    f"{store.snapshot_id[:12]}: the version in force is unknown"

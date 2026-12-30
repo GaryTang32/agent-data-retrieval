@@ -536,7 +536,7 @@ def test_dedup_off_is_the_phase1_ranking(gov):
     for f in (None, {"include_superseded": True}, {"as_of": "2025-06-30"}):
         off = t.search("vessels", top=20, filters=f, dedup=False)
         idx = active_index(gov)
-        a = ap.load_overlay(gov.path, gov.snapshot_id)
+        a = ap.load_overlay(gov.path, gov.snapshot_id, curation=None)
         allowed, excluded = a.allowed_docs(gov.doc_ids(), ap.Filters.parse(f))
         assert hit_pairs(off) == idx.retrieve("vessels", top=20,
                                               allowed_docs=None if excluded == 0 else allowed)
@@ -563,7 +563,7 @@ def test_dedup_is_on_by_default_once_an_overlay_exists(gov, monkeypatch):
     idx = active_index(gov)
     dd = dedup.load_overlay(gov.path, gov.snapshot_id, idx.chunker,
                             chunk_content_sha256(idx.chunks.values()))
-    a = ap.load_overlay(gov.path, gov.snapshot_id)
+    a = ap.load_overlay(gov.path, gov.snapshot_id, curation=None)
     slots = dedup.collapse(full_ranking(idx, "vessels", None), dd, lambda cid: True,
                            idx.chunks, a, None, top=5)
     assert [(h.chunk_id, h.score, h.scored_by, h.alternates) for h in res.hits] == [
@@ -788,7 +788,7 @@ def reference(store, query, top, filters=None):
     t = tools.Tools(store.path)
     idx, active = t.active_index(), json.loads(
         (store.path / "index" / "active.json").read_text())
-    app = ap.load_overlay(store.path, store.snapshot_id)
+    app = ap.load_overlay(store.path, store.snapshot_id, curation=None)
     f = ap.Filters.parse(filters)
     allowed, excluded = (None, 0) if app is None else app.allowed_docs(store.doc_ids(), f)
     allowed = None if excluded == 0 else allowed

@@ -190,7 +190,7 @@ def test_as_of_boundaries_through_search(store):
     assert versions(D2026)[0] == ["new"]  # D = valid_to of the middle version: out
     assert versions(date(2024, 6, 26))[0] == []  # before the first version
     _, res = versions(D2025)
-    allowed, excluded = ap.load_overlay(store.path, store.snapshot_id).allowed_docs(
+    allowed, excluded = ap.load_overlay(store.path, store.snapshot_id, curation=None).allowed_docs(
         store.doc_ids(), Filters(as_of=D2025))
     assert res.excluded_by_filter == excluded == len(store.doc_ids()) - len(allowed)
     assert {h.doc_id for h in res.hits} <= allowed
@@ -198,7 +198,7 @@ def test_as_of_boundaries_through_search(store):
 
 def test_status_jurisdiction_and_tier_filters_through_search(store):
     t = tools.Tools(store.path)
-    a = ap.load_overlay(store.path, store.snapshot_id)
+    a = ap.load_overlay(store.path, store.snapshot_id, curation=None)
     idx = phase1_index(store)
     for f in ({"status": ["proposed_rule"]}, {"jurisdiction": ["US-federal"]},
               {"max_tier": 1}, {"max_tier": 3, "include_superseded": True},
@@ -234,7 +234,7 @@ def test_a_dense_search_masks_both_channels(store, monkeypatch, tmp_path):
     t = tools.Tools(store.path)
     t.index("p1-struct", weight=0.4)
     idx = StoreIndex.build(store, Settings(w_bc=0), fake_cache(tmp_path / "emb"))
-    a = ap.load_overlay(store.path, store.snapshot_id)
+    a = ap.load_overlay(store.path, store.snapshot_id, curation=None)
     for f in (None, {"as_of": "2025-07-01"}, {"include_superseded": True}):
         allowed, excluded = a.allowed_docs(store.doc_ids(), Filters.parse(f))
         res = tools.Tools(store.path).search(QUERY, top=10, filters=f)

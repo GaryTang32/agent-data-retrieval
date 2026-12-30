@@ -57,9 +57,17 @@
           "title": "Authority Tier"
         },
         "last_verified_at": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": null,
-          "title": "Last Verified At",
-          "type": "null"
+          "title": "Last Verified At"
         },
         "owner": {
           "anyOf": [
@@ -73,9 +81,17 @@
           "title": "Owner"
         },
         "review_due": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": null,
-          "title": "Review Due",
-          "type": "null"
+          "title": "Review Due"
         },
         "verifier": {
           "anyOf": [
@@ -99,7 +115,7 @@
     },
     "Lineage": {
       "additionalProperties": false,
-      "description": "How the unit was made: the compiler, and for model-written fields the prompt version,\nthe served model and the cache key (all null for code-built units).",
+      "description": "How the unit was made: the compiler, and for model-written fields the prompt version,\nthe served model and the cache key (all null for code-built units). `curated_by` names the\napproved proposals that changed the unit, sorted; it is left out when there are none.",
       "properties": {
         "cache_key_sha256": {
           "anyOf": [
@@ -116,6 +132,15 @@
         "compiler": {
           "title": "Compiler",
           "type": "string"
+        },
+        "curated_by": {
+          "default": [],
+          "items": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "title": "Curated By",
+          "type": "array"
         },
         "prompt_version": {
           "anyOf": [

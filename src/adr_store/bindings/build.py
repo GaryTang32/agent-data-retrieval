@@ -31,7 +31,12 @@ from dataclasses import dataclass
 from adr_store.bindings import checks
 from adr_store.bindings.dsl import Binding
 from adr_store.bindings.enrich import section_key
-from adr_store.bindings.manifest import INSTALL_ANALYSIS, BindingsError, by_draw
+from adr_store.bindings.manifest import (
+    INSTALL_ANALYSIS,
+    BindingsError,
+    by_draw,
+    refuse_retired,
+)
 
 __all__ = ["Candidates", "analysis_module", "build_candidates"]
 
@@ -107,7 +112,9 @@ def _selector(bs: list[Binding]) -> tuple[str, int]:
 
 def build_candidates(store, client, *, units_id: str, facts_id: str) -> Candidates:
     """The candidate bindings of `store` (module text). Raises BindingsError without z3
-    (before any work), and what the enrichment raises at the cap."""
+    (before any work), what the enrichment raises at the cap, and RetiredRuleError for a rule that
+    is bound to a card that a decision retired: `cards` holds the retired ones too, since a rule
+    would else be left out, or be bound to another card, without a word."""
     from adr_store.bindings import enrich, reference
     from adr_store.bindings.compile import compile_bindings
     from adr_store.tables import extract as ex
@@ -158,6 +165,8 @@ def build_candidates(store, client, *, units_id: str, facts_id: str) -> Candidat
                 update["status"] = "rejected"
             stamped[b.binding_id] = checks._with(b, **update)
     out = [stamped.get(b.binding_id, b) for b in out]
+    # those the tests or the analysis rejected never reach the gate
+    refuse_retired([b for b in out if b.status == "analysed"], cards)
     agreement_pairs = [(s, pairs[(s, d)][1], d) for s, d in grid_ok]
     passed = sum(b.status == "tested" for b in tested)
     report = {

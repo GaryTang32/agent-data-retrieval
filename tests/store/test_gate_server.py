@@ -619,35 +619,66 @@ def test_the_socket_lives_in_a_private_directory(gate, tmp_path):  # noqa: F811
         shared.rmdir()
 
 
+def _held(fds: list[Path]) -> list[tuple[str, bytes]]:
+    """The files that the entries `fds` of a /proc/<pid>/fd are open on, with what is in them. The
+    gate opens and closes files while this reads: an entry that was listed can be gone by now."""
+    out = []
+    for fd in fds:
+        try:
+            target = os.readlink(fd)
+            if target.startswith("/") and Path(target).is_file():
+                out.append((target, Path(target).read_bytes()))
+        except FileNotFoundError:
+            continue
+    return out
+
+
+def _where_the_key_is(gate) -> list[str]:  # noqa: F811
+    """Each place that holds the gate's key, as its bytes or their hex: its log, the files under the
+    store and the log directory, its arguments and environment, and the files it holds open."""
+    proc = Path(f"/proc/{gate.process.pid}")
+    fds = list((proc / "fd").iterdir())
+    assert fds
+    places = [("log", gate.log_path.read_bytes()),
+              *((str(p), p.read_bytes()) for root in (gate.store.path, gate.log_dir)
+                for p in Path(root).rglob("*") if p.is_file()),
+              *((name, (proc / name).read_bytes()) for name in ("cmdline", "environ")),
+              *_held(fds)]
+    return [name for name, data in places if any(
+        n in data for n in (gate.key, gate.key.hex().encode()))]
+
+
 def test_the_key_is_never_written(gate):  # noqa: F811
     """The key's bytes (and their hex) appear in no log line, no file under the store or the
     log directory, the gate's arguments or environment, or any file it holds open."""
     _mixed(gate)
-    pid = gate.process.pid
-    needles = (gate.key, gate.key.hex().encode())
-    found = []
-
-    def scan(name: str, data: bytes) -> None:
-        if any(n in data for n in needles):
-            found.append(name)
-
-    scan("log", gate.log_path.read_bytes())
-    for root in (gate.store.path, gate.log_dir):
-        for p in Path(root).rglob("*"):
-            if p.is_file():
-                scan(str(p), p.read_bytes())
-    scan("cmdline", Path(f"/proc/{pid}/cmdline").read_bytes())
-    scan("environ", Path(f"/proc/{pid}/environ").read_bytes())
-    fds = list(Path(f"/proc/{pid}/fd").iterdir())
-    assert fds
-    for fd in fds:
-        target = os.readlink(fd)
-        if target.startswith("/") and Path(target).is_file():
-            scan(target, Path(target).read_bytes())
+    found = _where_the_key_is(gate)
     assert not found, found
     # the key was really used: an allow's token verifies only under it
     req = gate.request("schedule_opening", opening(), COMMERCIAL)
     assert gate.client.check_token(req, gate.client.judge(req))
+
+
+@pytest.mark.parametrize("written", [bytes, lambda key: key.hex().encode()], ids=["raw", "hex"])
+def test_a_key_that_is_written_is_found(gate, written):  # noqa: F811
+    _mixed(gate)
+    assert _where_the_key_is(gate) == []
+    for root in (gate.store.path, gate.log_dir):
+        file = Path(root) / "note"
+        file.write_bytes(b"the key is " + written(gate.key))
+        assert _where_the_key_is(gate) == [str(file)]
+        file.unlink()
+    with gate.log_path.open("ab") as f:
+        f.write(written(gate.key))
+    assert {"log", str(gate.log_path)} <= set(_where_the_key_is(gate))
+
+
+def test_an_open_file_is_read_beside_one_that_was_closed(tmp_path):
+    held = tmp_path / "held"
+    held.write_bytes(b"what it holds")
+    for name, target in (("3", held), ("5", "socket:[1]")):
+        (tmp_path / name).symlink_to(target)
+    assert _held([tmp_path / x for x in ("4", "3", "5", "6")]) == [(str(held), b"what it holds")]
 
 
 # -- visibility (P5) -------------------------------------------------------------------------------

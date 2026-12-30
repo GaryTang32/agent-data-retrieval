@@ -71,7 +71,18 @@ debugging, the graph tools `adr graph find TEXT [--kind K]`, `adr graph neighbor
 [--as USER]` (F1: each candidate facet's coherence in the view); and the four unit tools
 (Phase 4 spec §11.2, code in `adr_store.tools`): `adr units define TERM`, `adr units rules
 [QUERY] [--rule-id ID]`, `adr units procedures [TASK] [--id ID --view V]` and `adr units search
-QUERY [--type T]`, each with `--store`, `--as-of`, `--as USER` and `--json`. `adr`
+QUERY [--type T]`, each with `--store`, `--as-of`, `--as USER` and `--json`; and the curation
+commands (Phase 6 spec §5, code in `adr_store.cli_curation`): `adr audit --store S [--as USER]
+[--check NAME ...] [--as-of DATE] [--include-superseded] [--save] [--json]` (the store's faults;
+it writes nothing without `--save` and exits 0 whatever it finds), `adr gaps --store S [--as USER]
+[--since DATE] [--until DATE] [--json]` (spec §6: the lookups that found nothing, run again, and
+the gaps that callers reported; it writes nothing), `adr gaps request GAP --store S --as USER
+--note TEXT` (a steward's note that a document is missing) and `adr curate propose KIND
+--target JSON [--change JSON] [--evidence DOC:START:END ...] [--answers ID] [--reason TEXT]`,
+`adr curate approve|reject|withdraw ID --note TEXT`, `adr curate list [--status S] [--json]` and
+`adr curate show ID`, each with `--store S [--as USER]` (spec §7: proposals of repairs and the
+decisions of the store's stewards; both need `--as`, and neither changes a build), and `adr curate
+suggest --store S [--dry-run] [--json]` (the operator's: proposals that code can work out). `adr`
 is not a security boundary (Phase 2 spec §7.1): whoever can run it
 can read the store directory.
 
@@ -130,6 +141,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path, PurePath
 
 from adr_eval import runner as eval_runner
@@ -139,8 +151,19 @@ from adr_eval.corpora.extract import extract_text
 from adr_eval.corpora.registry import NAMES, LocalFilesMissing, check_local_files
 from adr_eval.corpora.toolret import ToolRetMissing
 from adr_eval.runner import RunError, load_checked_corpus
-from adr_store import acl, applicability, dedup, mcp_server, tool_catalog, tool_records, tools
+from adr_store import (
+    acl,
+    applicability,
+    cli_curation,
+    dedup,
+    handles,
+    mcp_server,
+    tool_catalog,
+    tool_records,
+    tools,
+)
 from adr_store import tools_graph as tg_mod
+from adr_store.curation.shape import CurationError
 from adr_store.gate import server as gate_server
 from adr_store.graph import build as graph_build
 from adr_store.graph import overlay as graph_overlay
@@ -163,6 +186,7 @@ from adr_store.units import build as units_build
 from adr_store.units import gate as units_gate_mod
 from adr_store.units import overlay as units_overlay
 from adr_store.units import procedure_pass
+from adr_store.units.tools_units import said_of
 
 UNKNOWN_LICENSES = frozenset({"", "unknown"})
 PROBLEMS_SHOWN = 5
@@ -729,7 +753,7 @@ def _dedup_build(a: argparse.Namespace) -> int:
     existed = path.is_file()
     overlay_id, path = dedup.write_overlay(t.store_path, overlay)
     figures = {"all": dedup.figures(idx.chunks, overlay.clusters), "default": None}
-    app = applicability.load_overlay(t.store_path, t.snapshot)
+    app = handles.served_overlay(t.store_path, t.snapshot)
     if app is not None:
         allowed, _ = app.allowed_docs(t.store.doc_ids(), applicability.Filters())
         figures["default"] = dedup.figures(idx.chunks, overlay.clusters,
@@ -1196,6 +1220,15 @@ def _print_units(m: units_overlay.UnitsManifest) -> None:
               f"rejected  {f.sha256[:12]}")
 
 
+def _settle_move(store: Path) -> None:
+    """Settle a joint move of the HEADs that was stopped, before a command that builds from them or
+    moves one, and say so."""
+    from adr_store.curation.apply import settle
+
+    if note := settle(store):
+        print(note, file=sys.stderr)
+
+
 def _units_build(a: argparse.Namespace) -> int:
     """`adr units build`: a candidate units build (units/HEAD does not move). Only a build
     with --with-passes makes a model client (and resolves a profile); the passes read their
@@ -1211,6 +1244,7 @@ def _units_build(a: argparse.Namespace) -> int:
     if "rules" in passes and "rule_card" not in units_build.CORPUS_TYPES[corpus]:
         raise _UsageError(f"--with-passes rules: the rules pass fills rule cards and corpus "
                           f"{corpus!r} has none")
+    _settle_move(a.store)
     meter = None
     try:
         if passes:
@@ -1227,8 +1261,9 @@ def _units_build(a: argparse.Namespace) -> int:
     m = units_overlay.load_units_manifest(a.store, res.units_id)
     head = units_overlay.read_units_head(a.store)
     if a.json:
+        more = {} if m.curation is None else {"orphans": [vars(o) for o in res.orphans]}
         print(json.dumps({"units_id": res.units_id, "manifest_path": str(res.manifest_path),
-                          "head": head, "manifest": m.model_dump(mode="json")}, indent=2,
+                          "head": head, "manifest": m.model_dump(mode="json"), **more}, indent=2,
                          ensure_ascii=False))
         return 0
     print(res.units_id)
@@ -1237,6 +1272,11 @@ def _units_build(a: argparse.Namespace) -> int:
           f"{sum(f.rejected for f in m.units)} rejected; tables "
           f"{m.tables_id[:12] if m.tables_id else 'none'}; HEAD "
           f"{'is this build' if head == res.units_id else head[:12] if head else 'none'}")
+    if m.curation is not None:
+        print(f"decision set {m.curation.id[:12]} applied to the uncurated build "
+              f"{m.curation.base[:12]}; {len(res.orphans)} proposal(s) could not be applied")
+        for o in res.orphans:
+            cli_curation.print_text(f"  {o.pid[:12]}  {o.reason}")
     _print_units(m)
     if head != res.units_id:
         print(f"  not current until promoted: adr units gate --store {a.store} --candidate "
@@ -1436,13 +1476,25 @@ def _print_graph_counts(g: graph_overlay.Graph) -> None:
 def _graph_build(a: argparse.Namespace) -> int:
     """`adr graph build`: the graph of units/HEAD (and tables/HEAD) by code, written as a
     candidate whose parent is graph/HEAD; graph/HEAD does not move. With `--since GRAPH_ID`,
-    built incrementally from that build (`graph.incremental`), which is then its parent."""
+    built incrementally from that build (`graph.incremental`), which is then its parent.
+
+    With a decision set in force the units are curated, and the parent is the graph of their base
+    (`curation/base.json`), which is built first when that is one of other units; the gate records
+    it. So no graph has a curated ancestor (Phase 6 spec §8)."""
     from adr_store.graph import incremental
 
+    _settle_move(a.store)
     inputs = graph_build.graph_inputs(a.store)
     head = graph_overlay.read_graph_head(a.store)
-    cost = None
-    if a.since is not None:
+    own = graph_build.without_decisions(a.store, head)
+    if a.since is not None and (inputs.curation is not None or own != head):
+        raise tools.ToolError("--since: the current graph or units are of a decision set, and "
+                              "such a graph is always built whole")
+    cost, new_base = None, False
+    if inputs.curation is not None:
+        parent, new_base = _curated_parent(a.store, inputs)
+        built = graph_build.build_graph(inputs)
+    elif a.since is not None:
         if a.since != head:     # recorded time (P9) and the merge gate compare with HEAD
             raise tools.ToolError(f"--since {a.since[:12]} is not graph/HEAD "
                                   f"({head[:12] if head else 'none'}); an incremental build "
@@ -1450,7 +1502,7 @@ def _graph_build(a: argparse.Namespace) -> int:
         built, cost = incremental.build_incremental(inputs, a.since)
         parent = a.since
     else:
-        built, parent = graph_build.build_graph(inputs), head
+        built, parent = graph_build.build_graph(inputs), own
     graph_id, m = graph_overlay.write_graph(a.store, built, parent)
     if a.json:
         out = {"graph_id": graph_id, "head": head, "manifest": m.model_dump(mode="json")}
@@ -1472,6 +1524,9 @@ def _graph_build(a: argparse.Namespace) -> int:
           f"{parent[:12] if parent else 'none'}; {m.counts['shards']} shard(s); graph/HEAD "
           f"{'is this build' if head == graph_id else head[:12] if head else 'none'} "
           f"(a build never moves it)")
+    if m.curation is not None:
+        print(f"  with decision set {m.curation.id[:12]}; the parent is the graph without "
+              f"decisions{', built now, since there was none of these units' if new_base else ''}")
     if cost is not None:
         print(f"  incremental since {a.since[:12]}: {len(cost.shards_rebuilt)} shard(s) and "
               f"{len(cost.cross_rebuilt)} cross shard(s) rebuilt, {len(cost.docs_processed)} "
@@ -1481,6 +1536,18 @@ def _graph_build(a: argparse.Namespace) -> int:
               f"changed")
     _print_graph_counts(graph_overlay.load_graph(a.store, graph_id))
     return 0
+
+
+def _curated_parent(store: Path, inputs) -> tuple[str, bool]:
+    """The graph that the one of the curated units `inputs` is a child of, and whether it is new."""
+    from adr_store.curation.state import serving_base
+
+    ids, base = serving_base(store, Store.open(store).snapshot_id)
+    if ids.curation != inputs.curation:
+        raise tools.ToolError(f"units/HEAD is of decision set {inputs.curation[:12]}, which is not "
+                              f"the one in force: run `adr curate apply`")
+    units = units_overlay.load_units_manifest(store, inputs.units_id).curation.base
+    return graph_build.base_graph(store, units, base.graph)
 
 
 GRAPH_GOLD = ("gov-graph", "research-graph")
@@ -1506,6 +1573,22 @@ def _graph_gold(name: str, corpus: str) -> list:
     return items
 
 
+def apply_gold(store: Path, corpus: str | None, units: list[Path], graph: list[str],
+               golden: Path | None, as_of: date) -> dict:
+    """The gold arguments of `curation.apply.apply_set`, from the options of `adr curate apply`."""
+    from adr_eval import phase4, phase6
+    from adr_eval.runner import RunError
+    from adr_store.graph.gate import GraphCase
+
+    try:
+        unit_cases = [c for d in units for c in phase4.gold_cases(d)]
+    except (RunError, ValueError) as e:
+        raise tools.ToolError(str(e)) from e
+    return {"unit_cases": unit_cases, "unit_hit": phase4.gate_hit,
+            "graph_cases": [GraphCase(i.item_id, i) for n in graph for i in _graph_gold(n, corpus)],
+            "retrieval": None if golden is None else phase6.retrieval_lost(store, golden, as_of)}
+
+
 def _graph_promote(a: argparse.Namespace) -> int:
     """`adr graph promote`: the graph merge gate (`graph.gate.graph_gate`) on the dev items of
     `--gold` sets or of `--draws` (`golden.graph.draw_items` of the store's corpus, unphrased,
@@ -1516,6 +1599,7 @@ def _graph_promote(a: argparse.Namespace) -> int:
     from adr_eval.golden import graph as graph_golden
     from adr_store.graph.gate import GraphCase, graph_gate
 
+    _settle_move(a.store)
     corpus = graph_overlay.load_graph_manifest(a.store, a.candidate).corpus
     items = []
     if a.draws:
@@ -1549,7 +1633,30 @@ def _graph_promote(a: argparse.Namespace) -> int:
               f"{len(r.gains)} gain(s)")
         if r.flips:
             print(f"  flips: {', '.join(r.flips)}")
+    _print_new_base(r)
     return 0 if r.promoted else EXIT_CONFORMANCE
+
+
+# a loss in a new base stays when the decisions that hide it are withdrawn, so no gate lets it by
+_ACCEPT_LOSS = ("to accept this loss, withdraw the decisions first (adr curate withdraw, adr "
+                "curate apply), promote, then propose and approve them again")
+_NEW_BASE_HELP = ("; with curation decisions in force, a loss in the new base of the candidate "
+                  f"(its build without them) refuses whatever --max-flips says: {_ACCEPT_LOSS}")
+
+
+def _print_new_base(r) -> None:
+    """The line of a gate on the base that a build with decisions brings, if it brings one."""
+    b = getattr(r, "new_base", None)
+    if b is None:
+        return
+    line = f"  base: {b.id[:12]} for {b.current[:12] if b.current else 'none'}, the base in force; "
+    if b.note is not None:
+        print(f"{line}it was not compared: {' '.join(b.note.split())}")
+    else:
+        print(f"{line}{len(b.flips)} flip(s) of {b.n} case(s) (none is allowed)"
+              + (f": {', '.join(b.flips)}" if b.flips else ""))
+        if b.flips:
+            print(f"  {_ACCEPT_LOSS}")
 
 
 def _graph_stats(a: argparse.Namespace) -> int:
@@ -1731,6 +1838,7 @@ def _units_gate(a: argparse.Namespace) -> int:
     `user:auditor` on the build (`phase4.gate_hit`: every gold provision within the 2,000-token
     budget of `p4-units`, or the gold section among the first five); without one only a first
     promotion (no units/HEAD) can pass."""
+    _settle_move(a.store)
     units_overlay.load_units_manifest(a.store, a.candidate)
     if a.gold:
         from adr_eval import phase4
@@ -1761,6 +1869,7 @@ def _units_gate(a: argparse.Namespace) -> int:
               f"{len(r.gains)} gain(s)")
         if r.flips:
             print(f"  flips: {', '.join(r.flips)}")
+        _print_new_base(r)
     return 0 if r.promoted else EXIT_CONFORMANCE
 
 
@@ -1982,8 +2091,9 @@ def _gate_replay(a: argparse.Namespace) -> int:
 
 def _units_pin(a: argparse.Namespace) -> int:
     """`adr units pin --store S`: pin the tuning file's entry in force for the store's
-    units/HEAD, with its dense vectors when its `w` is below 1 (idempotent; spec P42). For a
-    store whose tuning file changed other than by `adr-eval p4-tune`."""
+    units/HEAD, and for the base of curated units, with their dense vectors when its `w` is below 1
+    (idempotent; spec P42). For a store whose tuning file changed other than by
+    `adr-eval p4-tune`."""
     head = units_overlay.read_units_head(a.store)
     if head is None:
         raise tools.ToolError(f"{a.store}: no units/HEAD to pin a tuning for")
@@ -2020,8 +2130,8 @@ def _units_define(a: argparse.Namespace) -> int:
         return 0
     _unit_head(res, f"{len(res.senses)} sense(s) of {res.term!r}")
     for k, x in enumerate(res.senses, 1):
-        print(f"{k}. {x.term}  [{x.scope['kind']} {x.scope['ref']}]  doc {x.doc_id[:12]} "
-              f"[{x.start}:{x.end}]")
+        print(f"{k}. {said_of(x)}{x.term}  [{x.scope['kind']} {x.scope['ref']}]  doc "
+              f"{x.doc_id[:12]} [{x.start}:{x.end}]")
         print(f"   {x.definition}")
     if not res.senses:
         print(tools.NO_DEFINITION + (f"; nearest labels: {', '.join(res.nearest)}"
@@ -2040,8 +2150,8 @@ def _units_rules(a: argparse.Namespace) -> int:
     _unit_head(res, f"{len(res.cards)} rule card(s){more}, {res.excluded_by_filter} "
                     f"document(s) excluded by the filters")
     for c in res.cards:
-        print(f"{c.rule_id}  {c.modality}  version {c.rule_version}  doc {c.doc_id[:12]} "
-              f"[{c.start}:{c.end}]")
+        print(f"{said_of(c)}{c.rule_id}  {c.modality}  version {c.rule_version}  doc "
+              f"{c.doc_id[:12]} [{c.start}:{c.end}]")
         print(f"   {c.text}")
         for e in c.closure:
             print(f"   {e['relation']:<12} {e['ref']}  [{e['start']}:{e['end']}]  "
@@ -2056,6 +2166,8 @@ def _units_procedures(a: argparse.Namespace) -> int:
         _print_json(res)
         return 0
     if res.catalog is None:
+        if said := said_of(res):        # before it: a rendering has no room to say so
+            print(f"{said}{res.id}")
         print(res.rendering if isinstance(res.rendering, str) else
               json.dumps(res.rendering, indent=2, ensure_ascii=False), end="")
         if not isinstance(res.rendering, str):
@@ -2063,7 +2175,7 @@ def _units_procedures(a: argparse.Namespace) -> int:
         return 0
     _unit_head(res, f"{len(res.catalog)} procedure(s)")
     for e in res.catalog:
-        print(f"{e['rank']}. {e['canonical_ref']}  {e['title']}  ({e['unit_id']})")
+        print(f"{e['rank']}. {said_of(e)}{e['canonical_ref']}  {e['title']}  ({e['unit_id']})")
         if e["when_to_use"]:
             print(f"   {_cut(e['when_to_use'], 200)}")
     return 0
@@ -2076,8 +2188,8 @@ def _units_search(a: argparse.Namespace) -> int:
         return 0
     _unit_head(res, f"{len(res.hits)} unit(s) of {', '.join(res.types)}")
     for h in res.hits:
-        print(f"{h['rank']:>3}. {h['score']:.4f}  {h['type']:<12} {h['canonical_ref']}  doc "
-              f"{h['doc_id'][:12]} [{h['start']}:{h['end']}]")
+        print(f"{h['rank']:>3}. {h['score']:.4f}  {h['type']:<12} {said_of(h)}"
+              f"{h['canonical_ref']}  doc {h['doc_id'][:12]} [{h['start']}:{h['end']}]")
         print(f"     {_cut(h['text'], 100)}")
     return 0
 
@@ -2497,7 +2609,7 @@ def _parser() -> argparse.ArgumentParser:
                           "items evaluated as user:auditor; without one only a first "
                           "promotion (no units/HEAD) can pass")
     ung.add_argument("--max-flips", type=_non_negative, required=True,
-                     help="cases HEAD hits that the candidate may miss")
+                     help=f"cases HEAD hits that the candidate may miss{_NEW_BASE_HELP}")
     ung.add_argument("--json", action="store_true", help="print the result as JSON")
     ung.set_defaults(fn=_units_gate)
     unp = un_sub.add_parser("pin", help="pin the unit-index tuning in force for units/HEAD "
@@ -2591,7 +2703,7 @@ def _parser() -> argparse.ArgumentParser:
                                "(before the golden set is phrased)")
     grm.add_argument("--max-flips", type=_non_negative, default=0,
                      help="dev items exact on HEAD that the candidate may answer otherwise "
-                          "(default 0)")
+                          f"(default 0){_NEW_BASE_HELP}")
     grm.add_argument("--json", action="store_true", help="print the result as JSON")
     grm.set_defaults(fn=_graph_promote)
     grs = gr_sub.add_parser("stats", help="nodes per kind and edges per predicate of a graph "
@@ -2764,6 +2876,7 @@ def _parser() -> argparse.ArgumentParser:
                          "cores); the vectors do not depend on it")
     tx.add_argument("--json", action="store_true", help="print the result as JSON")
     tx.set_defaults(fn=_tools_index)
+    cli_curation.register(sub)
     return ap
 
 
@@ -2792,7 +2905,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if code is None else code
     except (RunError, LocalFilesMissing, ExtractionError, StoreError, tools.ToolError,
             acl.AclDenied, _UsageError, ToolRetMissing, HashMismatch) as e:
-        print(f"error: {e}", file=sys.stderr)
+        if isinstance(e, CurationError):        # it can quote a proposal
+            cli_curation.print_text(f"error: {e}", file=sys.stderr)
+        else:
+            print(f"error: {e}", file=sys.stderr)
         return EXIT_LOAD_OR_STORE
     except _Unexpected as e:
         doc = f" ({e.doc_id[:12]})" if e.doc_id else ""

@@ -114,27 +114,31 @@ def load_enforcement(store_path: Path, bindings_id: str, units_id: str | None = 
                      ) -> Enforcement:
     """The bindings `bindings_id` (loaded through `load_bindings`, which verifies them), the
     33 CFR 117 versions of their snapshot and the rule cards of the units build (`units_id`,
-    default the bindings'). Raises when any of them does not load or the ids disagree."""
-    from adr_store.applicability import load_overlay
-    from adr_store.bindings.manifest import BindingsError, load_bindings
+    default the bindings'); the versions' dates are those of that build's decision set. Raises
+    when any of them does not load, the ids disagree or a binding is of a retired card
+    (`manifest.refuse_retired`)."""
+    from adr_store.applicability import built_overlay
+    from adr_store.bindings.manifest import BindingsError, load_bindings, refuse_retired
     from adr_store.units import overlay as units_overlay
+    from adr_store.units.envelope import is_retired
 
     m, bindings = load_bindings(store_path, bindings_id)
     units_id = units_id or m.units_id
     if units_id != m.units_id:
         raise BindingsError(f"bindings {bindings_id[:12]} were built against units "
                             f"{m.units_id[:12]}, not {units_id[:12]}")
-    overlay = load_overlay(store_path, m.snapshot)
-    if overlay is None:
-        raise BindingsError(f"no applicability overlay for snapshot {m.snapshot[:12]}")
-    envelopes = {d: env for d, env in overlay.records.items() if env.chain_id == dm.CHAIN}
     um = units_overlay.load_units_manifest(store_path, units_id)
     if um.snapshot != m.snapshot:
         raise BindingsError(f"units {units_id[:12]} are of snapshot {um.snapshot[:12]}, the "
                             f"bindings of {m.snapshot[:12]}")
-    texts = {(u.canonical_ref, u.doc_id): u.body["text"]
-             for u in units_overlay.load_units(store_path, um, "rule_card")
-             if u.doc_id in envelopes}
+    overlay = built_overlay(store_path, um, units_id)
+    if overlay is None:
+        raise BindingsError(f"no applicability overlay for snapshot {m.snapshot[:12]}")
+    envelopes = {d: env for d, env in overlay.records.items() if env.chain_id == dm.CHAIN}
+    cards = units_overlay.load_units(store_path, um, "rule_card")
+    refuse_retired(bindings, cards)
+    texts = {(u.canonical_ref, u.doc_id): u.body["text"] for u in cards
+             if u.doc_id in envelopes and not is_retired(u)}
     known: dict[str, set[tuple[str, int]]] = {}
     for doc, section, draw in m.known_draws:
         known.setdefault(doc, set()).add((section, draw))

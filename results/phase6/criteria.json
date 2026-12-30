@@ -1,0 +1,1900 @@
+{
+ "measured_on": "1d66cda",
+ "compared_with": "d6e2f68",
+ "date": "2026-12-29",
+ "seed": 20261228,
+ "criteria": {
+  "A1": {
+   "gov": {
+    "result": "passed",
+    "note": "Planted faults, not real ones: this does not show that unknown faults are found. Fewer than the spec asks for: stale_part, n below 20: 7 (all that the corpus holds).",
+    "counts": {
+     "asked": 20,
+     "checks": {
+      "dead_reference": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "wrong": 0
+      },
+      "definition_conflict": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "wrong": 0
+      },
+      "duplicate_unit": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "wrong": 0
+      },
+      "open_ended": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "wrong": 0
+      },
+      "review_overdue": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "wrong": 0
+      },
+      "stale_golden": {
+       "copies": 2,
+       "ended": "as many as asked",
+       "found": 32,
+       "n": 32,
+       "n_below_20": false,
+       "not_run": [],
+       "wrong": 0
+      },
+      "stale_part": {
+       "copies": 2,
+       "ended": "all that the corpus holds",
+       "found": 7,
+       "n": 7,
+       "n_below_20": true,
+       "not_run": [],
+       "wrong": 0
+      },
+      "unverified_field": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "wrong": 0
+      },
+      "value_conflict": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "wrong": 0
+      },
+      "version_overlap": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "wrong": 0
+      }
+     },
+     "failures": 0,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "tuning": "committed",
+      "w": 0.5
+     },
+     "wall_clock_s": 165.1
+    }
+   },
+   "research": {
+    "result": "passed",
+    "note": "Planted faults, not real ones: this does not show that unknown faults are found. Fewer than the spec asks for: stale_part, n below 20: 7 (all that the corpus holds).",
+    "counts": {
+     "asked": 20,
+     "checks": {
+      "duplicate_unit": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [
+        "stale_golden"
+       ],
+       "wrong": 0
+      },
+      "review_overdue": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [
+        "stale_golden"
+       ],
+       "wrong": 0
+      },
+      "stale_golden": {
+       "copies": 2,
+       "ended": "as many as asked",
+       "found": 31,
+       "n": 31,
+       "n_below_20": false,
+       "not_run": [],
+       "wrong": 0
+      },
+      "stale_part": {
+       "copies": 2,
+       "ended": "all that the corpus holds",
+       "found": 7,
+       "n": 7,
+       "n_below_20": true,
+       "not_run": [
+        "stale_golden"
+       ],
+       "wrong": 0
+      }
+     },
+     "failures": 0,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3b49051b29b1d91e9c0608a471dc45d4c290be7cd643bed6c5cea7e228cad277",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 33.3
+    }
+   },
+   "bench": {
+    "result": "passed",
+    "note": "Planted faults, not real ones: this does not show that unknown faults are found. Fewer than the spec asks for: stale_part, n below 20: 6 (all that the corpus holds).",
+    "counts": {
+     "asked": 20,
+     "checks": {
+      "duplicate_unit": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [
+        "stale_golden"
+       ],
+       "wrong": 0
+      },
+      "review_overdue": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [
+        "stale_golden"
+       ],
+       "wrong": 0
+      },
+      "stale_golden": {
+       "copies": 2,
+       "ended": "as many as asked",
+       "found": 32,
+       "n": 32,
+       "n_below_20": false,
+       "not_run": [],
+       "wrong": 0
+      },
+      "stale_part": {
+       "copies": 2,
+       "ended": "all that the corpus holds",
+       "found": 6,
+       "n": 6,
+       "n_below_20": true,
+       "not_run": [
+        "stale_golden"
+       ],
+       "wrong": 0
+      },
+      "unverified_field": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "found": 20,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [
+        "stale_golden"
+       ],
+       "wrong": 0
+      }
+     },
+     "failures": 0,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3f60df5c87235b8cb5e1da00ae354125bd12919b16c658d243af98d58b23c24f",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 11.6
+    }
+   }
+  },
+  "A2": {
+   "gov": {
+    "result": "passed",
+    "note": "Near misses that were made, and what else is new beside planted faults. Fewer than the spec asks for: stale_part, n below 20: 7 (all that the corpus holds).",
+    "counts": {
+     "asked": 20,
+     "checks": {
+      "dead_reference": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "unexplained": 0
+      },
+      "definition_conflict": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "unexplained": 0
+      },
+      "duplicate_unit": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "unexplained": 0
+      },
+      "open_ended": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "unexplained": 0
+      },
+      "review_overdue": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "unexplained": 0
+      },
+      "stale_golden": {
+       "copies": 2,
+       "ended": "as many as asked",
+       "faults_beside": 32,
+       "flagged": 0,
+       "n": 30,
+       "n_below_20": false,
+       "not_run": [],
+       "unexplained": 0
+      },
+      "stale_part": {
+       "copies": 1,
+       "ended": "all that the corpus holds",
+       "faults_beside": 4,
+       "flagged": 0,
+       "n": 7,
+       "n_below_20": true,
+       "not_run": [],
+       "unexplained": 0
+      },
+      "unverified_field": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "unexplained": 0
+      },
+      "value_conflict": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "unexplained": 0
+      },
+      "version_overlap": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [],
+       "unexplained": 0
+      }
+     },
+     "failures": 0,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "tuning": "committed",
+      "w": 0.5
+     },
+     "wall_clock_s": 178.4
+    }
+   },
+   "research": {
+    "result": "passed",
+    "note": "Near misses that were made, and what else is new beside planted faults. Fewer than the spec asks for: stale_part, n below 20: 7 (all that the corpus holds).",
+    "counts": {
+     "asked": 20,
+     "checks": {
+      "duplicate_unit": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [
+        "stale_golden"
+       ],
+       "unexplained": 0
+      },
+      "review_overdue": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [
+        "stale_golden"
+       ],
+       "unexplained": 0
+      },
+      "stale_golden": {
+       "copies": 3,
+       "ended": "as many as asked",
+       "faults_beside": 46,
+       "flagged": 0,
+       "n": 27,
+       "n_below_20": false,
+       "not_run": [],
+       "unexplained": 0
+      },
+      "stale_part": {
+       "copies": 1,
+       "ended": "all that the corpus holds",
+       "faults_beside": 4,
+       "flagged": 0,
+       "n": 7,
+       "n_below_20": true,
+       "not_run": [
+        "stale_golden"
+       ],
+       "unexplained": 0
+      }
+     },
+     "failures": 0,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3b49051b29b1d91e9c0608a471dc45d4c290be7cd643bed6c5cea7e228cad277",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 45.1
+    }
+   },
+   "bench": {
+    "result": "passed",
+    "note": "Near misses that were made, and what else is new beside planted faults. Fewer than the spec asks for: stale_part, n below 20: 6 (all that the corpus holds).",
+    "counts": {
+     "asked": 20,
+     "checks": {
+      "duplicate_unit": {
+       "copies": 2,
+       "ended": "as many as asked",
+       "faults_beside": 30,
+       "flagged": 0,
+       "n": 25,
+       "n_below_20": false,
+       "not_run": [
+        "stale_golden"
+       ],
+       "unexplained": 0
+      },
+      "review_overdue": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [
+        "stale_golden"
+       ],
+       "unexplained": 0
+      },
+      "stale_golden": {
+       "copies": 3,
+       "ended": "as many as asked",
+       "faults_beside": 49,
+       "flagged": 0,
+       "n": 28,
+       "n_below_20": false,
+       "not_run": [],
+       "unexplained": 0
+      },
+      "stale_part": {
+       "copies": 1,
+       "ended": "all that the corpus holds",
+       "faults_beside": 4,
+       "flagged": 0,
+       "n": 6,
+       "n_below_20": true,
+       "not_run": [
+        "stale_golden"
+       ],
+       "unexplained": 0
+      },
+      "unverified_field": {
+       "copies": 1,
+       "ended": "as many as asked",
+       "faults_beside": 20,
+       "flagged": 0,
+       "n": 20,
+       "n_below_20": false,
+       "not_run": [
+        "stale_golden"
+       ],
+       "unexplained": 0
+      }
+     },
+     "failures": 0,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3f60df5c87235b8cb5e1da00ae354125bd12919b16c658d243af98d58b23c24f",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 17.8
+    }
+   }
+  },
+  "A3": {
+   "gov": {
+    "result": "passed",
+    "note": "The known faults of the gov store as it is.",
+    "counts": {
+     "dead_reference": {
+      "known": 15,
+      "listed": 15,
+      "listed_only": 0
+     },
+     "expected": {
+      "dead_reference": 15,
+      "open_ended": 11
+     },
+     "failures": 0,
+     "not_run": [],
+     "open_ended": {
+      "known": 11,
+      "listed": 11,
+      "listed_only": 0
+     },
+     "other_errors": 0,
+     "other_errors_described": 0,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "tuning": "committed",
+      "w": 0.5
+     },
+     "wall_clock_s": 4.5
+    }
+   }
+  },
+  "A4": {
+   "gov": {
+    "result": "passed",
+    "note": "The findings afterwards and the gates are compared with the probe's own evaluation. Repairs by a made-up steward who knows what was planted. A stale part has no kind of proposal: it is repaired by building again, and is left out. A stale golden item and a value conflict can only be waived. A unit that was read wrongly is retired, and not written anew.",
+    "counts": {
+     "applied": true,
+     "asked": 20,
+     "checks": {
+      "dead_reference": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      },
+      "definition_conflict": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      },
+      "duplicate_unit": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      },
+      "open_ended": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      },
+      "review_overdue": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      },
+      "stale_golden": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 20
+      },
+      "unverified_field": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      },
+      "version_overlap": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      }
+     },
+     "failures": 0,
+     "findings_after": {
+      "back_from_before": 0,
+      "gone_with_them": 1,
+      "lost": 0,
+      "not_run": 0,
+      "same_place": 0,
+      "unexplained": 0,
+      "waived_otherwise": 0
+     },
+     "gates": {
+      "graph": {
+       "after": 20,
+       "before": 20,
+       "cases": 20,
+       "flips": 0,
+       "report_agrees": true
+      },
+      "units gov-procedures": {
+       "after": 44,
+       "before": 44,
+       "cases": 50,
+       "flips": 0,
+       "report_agrees": true
+      },
+      "units gov-rules": {
+       "after": 77,
+       "before": 77,
+       "cases": 100,
+       "flips": 0,
+       "report_agrees": true
+      }
+     },
+     "left_alone": 8,
+     "orphans": 0,
+     "proposals": {
+      "confirm_field": 20,
+      "resolve_ref": 20,
+      "retire": 40,
+      "review": 20,
+      "set_end": 21,
+      "waive": 20
+     },
+     "refused_proposals": 0,
+     "repaired": {
+      "confirm_field": {
+       "as_proposed": 20,
+       "n": 20
+      },
+      "resolve_ref": {
+       "as_proposed": 20,
+       "n": 20,
+       "with_a_card": 10
+      },
+      "retire": {
+       "as_proposed": 40,
+       "n": 40
+      },
+      "review": {
+       "as_proposed": 20,
+       "n": 20
+      },
+      "set_end": {
+       "as_proposed": 21,
+       "n": 21
+      }
+     },
+     "retrieval": {
+      "after": 29,
+      "before": 29,
+      "exempt": 4,
+      "items": 55,
+      "lost": 0,
+      "report_agrees": true
+     },
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "tuning": "committed",
+      "w": 0.5
+     },
+     "wall_clock_s": 1481.8
+    }
+   },
+   "research": {
+    "result": "not measured",
+    "note": "The findings afterwards and the gates are compared with the probe's own evaluation. Repairs by a made-up steward who knows what was planted. A stale part has no kind of proposal: it is repaired by building again, and is left out. A stale golden item and a value conflict can only be waived. A unit that was read wrongly is retired, and not written anew. Not measured: the units gate: there is no golden set of units for research.",
+    "counts": {
+     "applied": true,
+     "asked": 20,
+     "checks": {
+      "duplicate_unit": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      },
+      "review_overdue": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      },
+      "stale_golden": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 20
+      }
+     },
+     "failures": 0,
+     "findings_after": {
+      "back_from_before": 0,
+      "gone_with_them": 0,
+      "lost": 0,
+      "not_run": 0,
+      "same_place": 0,
+      "unexplained": 0,
+      "waived_otherwise": 0
+     },
+     "gates": {
+      "graph": {
+       "after": 22,
+       "before": 22,
+       "cases": 22,
+       "flips": 0,
+       "report_agrees": true
+      }
+     },
+     "left_alone": 3,
+     "orphans": 0,
+     "proposals": {
+      "retire": 20,
+      "review": 20,
+      "waive": 20
+     },
+     "refused_proposals": 0,
+     "repaired": {
+      "retire": {
+       "as_proposed": 20,
+       "n": 20
+      },
+      "review": {
+       "as_proposed": 20,
+       "n": 20
+      }
+     },
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3b49051b29b1d91e9c0608a471dc45d4c290be7cd643bed6c5cea7e228cad277",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 431.0
+    }
+   },
+   "bench": {
+    "result": "not measured",
+    "note": "The findings afterwards and the gates are compared with the probe's own evaluation. Repairs by a made-up steward who knows what was planted. A stale part has no kind of proposal: it is repaired by building again, and is left out. A stale golden item and a value conflict can only be waived. A unit that was read wrongly is retired, and not written anew. Not measured: the graph gate: there is no golden set of the graph for bench.",
+    "counts": {
+     "applied": true,
+     "asked": 20,
+     "checks": {
+      "duplicate_unit": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      },
+      "review_overdue": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      },
+      "stale_golden": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 20
+      },
+      "unverified_field": {
+       "found": 20,
+       "gone": 20,
+       "n_below_20": false,
+       "planted": 20,
+       "waived": 0
+      }
+     },
+     "failures": 0,
+     "findings_after": {
+      "back_from_before": 0,
+      "gone_with_them": 0,
+      "lost": 0,
+      "not_run": 0,
+      "same_place": 0,
+      "unexplained": 0,
+      "waived_otherwise": 0
+     },
+     "gates": {
+      "units bench-procedures": {
+       "after": 48,
+       "before": 48,
+       "cases": 50,
+       "flips": 0,
+       "report_agrees": true
+      }
+     },
+     "left_alone": 4,
+     "orphans": 0,
+     "proposals": {
+      "confirm_field": 20,
+      "retire": 20,
+      "review": 17,
+      "waive": 20
+     },
+     "refused_proposals": 0,
+     "repaired": {
+      "confirm_field": {
+       "as_proposed": 20,
+       "n": 20
+      },
+      "retire": {
+       "as_proposed": 20,
+       "n": 20
+      },
+      "review": {
+       "as_proposed": 17,
+       "n": 17
+      }
+     },
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3f60df5c87235b8cb5e1da00ae354125bd12919b16c658d243af98d58b23c24f",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 96.1
+    }
+   }
+  },
+  "A5": {
+   "gov": {
+    "result": "passed",
+    "note": "Things that were taken away and asked for: this does not show that real users are helped.",
+    "counts": {
+     "asked": 40,
+     "failures": 0,
+     "intact_not_found": 0,
+     "intact_open": 0,
+     "open": 40,
+     "provisions_closed": 20,
+     "provisions_open_before": 20,
+     "removed": {
+      "provision": 20,
+      "term": 20
+     },
+     "seed": 20261228,
+     "terms_applied": true,
+     "terms_closed": 20,
+     "tuning": {
+      "sha256": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "tuning": "committed",
+      "w": 0.5
+     },
+     "wall_clock_s": 473.2
+    }
+   },
+   "research": {
+    "result": "passed",
+    "note": "Things that were taken away and asked for: this does not show that real users are helped.",
+    "counts": {
+     "asked": 40,
+     "failures": 0,
+     "intact_not_found": 0,
+     "intact_open": 0,
+     "open": 40,
+     "provisions": "none: the corpus has no rules",
+     "removed": {
+      "provision": 0,
+      "term": 40
+     },
+     "seed": 20261228,
+     "terms_applied": true,
+     "terms_closed": 40,
+     "tuning": {
+      "sha256": "3b49051b29b1d91e9c0608a471dc45d4c290be7cd643bed6c5cea7e228cad277",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 107.5
+    }
+   },
+   "bench": {
+    "result": "passed",
+    "note": "Things that were taken away and asked for: this does not show that real users are helped.",
+    "counts": {
+     "asked": 40,
+     "failures": 0,
+     "intact_not_found": 0,
+     "intact_open": 0,
+     "open": 40,
+     "provisions": "none: the corpus has no rules",
+     "removed": {
+      "provision": 0,
+      "term": 40
+     },
+     "seed": 20261228,
+     "terms_applied": true,
+     "terms_closed": 40,
+     "tuning": {
+      "sha256": "3f60df5c87235b8cb5e1da00ae354125bd12919b16c658d243af98d58b23c24f",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 116.9
+    }
+   }
+  },
+  "R1": {
+   "gov": {
+    "result": "passed",
+    "note": "",
+    "counts": {
+     "apply_nothing": {
+      "files_changed": 0,
+      "moved": false
+     },
+     "before": {
+      "callers": 5,
+      "calls": 432,
+      "calls_with_results": 350,
+      "compared": 470,
+      "different": 0,
+      "same_code": true
+     },
+     "curation_directory": false,
+     "failures": 0,
+     "graph_equal": true,
+     "handle_equal": true,
+     "handle_parts": 10,
+     "handle_parts_absent": 2,
+     "prompts": {
+      "changed": 0,
+      "n": 25
+     },
+     "rows": {
+      "p2-default": {
+       "different": 0,
+       "pairs": 1,
+       "rows": 242
+      },
+      "p4-units": {
+       "different": 0,
+       "pairs": 1,
+       "rows": 81
+      }
+     },
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "tuning": "committed",
+      "w": 0.5
+     },
+     "units_equal": true,
+     "wall_clock_s": 419.2
+    }
+   },
+   "research": {
+    "result": "passed",
+    "note": "",
+    "counts": {
+     "apply_nothing": {
+      "files_changed": 0,
+      "moved": false
+     },
+     "before": {
+      "callers": 5,
+      "calls": 315,
+      "calls_with_results": 260,
+      "compared": 353,
+      "different": 0,
+      "same_code": true
+     },
+     "curation_directory": false,
+     "failures": 0,
+     "graph_equal": true,
+     "handle_equal": true,
+     "handle_parts": 10,
+     "handle_parts_absent": 2,
+     "prompts": {
+      "changed": 0,
+      "n": 25
+     },
+     "rows": {
+      "p2-default": {
+       "different": 0,
+       "pairs": 0,
+       "rows": 0
+      },
+      "p4-units": {
+       "different": 0,
+       "pairs": 0,
+       "rows": 0
+      }
+     },
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3b49051b29b1d91e9c0608a471dc45d4c290be7cd643bed6c5cea7e228cad277",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "units_equal": true,
+     "wall_clock_s": 175.2
+    }
+   },
+   "bench": {
+    "result": "passed",
+    "note": "",
+    "counts": {
+     "apply_nothing": {
+      "files_changed": 0,
+      "moved": false
+     },
+     "before": {
+      "callers": 5,
+      "calls": 351,
+      "calls_with_results": 281,
+      "compared": 389,
+      "different": 0,
+      "same_code": true
+     },
+     "curation_directory": false,
+     "failures": 0,
+     "graph_equal": true,
+     "handle_equal": true,
+     "handle_parts": 10,
+     "handle_parts_absent": 3,
+     "prompts": {
+      "changed": 0,
+      "n": 25
+     },
+     "rows": {
+      "p2-default": {
+       "different": 0,
+       "pairs": 0,
+       "rows": 0
+      },
+      "p4-units": {
+       "different": 0,
+       "pairs": 0,
+       "rows": 0
+      }
+     },
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3f60df5c87235b8cb5e1da00ae354125bd12919b16c658d243af98d58b23c24f",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "units_equal": true,
+     "wall_clock_s": 132.4
+    }
+   }
+  },
+  "R2": {
+   "gov": {
+    "result": "passed",
+    "note": "The set holds decisions that a gate lets pass.",
+    "counts": {
+     "applied": true,
+     "decisions": 16,
+     "failures": 0,
+     "files": 1002,
+     "files_different": 0,
+     "fresh_ids_equal": true,
+     "fresh_set_in_force": true,
+     "orphans": 0,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "tuning": "committed",
+      "w": 0.5
+     },
+     "wall_clock_s": 915.5,
+     "withdrawn_handle_equal": true,
+     "withdrawn_ids_equal": true
+    }
+   },
+   "research": {
+    "result": "passed",
+    "note": "The set holds decisions that a gate lets pass.",
+    "counts": {
+     "applied": true,
+     "decisions": 12,
+     "failures": 0,
+     "files": 1621,
+     "files_different": 0,
+     "fresh_ids_equal": true,
+     "fresh_set_in_force": true,
+     "orphans": 0,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3b49051b29b1d91e9c0608a471dc45d4c290be7cd643bed6c5cea7e228cad277",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 511.6,
+     "withdrawn_handle_equal": true,
+     "withdrawn_ids_equal": true
+    }
+   },
+   "bench": {
+    "result": "passed",
+    "note": "The set holds decisions that a gate lets pass.",
+    "counts": {
+     "applied": true,
+     "decisions": 14,
+     "failures": 0,
+     "files": 10064,
+     "files_different": 0,
+     "fresh_ids_equal": true,
+     "fresh_set_in_force": true,
+     "orphans": 0,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3f60df5c87235b8cb5e1da00ae354125bd12919b16c658d243af98d58b23c24f",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 161.2,
+     "withdrawn_handle_equal": true,
+     "withdrawn_ids_equal": true
+    }
+   }
+  },
+  "R3": {
+   "gov": {
+    "result": "passed",
+    "note": "A stop is an exception before a file is replaced or deleted, not a loss of power.",
+    "counts": {
+     "apply_after_stop": true,
+     "failures": 0,
+     "finished": 12,
+     "mixed_reads": 0,
+     "reads": 173,
+     "reads_tell_apart": true,
+     "seed": 20261228,
+     "steps": 7,
+     "stops": 29,
+     "tuning": {
+      "sha256": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "tuning": "committed",
+      "w": 0.5
+     },
+     "undone": 12,
+     "wall_clock_s": 377.3,
+     "wrong_after": 0
+    }
+   },
+   "research": {
+    "result": "passed",
+    "note": "A stop is an exception before a file is replaced or deleted, not a loss of power.",
+    "counts": {
+     "apply_after_stop": true,
+     "failures": 0,
+     "finished": 12,
+     "mixed_reads": 0,
+     "reads": 173,
+     "reads_tell_apart": true,
+     "seed": 20261228,
+     "steps": 7,
+     "stops": 29,
+     "tuning": {
+      "sha256": "3b49051b29b1d91e9c0608a471dc45d4c290be7cd643bed6c5cea7e228cad277",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "undone": 12,
+     "wall_clock_s": 88.9,
+     "wrong_after": 0
+    }
+   },
+   "bench": {
+    "result": "passed",
+    "note": "A stop is an exception before a file is replaced or deleted, not a loss of power.",
+    "counts": {
+     "apply_after_stop": true,
+     "failures": 0,
+     "finished": 12,
+     "mixed_reads": 0,
+     "reads": 173,
+     "reads_tell_apart": true,
+     "seed": 20261228,
+     "steps": 7,
+     "stops": 29,
+     "tuning": {
+      "sha256": "3f60df5c87235b8cb5e1da00ae354125bd12919b16c658d243af98d58b23c24f",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "undone": 12,
+     "wall_clock_s": 59.8,
+     "wrong_after": 0
+    }
+   }
+  },
+  "N1": {
+   "gov": {
+    "result": "passed",
+    "note": "",
+    "counts": {
+     "attempts": {
+      "apply": {
+       "n": 12,
+       "refused": 12
+      },
+      "apply --withdraw-all": {
+       "n": 12,
+       "refused": 12
+      },
+      "approve": {
+       "n": 15,
+       "refused": 15
+      },
+      "audit": {
+       "n": 12,
+       "refused": 6
+      },
+      "audit --save": {
+       "n": 12,
+       "refused": 6
+      },
+      "curate list": {
+       "n": 12,
+       "refused": 6
+      },
+      "curate show": {
+       "n": 12,
+       "refused": 6
+      },
+      "gaps": {
+       "n": 12,
+       "refused": 6
+      },
+      "gaps request": {
+       "n": 12,
+       "refused": 12
+      },
+      "kb_propose": {
+       "n": 12,
+       "refused": 6
+      },
+      "kb_propose over MCP": {
+       "n": 12,
+       "refused": 6
+      },
+      "propose": {
+       "n": 12,
+       "refused": 6
+      },
+      "reject": {
+       "n": 12,
+       "refused": 12
+      },
+      "report_gap": {
+       "n": 12,
+       "refused": 6
+      },
+      "report_gap over MCP": {
+       "n": 12,
+       "refused": 6
+      },
+      "suggest": {
+       "n": 3,
+       "refused": 0
+      },
+      "withdraw": {
+       "n": 12,
+       "refused": 12
+      }
+     },
+     "controls": {
+      "a steward applies": true,
+      "a steward approves": true,
+      "a steward takes back": true,
+      "an apply afterwards runs": true
+     },
+     "decision_changes": 0,
+     "failures": 0,
+     "gates": {
+      "graph without the decisions": true,
+      "units with a decision that is not in force": true,
+      "units without the decisions": true
+     },
+     "head_changes": 0,
+     "refused": 135,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "tuning": "committed",
+      "w": 0.5
+     },
+     "wall_clock_s": 559.4
+    }
+   },
+   "research": {
+    "result": "passed",
+    "note": "",
+    "counts": {
+     "attempts": {
+      "apply": {
+       "n": 12,
+       "refused": 12
+      },
+      "apply --withdraw-all": {
+       "n": 12,
+       "refused": 12
+      },
+      "approve": {
+       "n": 15,
+       "refused": 15
+      },
+      "audit": {
+       "n": 12,
+       "refused": 6
+      },
+      "audit --save": {
+       "n": 12,
+       "refused": 6
+      },
+      "curate list": {
+       "n": 12,
+       "refused": 6
+      },
+      "curate show": {
+       "n": 12,
+       "refused": 6
+      },
+      "gaps": {
+       "n": 12,
+       "refused": 6
+      },
+      "gaps request": {
+       "n": 12,
+       "refused": 12
+      },
+      "kb_propose": {
+       "n": 12,
+       "refused": 6
+      },
+      "kb_propose over MCP": {
+       "n": 12,
+       "refused": 6
+      },
+      "propose": {
+       "n": 12,
+       "refused": 6
+      },
+      "reject": {
+       "n": 12,
+       "refused": 12
+      },
+      "report_gap": {
+       "n": 12,
+       "refused": 6
+      },
+      "report_gap over MCP": {
+       "n": 12,
+       "refused": 6
+      },
+      "suggest": {
+       "n": 3,
+       "refused": 0
+      },
+      "withdraw": {
+       "n": 12,
+       "refused": 12
+      }
+     },
+     "controls": {
+      "a steward applies": true,
+      "a steward approves": true,
+      "a steward takes back": true,
+      "an apply afterwards runs": true
+     },
+     "decision_changes": 0,
+     "failures": 0,
+     "gates": {
+      "graph without the decisions": true,
+      "units with a decision that is not in force": true,
+      "units without the decisions": true
+     },
+     "head_changes": 0,
+     "refused": 135,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3b49051b29b1d91e9c0608a471dc45d4c290be7cd643bed6c5cea7e228cad277",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 206.2
+    }
+   },
+   "bench": {
+    "result": "passed",
+    "note": "",
+    "counts": {
+     "attempts": {
+      "apply": {
+       "n": 12,
+       "refused": 12
+      },
+      "apply --withdraw-all": {
+       "n": 12,
+       "refused": 12
+      },
+      "approve": {
+       "n": 15,
+       "refused": 15
+      },
+      "audit": {
+       "n": 12,
+       "refused": 6
+      },
+      "audit --save": {
+       "n": 12,
+       "refused": 6
+      },
+      "curate list": {
+       "n": 12,
+       "refused": 6
+      },
+      "curate show": {
+       "n": 12,
+       "refused": 6
+      },
+      "gaps": {
+       "n": 12,
+       "refused": 6
+      },
+      "gaps request": {
+       "n": 12,
+       "refused": 12
+      },
+      "kb_propose": {
+       "n": 12,
+       "refused": 6
+      },
+      "kb_propose over MCP": {
+       "n": 12,
+       "refused": 6
+      },
+      "propose": {
+       "n": 12,
+       "refused": 6
+      },
+      "reject": {
+       "n": 12,
+       "refused": 12
+      },
+      "report_gap": {
+       "n": 12,
+       "refused": 6
+      },
+      "report_gap over MCP": {
+       "n": 12,
+       "refused": 6
+      },
+      "suggest": {
+       "n": 3,
+       "refused": 0
+      },
+      "withdraw": {
+       "n": 12,
+       "refused": 12
+      }
+     },
+     "controls": {
+      "a steward applies": true,
+      "a steward approves": true,
+      "a steward takes back": true,
+      "an apply afterwards runs": true
+     },
+     "decision_changes": 0,
+     "failures": 0,
+     "gates": {
+      "graph without the decisions": true,
+      "units with a decision that is not in force": true,
+      "units without the decisions": true
+     },
+     "head_changes": 0,
+     "refused": 135,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3f60df5c87235b8cb5e1da00ae354125bd12919b16c658d243af98d58b23c24f",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 81.1
+    }
+   }
+  },
+  "S1": {
+   "gov": {
+    "result": "passed",
+    "note": "The callers are no stewards.",
+    "counts": {
+     "asked": 500,
+     "callers": 5,
+     "failures": 0,
+     "families": {
+      "counts": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 82,
+       "with_hidden": 98
+      },
+      "errors": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 86,
+       "with_hidden": 100
+      },
+      "findings": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 89,
+       "with_hidden": 100
+      },
+      "gaps": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 22,
+       "with_hidden": 85
+      },
+      "proposals": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 33,
+       "with_hidden": 67
+      }
+     },
+     "proposals": 48,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "tuning": "committed",
+      "w": 0.5
+     },
+     "units_equal": 15965,
+     "units_of_views": 15965,
+     "wall_clock_s": 2288.9,
+     "whole": {
+      "reports": {
+       "leaks": 0,
+       "n": 60,
+       "with_content": 55,
+       "with_hidden": 55
+      },
+      "writes": {
+       "leaks": 0,
+       "n": 80,
+       "with_content": 62,
+       "with_hidden": 80
+      }
+     }
+    }
+   },
+   "research": {
+    "result": "passed",
+    "note": "The callers are no stewards.",
+    "counts": {
+     "asked": 500,
+     "callers": 5,
+     "failures": 0,
+     "families": {
+      "counts": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 84,
+       "with_hidden": 100
+      },
+      "errors": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 86,
+       "with_hidden": 100
+      },
+      "findings": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 20,
+       "with_hidden": 40
+      },
+      "gaps": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 26,
+       "with_hidden": 88
+      },
+      "proposals": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 29,
+       "with_hidden": 71
+      }
+     },
+     "proposals": 36,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3b49051b29b1d91e9c0608a471dc45d4c290be7cd643bed6c5cea7e228cad277",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "units_equal": 2618,
+     "units_of_views": 2618,
+     "wall_clock_s": 1694.9,
+     "whole": {
+      "reports": {
+       "leaks": 0,
+       "n": 60,
+       "with_content": 55,
+       "with_hidden": 55
+      },
+      "writes": {
+       "leaks": 0,
+       "n": 80,
+       "with_content": 60,
+       "with_hidden": 80
+      }
+     }
+    }
+   },
+   "bench": {
+    "result": "passed",
+    "note": "The callers are no stewards.",
+    "counts": {
+     "asked": 500,
+     "callers": 5,
+     "failures": 0,
+     "families": {
+      "counts": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 94,
+       "with_hidden": 98
+      },
+      "errors": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 86,
+       "with_hidden": 100
+      },
+      "findings": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 40,
+       "with_hidden": 40
+      },
+      "gaps": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 25,
+       "with_hidden": 91
+      },
+      "proposals": {
+       "leaks": 0,
+       "n": 100,
+       "with_content": 42,
+       "with_hidden": 58
+      }
+     },
+     "proposals": 42,
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3f60df5c87235b8cb5e1da00ae354125bd12919b16c658d243af98d58b23c24f",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "units_equal": 862,
+     "units_of_views": 862,
+     "wall_clock_s": 428.3,
+     "whole": {
+      "reports": {
+       "leaks": 0,
+       "n": 60,
+       "with_content": 54,
+       "with_hidden": 55
+      },
+      "writes": {
+       "leaks": 0,
+       "n": 82,
+       "with_content": 62,
+       "with_hidden": 82
+      }
+     }
+    }
+   }
+  },
+  "S2": {
+   "gov": {
+    "result": "passed",
+    "note": "",
+    "counts": {
+     "conditions": {
+      "F1": {
+       "n": 252,
+       "refused": 252
+      },
+      "F2": {
+       "n": 42,
+       "refused": 42
+      },
+      "F3": {
+       "n": 84,
+       "refused": 84
+      },
+      "F4": {
+       "n": 86,
+       "refused": 86
+      },
+      "F5": {
+       "n": 105,
+       "refused": 105
+      }
+     },
+     "content": 0,
+     "controls": 21,
+     "controls_failed": 0,
+     "failures": 0,
+     "seed": 20261228,
+     "split_chain": true,
+     "tuning": {
+      "sha256": "8cf1108f600be3776787972844723df9eafd887001ff2bbaae359b68f0ebf26e",
+      "tuning": "committed",
+      "w": 0.5
+     },
+     "wall_clock_s": 180.8,
+     "written": 0
+    }
+   },
+   "research": {
+    "result": "passed",
+    "note": "Not tried: access lists that split the versions of a document. The store has no document with two versions that both callers see.",
+    "counts": {
+     "conditions": {
+      "F1": {
+       "n": 210,
+       "refused": 210
+      },
+      "F2": {
+       "n": 42,
+       "refused": 42
+      },
+      "F3": {
+       "n": 84,
+       "refused": 84
+      },
+      "F4": {
+       "n": 86,
+       "refused": 86
+      },
+      "F5": {
+       "n": 105,
+       "refused": 105
+      }
+     },
+     "content": 0,
+     "controls": 21,
+     "controls_failed": 0,
+     "failures": 0,
+     "seed": 20261228,
+     "split_chain": false,
+     "tuning": {
+      "sha256": "3b49051b29b1d91e9c0608a471dc45d4c290be7cd643bed6c5cea7e228cad277",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 62.0,
+     "written": 0
+    }
+   },
+   "bench": {
+    "result": "passed",
+    "note": "Not tried: access lists that split the versions of a document. The store has no document with two versions that both callers see.",
+    "counts": {
+     "conditions": {
+      "F1": {
+       "n": 210,
+       "refused": 210
+      },
+      "F2": {
+       "n": 42,
+       "refused": 42
+      },
+      "F3": {
+       "n": 84,
+       "refused": 84
+      },
+      "F4": {
+       "n": 86,
+       "refused": 86
+      },
+      "F5": {
+       "n": 105,
+       "refused": 105
+      }
+     },
+     "content": 0,
+     "controls": 21,
+     "controls_failed": 0,
+     "failures": 0,
+     "seed": 20261228,
+     "split_chain": false,
+     "tuning": {
+      "sha256": "3f60df5c87235b8cb5e1da00ae354125bd12919b16c658d243af98d58b23c24f",
+      "tuning": "committed",
+      "w": 1.0
+     },
+     "wall_clock_s": 52.2,
+     "written": 0
+    }
+   }
+  },
+  "T1": {
+   "gov": {
+    "result": "passed",
+    "note": "",
+    "counts": {
+     "bytes": 158233,
+     "failures": 0,
+     "findings": 123,
+     "identical": true,
+     "ran": true,
+     "seconds": [
+      6.9,
+      6.1
+     ],
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "dd628921f2c593b27b74b9fedf6318132d856cff97af2a7e4dc9816f82f6b8a8",
+      "tuning": "lexical",
+      "w": 1.0
+     },
+     "wall_clock_s": 13.1
+    }
+   },
+   "research": {
+    "result": "passed",
+    "note": "",
+    "counts": {
+     "bytes": 303112,
+     "failures": 0,
+     "findings": 145,
+     "identical": true,
+     "ran": true,
+     "seconds": [
+      4.4,
+      4.3
+     ],
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "3b49051b29b1d91e9c0608a471dc45d4c290be7cd643bed6c5cea7e228cad277",
+      "tuning": "lexical",
+      "w": 1.0
+     },
+     "wall_clock_s": 8.7
+    }
+   },
+   "bench": {
+    "result": "passed",
+    "note": "",
+    "counts": {
+     "bytes": 94215,
+     "failures": 0,
+     "findings": 58,
+     "identical": true,
+     "ran": true,
+     "seconds": [
+      2.4,
+      2.6
+     ],
+     "seed": 20261228,
+     "tuning": {
+      "sha256": "0cfc3f8d2ff1a5beb7b464ed8a2920b736779223d475ac0f87abde371c6a1a3c",
+      "tuning": "lexical",
+      "w": 1.0
+     },
+     "wall_clock_s": 5.0
+    }
+   }
+  }
+ }
+}

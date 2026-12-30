@@ -16,7 +16,8 @@ P31).
   and tickets 4; research markdown 3, PDFs 4), else from the Phase 2 tier through the
   configured mapping onto the unit scale (Federal Register rules 1, notices 2, proposed
   rules 4). `verifier` is set only
-  on bindings; `review_due` and `last_verified_at` are always null.
+  on bindings; `review_due` and `last_verified_at` are set only by an approved review
+  (Phase 6 spec §8), so they are null in every derived unit.
 - **Hashes.** `hashes.text` is the SHA-256 of the normalised text; `hashes.meta` is the
   SHA-256 of the canonical JSON of every envelope field (all but `body` and `hashes`).
 - **Versions.** `link_versions` sets `superseded_by` on a unit of a superseded document to the
@@ -36,14 +37,14 @@ from collections import OrderedDict
 from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from adr_eval.golden.verify import normalize_ws
 from adr_store import applicability as ap
 from adr_store.applicability import Applicability
-from adr_store.records import _HEX64
+from adr_store.records import _HEX64, drop_empty
 from adr_store.store import Store
 from adr_store.tables.provenance import SPEC_ID, NullReason
 from adr_store.units.contracts import UNIT_CONTRACT_DIR, UnitType
@@ -51,6 +52,7 @@ from adr_store.units.contracts import UNIT_CONTRACT_DIR, UnitType
 COMPILER_VERSION = "units@1"
 GOVERNANCE_PATH = UNIT_CONTRACT_DIR / "governance.json"
 UnitStatus = Literal["validated", "superseded", "retired"]
+RETIRED: UnitStatus = "retired"     # by a decision (Phase 6 spec §7); no derived unit is
 BindingStatus = Literal["proposed", "tested", "analysed", "signed_off", "rejected"]
 UnitNullReason = NullReason | Literal["not_extracted"]
 _SHA12 = re.compile(r"^[0-9a-f]{12}$")
@@ -78,7 +80,8 @@ class SourceRef(BaseModel):
 
 class Lineage(BaseModel):
     """How the unit was made: the compiler, and for model-written fields the prompt version,
-    the served model and the cache key (all null for code-built units)."""
+    the served model and the cache key (all null for code-built units). `curated_by` names the
+    approved proposals that changed the unit, sorted; it is left out when there are none."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, title="Lineage")
 
@@ -86,6 +89,17 @@ class Lineage(BaseModel):
     prompt_version: str | None
     served_model: str | None
     cache_key_sha256: str | None = Field(pattern=_HEX64)
+    curated_by: list[Annotated[str, Field(pattern=_HEX64)]] = []
+
+    @model_validator(mode="after")
+    def _sorted(self) -> Lineage:
+        if self.curated_by != sorted(set(self.curated_by)):
+            raise ValueError("curated_by must be sorted and distinct")
+        return self
+
+    @model_serializer(mode="wrap")
+    def _without_empty(self, handler):
+        return drop_empty(handler(self), "curated_by")
 
 
 class UnitApplicability(BaseModel):
@@ -107,8 +121,8 @@ class Governance(BaseModel):
     owner: str | None
     verifier: str | None
     authority_tier: int | None = Field(ge=1, le=4)
-    review_due: None = None
-    last_verified_at: None = None
+    review_due: date | None = None
+    last_verified_at: date | None = None
 
 
 class Aids(BaseModel):
@@ -172,6 +186,10 @@ def meta_sha256(unit: Unit) -> str:
     envelope = unit.model_dump(mode="json", exclude={"body", "hashes"})
     payload = json.dumps(envelope, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8") + b"\n").hexdigest()
+
+
+def is_retired(unit: Unit) -> bool:
+    return unit.applicability.status == RETIRED
 
 
 def _rehashed(unit: Unit) -> Unit:
@@ -281,22 +299,38 @@ def link_versions(units: list[Unit], overlay: Applicability | None) -> list[Unit
     document (a marker repeated in the source) is paired by occurrence: the k-th such unit in
     document order (by first source span) with the k-th in the successor; one with no k-th
     counterpart links nothing. Meta hashes are recomputed; without an overlay nothing
-    changes."""
+    changes. A retired unit (Phase 6 spec §8) is no version and gets no link: where the
+    successor document holds one and no other counterpart, the document after it is looked in.
+    A limit: occurrences are counted among the units that are not retired, so where a document
+    holds several units of one `canonical_ref` and one of them is retired, those after it move up
+    one place and may be paired with another occurrence than before."""
     if overlay is None:
         return list(units)
     by_key: dict[tuple[str, str, str], list[Unit]] = {}
+    retired: set[tuple[str, str, str]] = set()
     for u in units:
-        by_key.setdefault((u.type, u.canonical_ref, u.doc_id), []).append(u)
+        key = (u.type, u.canonical_ref, u.doc_id)
+        if is_retired(u):
+            retired.add(key)
+        else:
+            by_key.setdefault(key, []).append(u)
     for group in by_key.values():
         group.sort(key=_doc_order)
     successor: dict[str, str] = {}
     for u in units:
         env = overlay.records.get(u.doc_id)
-        if env is None or env.superseded_by is None:
+        if env is None or env.superseded_by is None or is_retired(u):
             continue
         k = next(i for i, x in enumerate(by_key[(u.type, u.canonical_ref, u.doc_id)])
                  if x.unit_id == u.unit_id)
-        found = by_key.get((u.type, u.canonical_ref, env.superseded_by), [])
+        while True:
+            key = (u.type, u.canonical_ref, env.superseded_by)
+            found = by_key.get(key, [])
+            if k < len(found) or key not in retired:
+                break
+            env = overlay.records.get(env.superseded_by)
+            if env is None or env.superseded_by is None:
+                break
         if k < len(found) and found[k].unit_id != u.unit_id:
             successor[u.unit_id] = found[k].unit_id
     predecessor: dict[str, str] = {}

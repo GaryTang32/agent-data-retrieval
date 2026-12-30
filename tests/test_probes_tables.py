@@ -407,7 +407,8 @@ def test_applicability_probes_on_the_drawbridge_tables(three_b):
         [r for r in rows if not r["pass"]]
     assert rows[:51] == tp.applicability_probes(store.path, clock=lambda: NOW)   # FR unchanged
     ctx = tp.table_context(store.path)
-    overlay = ap.load_overlay(store.path, ctx.store.snapshot_id, ctx.manifest.applicability)
+    overlay = ap.load_overlay(store.path, ctx.store.snapshot_id, ctx.manifest.applicability,
+                              curation=None)
     ecfr = sorted((d for d in store.doc_ids() if store.source(d).format == "xml"),
                   key=lambda d: overlay.records[d].valid_from)
     starts = [overlay.records[d].valid_from for d in ecfr]
@@ -448,8 +449,8 @@ def test_applicability_probes_catch_two_versions_on_one_date(three_b, monkeypatc
     store, _ = three_b
     real = ap.load_overlay
 
-    def planted(store_path, snapshot, overlay_id=None):
-        overlay = real(store_path, snapshot, overlay_id)
+    def planted(store_path, snapshot, overlay_id=None, *, curation=None):
+        overlay = real(store_path, snapshot, overlay_id, curation=curation)
         if overlay is None:
             return None
         chained = sorted((e for e in overlay.records.values()
