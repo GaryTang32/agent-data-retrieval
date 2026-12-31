@@ -42,7 +42,7 @@ P1–P21). Section numbers (§), rulings (P) and criteria (E, A, D, W, R, T) ref
 |---|---|---|---|
 | M1 | DuckLake and Iceberg are written in place, `complete` last; the import maps old paths to where the copy is now | Both store full paths; a rename or a move breaks them (tried 2026-12-31) | A killed export leaves a directory to delete |
 | M2 | `pages` is for the owner only and not in views | A caller's page is chosen and cut by code that a row rule cannot repeat. All that a page says is also in nodes, edges and units | A reader builds pages from those |
-| M3 | Whole-store values of a unit (`tables_id`, `pointer.tables_id`, `hashes.meta`, `lineage.curated_by`, `cache_key_sha256`) and its search aids go to the owner's table `unit_private` | So a view and a PostgreSQL reader get the same row, and A2 needs no exception for blanked values. `units.curated` (yes or no) stays for readers, as the tools show it | One more table for the owner |
+| M3 | Whole-store values of a unit (`tables_id`, `pointer.tables_id`, `hashes.meta`, `lineage.curated_by`, `cache_key_sha256`), whether its cross-references were resolved, and its search aids go to the owner's table `unit_private` | So a view and a PostgreSQL reader get the same row, and A2 needs no exception for blanked values. `units.curated` (yes or no) stays for readers, as the tools show it | One more table for the owner |
 | M4 | The place in a stored list or file goes to the owner's table `positions`, only where sorting does not give it back (`table_rows`, `unit_links`) | A gap in the numbers would tell a reader that something is hidden | None known |
 | M5 | A `rest` value that holds the id of another document or unit is an error of the exporter | It enforces §6.1's rule by code for unit types that come later | An export stops until the reference has a table |
 | M6 | `exchange_id` is made from sorted digests of single rows | Each system returns rows in its own order | None known |
@@ -90,7 +90,7 @@ visible); `edge` (all its source documents and both end nodes are visible); `own
 | `documents` | `doc_id` | doc |
 | `elements` | `element_id` | doc |
 | `validity` | `doc_id` | doc |
-| `access` | `doc_id`, `principal` | doc, and the reader holds the principal |
+| `access` | `doc_id`, `principal` | held: doc, and the reader holds the principal |
 | `members` | `user`, `principal` | owner |
 | `table_rows` | `table`, `row_id` (SHA-256 of the stored line) | doc |
 | `value_sources` | `table`, `row_id`, `column`, `item` (0 for a single value) | doc |
@@ -102,7 +102,7 @@ visible); `edge` (all its source documents and both end nodes are visible); `own
 | `node_parts`, `node_sources` | `node_id`, `doc_id`(, `item`) | doc |
 | `edges` | `edge_id`, `recorded_from` | edge |
 | `edge_sources` | `edge_id`, `recorded_from`, `item` | edge |
-| `pages`, `names`, `duplicates`, `proposals`, `decision_log`, `positions`, `store_files` | natural key; `decision_log` by line number, `store_files` by `path` | owner |
+| `pages`, `names`, `duplicates`, `proposals`, `decision_log`, `gaps`, `positions`, `store_files` | natural key; `decision_log` and `gaps` by line number, `store_files` by `path` | owner |
 | `base_` + `validity`, `units`, `unit_sources`, `unit_links`, `unit_private`, `nodes`, `node_parts`, `node_sources`, `edges`, `edge_sources`, `pages`, `names`, `positions` | as above | owner |
 
 `unit_links.relation` is one of `supersedes`, `superseded_by`, `closure:<relation>`, `cross_ref`,
