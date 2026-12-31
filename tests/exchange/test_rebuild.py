@@ -23,6 +23,7 @@ from adr_store.exchange.rebuild import rebuild
 from adr_store.exchange.rows import full_rows
 from adr_store.store import Store
 from tests.exchange import fixtures as fx
+from tests.exchange.test_rows import _split_chain
 from tests.store import curation_fixtures as cx
 
 stores, copied, STORES = fx.stores, fx.copied, fx.STORES
@@ -49,10 +50,11 @@ def signed(rows: Rows) -> Rows:
 
 
 def refused(rows: Rows, tmp_path, match: str) -> None:
-    before = fx.files_under(tmp_path)
+    """Refused, and no file and no directory is new."""
+    before = sorted(tmp_path.rglob("*"))
     with pytest.raises(ExchangeError, match=match):
         rebuild(given(rows), tmp_path / "out")
-    assert not (tmp_path / "out").exists() and fx.files_under(tmp_path) == before
+    assert sorted(tmp_path.rglob("*")) == before
 
 
 # -- the way back ----------------------------------------------------------------------------------
@@ -190,13 +192,52 @@ def test_a_wrong_type_is_refused(gov, tmp_path):
             "^elements: .*start is no 64-bit integer")
 
 
-def test_missing_and_unknown_tables_are_refused(gov, tmp_path):
+def test_a_missing_table_is_refused(gov, tmp_path):
     refused({t: rs for t, rs in gov.items() if t != "gaps"}, tmp_path, "^gaps: ")
-    refused(gov | {"later": []}, tmp_path, "^later: ")
+
+
+# -- later versions --------------------------------------------------------------------------------
+
+def later(rows: Rows, version: str = "1.1") -> Rows:
+    return signed(rows | {"export": [rows["export"][0] | {"format_version": version}]})
+
+
+@pytest.mark.parametrize("version", ["1.1", "1.27"])
+def test_a_later_minor_version_that_adds_nothing_is_read(version, stores, gov, tmp_path):
+    rows = later(gov, version) | {"later": []}      # a table without rows
+    rows["edges"] = [r | {"later": None} for r in rows["edges"]]        # a column without values
+    rows["identity"] = [r | {"later": None} for r in rows["identity"]]
+    assert rows["identity"][0]["exchange_id"] != gov["identity"][0]["exchange_id"]
+    rebuild(given(rows), tmp_path / "out")
+    assert {p: v for p, v in fx.files_under(tmp_path / "out").items() if p not in ACCESS} == {
+        p: (stores("gov").path / p).read_bytes() for p in full_files(stores("gov").path)}
+
+
+def test_what_this_version_does_not_know_is_not_lost_in_silence(gov, tmp_path):
+    newer = "needs a newer version of adr"
+    refused(later(gov) | {"later": [{"x": 1}]}, tmp_path, f"^later: .*{newer}")
+    for table in ("edges", "documents", "export", "identity"):
+        *rest, last = later(gov)[table]
+        refused(later(gov) | {table: [*rest, last | {"later": 0}]}, tmp_path,
+                f"^{table}: .*later.*{newer}")
+    # the table was given without its rows, and `identity` counts them
+    one, = later(gov)["identity"]
+    counts = json.loads(one["tables"]) | {"later": {"rows": 1, "sha256": "0" * 64}}
+    refused(later(gov) | {"later": [], "identity": [one | {
+        "tables": canon(counts), "exchange_id": id_of(counts)}]}, tmp_path, f"^later: .*{newer}")
+
+
+def test_another_major_version_is_refused_whatever_it_holds(gov, tmp_path):
+    """The first thing that is said of it: its tables may be others."""
+    rows = later(gov, "2.0")
+    refused(rows, tmp_path, "^export: .*version '2.0'")
+    refused({"export": [{"format_version": "2.0", "other": 1}], "more": [{}]}, tmp_path,
+            "^export: .*version '2.0'")
+    refused(gov | {"export": rows["export"]}, tmp_path, "^export: .*version '2.0'")
 
 
 @pytest.mark.parametrize("changes, what", [
-    ({"format_version": "2.0"}, "version '2.0'"), ({"format_version": "1"}, "version '1'"),
+    ({"format_version": "1"}, "version '1'"), ({"format_version": "1.0 "}, "version '1.0 '"),
     ({"scope": "view"}, "view")])
 def test_another_version_or_a_view_is_refused(changes, what, gov, tmp_path):
     refused(signed(gov | {"export": [gov["export"][0] | changes]}), tmp_path, f"^export: .*{what}")
@@ -250,6 +291,33 @@ def test_an_id_that_is_a_path_is_refused(gov, tmp_path):
     first, *rest = gov["documents"]
     refused(signed(gov | {"documents": [first | {"doc_id": "../x"}, *rest]}), tmp_path,
             "^documents: ")
+
+
+def test_an_import_that_splits_a_chain_is_refused(copied, tmp_path):
+    """The rows of an access list that `adr acl sync` would not write, whole in all else."""
+    m = copied("gov")
+    rows = {t: list(r()) for t, r in full_rows(m.path, m.access).items()}
+    _split_chain(m)
+    id_ = (m.path / "acl" / "HEAD").read_text().strip()
+    header = json.loads((m.path / "acl" / "snapshots" / f"{id_}.json").read_bytes())
+    old = rows["identity"][0]["acl_snapshot"]
+    docs = header["docs"]
+    for part in ("docs", "directory"):
+        header[part] = {k: v for k, v in header[part].items() if not v}
+    files = [r for r in rows["store_files"] if old not in r["path"] and r["path"] != "acl/HEAD"]
+    refused(signed(rows | {
+        "access": [r for r in rows["access"] if docs[r["doc_id"]]],
+        "identity": [rows["identity"][0] | {"acl_snapshot": id_}],
+        "store_files": [*files, {"path": "acl/HEAD", "bytes": f"{id_}\n".encode()},
+                        {"path": f"acl/snapshots/{id_}.json#header",
+                         "bytes": (canon(header) + "\n").encode()}]}),
+        tmp_path, "the versions of chain ecfr:33:117 different access lists")
+
+
+def test_the_parent_of_the_target_must_exist(gov, tmp_path):
+    with pytest.raises(ExchangeError, match="no directory"):
+        rebuild(given(gov), tmp_path / "a" / "b" / "out")
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_failing_source_leaves_nothing(gov, tmp_path):

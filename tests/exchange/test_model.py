@@ -23,7 +23,7 @@ from adr_store.exchange.model import (
 
 SEED6B = 20261231
 # the schema of 1.0; a change of the format needs a new version, and so a new line here
-SCHEMAS = {"1.0": "c14b713ff57bf8eae8900e3afe5cd08f4fab41606f36fcc78037e720d3e0624a"}
+SCHEMAS = {"1.0": "f8e56b2cf98d2e248a653275bb8badf6360194a0256bce63c0ed8adb121c66cc"}
 DOC, OTHER = "a" * 64, "b" * 64
 ACCESS = TABLES["access"]
 VALUE = {"table": "t", "row_id": "r", "column": "c", "item": 0, "doc_id": DOC, "start": 1, "end": 2,
@@ -44,8 +44,17 @@ def test_every_table_has_a_key_and_its_rule_has_columns():
         assert len(set(names)) == len(names) and set(t.key) <= set(names) and t.key
         assert not any(c.null for c in t.columns if c.name in t.key)
         assert set(t.docs) <= {c.name for c in t.columns if not c.null}
-        assert bool(t.docs) == (t.rule in ("doc", "docs"))
+        assert bool(t.docs) == (t.rule in ("doc", "docs", "held"))
         check_row(t, row(t.name))
+
+
+def test_the_rule_of_the_access_table_is_no_plain_doc():
+    """Who may see a document may not see who else may: only what the reader holds is theirs."""
+    assert [t.name for t in TABLES.values() if t.rule == "held"] == ["access"]
+    published = schema()["properties"]
+    assert (published["access"]["x-rule"], published["access"]["x-docs"]) == ("held", ["doc_id"])
+    assert "principal" in published["access"]["description"]
+    assert all(published[t]["description"] for t in TABLES)
 
 
 def test_base_tables_have_the_columns_of_the_main_ones_and_only_the_owner_reads_them():

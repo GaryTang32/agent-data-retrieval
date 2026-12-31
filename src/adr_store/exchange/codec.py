@@ -7,7 +7,8 @@ cannot get lost in silence. The exporter joins what it split and compares it wit
 (`rows.py`); the import joins what it was given (`rebuild.py`).
 
 Both work on plain JSON values, not on the record models: a model may accept a value in another form
-(`1` for `1.0`) and write it back in its own."""
+(`1` for `1.0`) and write it back in its own. `stored` is the check that it did not; the export and
+the import both ask it."""
 
 from __future__ import annotations
 
@@ -17,7 +18,10 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from pydantic import BaseModel, ValidationError
+
 from adr_store.exchange.model import ExchangeError, Row, canon
+from adr_store.records import canonical_json
 
 Path_ = tuple[str, ...]
 UNIT_LINKS = "unit_links"       # `positions.list` of the links; a typed table's is `rows_list`
@@ -30,6 +34,20 @@ def line(value: Any) -> bytes:
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def stored(model: type[BaseModel], record: dict, table: str) -> bytes:
+    """The bytes that the store writes for this record. ExchangeError when it is no valid `model`,
+    or when the model reads a value in another form than the record has it."""
+    try:
+        data = canonical_json(model.model_validate(record))
+    except ValidationError as e:
+        first = e.errors(include_input=False, include_url=False)[0]
+        raise ExchangeError(f"{table}: no valid {model.__name__}: "
+                            f"{'.'.join(map(str, first['loc']))}: {first['msg']}") from e
+    if data != line(record):
+        raise ExchangeError(f"{table}: a {model.__name__} is not in the form in which it is stored")
+    return data
 
 
 def rows_list(table: str) -> str:
@@ -217,6 +235,10 @@ class SplitUnit:
         body = record.pop("body")
         _empty({k: v for k, v in record.items() if v != {}}, f"units: {self._id!r}")
         self._links_of(body)
+        refs = body.get("cross_refs")
+        # beside a link that is left out, "resolved" would tell of a document that is hidden
+        private["resolutions"] = None if refs is None else canon(
+            [x.pop("resolution") for x in refs])
         row["pointer_in_doc"], private["pointer_tables_id"] = self._pointer(body)
         row["text"] = None
         at = _at(body, path := _TEXT.get(row["type"], ("",)))
@@ -224,6 +246,7 @@ class SplitUnit:
             row["text"] = at.pop(path[-1])
         self.unit = row | {"curated": bool(curated_by), "rest": canon(body)}
         self.private = {"unit_id": self._id} | private
+        del self._doc_of, self._seen        # the rows are kept, these are not
 
     def _error(self, what: str) -> ExchangeError:
         return ExchangeError(f"units: {self._id!r} {what}")
@@ -301,8 +324,12 @@ def join_unit(row: Row, sources: Iterable[Row], links: Iterable[tuple[Row, int |
     if (pointer := body.get("pointer")) is not None:
         pointer["doc_id"] = row["doc_id"] if row["pointer_in_doc"] else None
         pointer["tables_id"] = private["pointer_tables_id"]
-    for x in body.get("cross_refs") or ():
-        x["target_unit"] = None
+    refs = body.get("cross_refs")
+    resolutions = json.loads(private["resolutions"] or "null")
+    if (refs is None) != (resolutions is None) or len(refs or ()) != len(resolutions or ()):
+        raise error("unit_private", "not one resolution for each cross-reference of")
+    for x, resolution in zip(refs or (), resolutions or (), strict=True):
+        x |= {"target_unit": None, "resolution": resolution}
     lists = {relation: name for name, relation in _UNIT_LISTS.items()}
     for link, position in sorted(links, key=lambda p: -1 if p[1] is None else p[1]):
         relation, to = link["relation"], link["to_unit"]
@@ -311,8 +338,8 @@ def join_unit(row: Row, sources: Iterable[Row], links: Iterable[tuple[Row, int |
                 raise error(UNIT_LINKS, f"{relation} is given twice, or has a position, in")
             record["applicability"][relation] = to
         elif relation == "cross_ref":
-            refs = body.get("cross_refs") or []
-            if position is None or not 0 <= position < len(refs) or refs[position]["target_unit"]:
+            if position is None or not 0 <= position < len(refs or ()) or (
+                    refs[position]["target_unit"]):
                 raise error(UNIT_LINKS, "a target belongs to no cross-reference of")
             refs[position]["target_unit"] = to
         else:

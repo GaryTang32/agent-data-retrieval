@@ -25,7 +25,8 @@ import json
 import re
 import shutil
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -33,11 +34,11 @@ from pydantic import BaseModel, ValidationError
 
 from adr_store import applicability as ap
 from adr_store.acl import AclDenied
-from adr_store.curation.model import Decision, DecisionSet, Proposal, canonical, json_bytes
+from adr_store.curation.model import Decision, DecisionSet, Proposal, canonical
 from adr_store.dedup import OVERLAY_DIR as DEDUP_DIR
 from adr_store.dedup import DedupOverlay
 from adr_store.exchange import codec
-from adr_store.exchange.codec import UNIT_LINKS, line, rows_list, sha256
+from adr_store.exchange.codec import UNIT_LINKS, line, rows_list, sha256, stored
 from adr_store.exchange.layout import (
     ACCESS_FILES,
     HEADER,
@@ -50,9 +51,10 @@ from adr_store.exchange.layout import (
 from adr_store.exchange.model import (
     BASE,
     TABLES,
+    Digests,
     ExchangeError,
     Row,
-    check_row,
+    Table,
     id_of,
     key_of,
     row_digest,
@@ -62,7 +64,7 @@ from adr_store.exchange.rows import AccessFiles, rows_of
 from adr_store.graph.model import Edge, Node
 from adr_store.graph.overlay import GraphManifest
 from adr_store.graph.pages import page_from_row
-from adr_store.records import DocRecord, canonical_json
+from adr_store.records import DocRecord
 from adr_store.store import StoreError
 from adr_store.tables.overlay import Manifest
 from adr_store.tables.provenance import RowRecord
@@ -70,6 +72,8 @@ from adr_store.units.envelope import Unit
 from adr_store.units.overlay import UnitsManifest
 
 Source = Mapping[str, Callable[[], Iterable[Row]]]
+_NEWER = ("which this version of adr does not know, so the store would lose it: the import needs a "
+          "newer version of adr")
 _ID = re.compile(r"[0-9a-f]{64}")
 _IDS = ("exchange_id", "snapshot", "acl_snapshot", "applicability", "tables_id", "units_id",
         "graph_id", "curation", "base_applicability", "base_units_id", "base_graph_id")
@@ -78,7 +82,8 @@ _IDS = ("exchange_id", "snapshot", "acl_snapshot", "applicability", "tables_id",
 def rebuild(rows: Source, staging: Path) -> None:
     """Write the store of these rows into `staging`, a directory that is absent or empty, with the
     owner's access files under `access/` when the export has them. ExchangeError, with nothing left
-    in `staging`, when the rows are not a whole and undamaged full export of format 1.x."""
+    in `staging`, when the rows are not a whole and undamaged full export of format 1.x. The parent
+    of `staging` must exist, so that a refused import leaves no directory behind."""
     staging = Path(staging)
     made = _fresh(staging)
     try:
@@ -96,8 +101,10 @@ def _fresh(staging: Path) -> bool:
     """Whether `staging` was made here."""
     if staging.is_symlink():
         raise ExchangeError(f"{staging} is a link; give a directory of its own")
+    if not staging.parent.is_dir():
+        raise ExchangeError(f"{staging.parent} is no directory; make it first")
     if not staging.exists():
-        staging.mkdir(parents=True)
+        staging.mkdir()
         return True
     if not staging.is_dir() or any(staging.iterdir()):
         raise ExchangeError(f"{staging} is not empty; nothing that exists is overwritten")
@@ -122,24 +129,10 @@ def _group(rows: Iterable[Row], *key: str) -> dict[Any, list[Row]]:
     return out
 
 
-def _stored(model: type[BaseModel], record: dict, table: str) -> bytes:
-    """The bytes that the store writes for this record. ExchangeError when the model reads a value
-    in another form than the row gives it (`"1"` for `1`)."""
-    try:
-        data = canonical_json(model.model_validate(record))
-    except ValidationError as e:
-        first = e.errors(include_input=False, include_url=False)[0]
-        raise ExchangeError(f"{table}: no valid {model.__name__}: "
-                            f"{'.'.join(map(str, first['loc']))}: {first['msg']}") from e
-    if data != line(record):
-        raise ExchangeError(f"{table}: a {model.__name__} is not in the form in which it is stored")
-    return data
-
-
 class _Rebuild:
     def __init__(self, source: Source, out: Path):
         self.source, self.out = source, out
-        self.digests: dict[str, list[bytes]] = {}
+        self.digests = Digests()
         self.stated: dict[str, dict] = {}
         self.written: dict[str, str] = {}
 
@@ -148,23 +141,27 @@ class _Rebuild:
     def rows(self, table: str, keep: Callable[[Row], Row] | None = None) -> list[Row]:
         """The rows of a table, checked (step 1 of the module docstring). `keep` gives what is to
         be kept of a row in memory."""
-        t, out, keys, digests = TABLES[table], [], set(), []
-        for row in self.source[table]():
-            check_row(t, row)
-            key = tuple(row[k] for k in t.key)
-            if key in keys:
-                raise ExchangeError(f"{table}: the row {key_of(t, row)} is given twice")
-            keys.add(key)
-            digests.append(row_digest(t, row))
-            out.append(keep(row) if keep else dict(row))
-        self.digests[table] = digests
+        t = TABLES[table]
+        out = [keep(row) if keep else row
+               for row in self.digests.watch(t, self.known(t))]
         self._as_stated(table)
         return out
+
+    def known(self, t: Table) -> Iterator[Row]:
+        """The rows of a table without the columns that this version does not know. Of a later 1.x
+        only such a column may be there, and only while it is null: no digest counts a null."""
+        columns = {c.name for c in t.columns}
+        for row in self.source[t.name]():
+            for name in row.keys() - columns:
+                if row[name] is not None:
+                    raise ExchangeError(f"{t.name}: the row {key_of(t, row)} has a value in the "
+                                        f"column {str(name)[:80]!r}, {_NEWER}")
+            yield {k: v for k, v in row.items() if k in columns}
 
     def _as_stated(self, table: str) -> None:
         if not self.stated:
             return      # `identity` is read first and compared once it is known
-        found = table_digests({table: self.digests[table]}).get(table)
+        found = table_digests({table: self.digests.done[table]}).get(table)
         want = self.stated.get(table)
         if found != want:
             n, m = (0 if x is None else x["rows"] for x in (found, want))
@@ -172,11 +169,25 @@ class _Rebuild:
                                 f"`identity` describes: a row is missing, was added or has another "
                                 f"value")
 
+    def version(self) -> None:
+        """Refuse another major version before anything else is read: its tables may be others."""
+        if "export" not in self.source:
+            raise ExchangeError("export: the export has no such table")
+        rows = list(islice(self.source["export"](), 2))
+        self.source = {**self.source, "export": lambda: rows}       # a source may be read once
+        for row in rows:
+            version = row.get("format_version")
+            if isinstance(version, str) and not re.fullmatch(r"1\.[0-9]+", version, re.ASCII):
+                raise ExchangeError(f"export: is of version {version[:20]!r}, and this version of "
+                                    f"adr reads 1.x")
+
     def identity(self) -> None:
-        for name in sorted(self.source.keys() ^ TABLES.keys()):
-            raise ExchangeError(f"{name}: " + (
-                "the export has no such table" if name in TABLES else
-                "this version of adr does not know this table, so the store would lose it"))
+        for name in sorted(TABLES.keys() - self.source.keys()):
+            raise ExchangeError(f"{name}: the export has no such table")
+        for name in sorted(self.source.keys() - TABLES.keys()):
+            for _ in self.source[name]():
+                raise ExchangeError(f"{str(name)[:80]}: the export has rows of this table, "
+                                    f"{_NEWER}")
         found = self.rows("identity")
         if len(found) != 1:
             raise ExchangeError(f"identity: {len(found)} rows; an export has one")
@@ -195,8 +206,7 @@ class _Rebuild:
             raise ExchangeError(f"identity: the tables do not give the exchange id "
                                 f"{one['exchange_id'][:12]}")
         for name in stated.keys() - TABLES.keys():
-            raise ExchangeError(f"{str(name)[:80]}: this version of adr does not know this table, "
-                                f"so the store would lose it")
+            raise ExchangeError(f"{str(name)[:80]}: `identity` counts rows of this table, {_NEWER}")
         self.stated = stated
         self._as_stated("identity")
 
@@ -219,6 +229,7 @@ class _Rebuild:
         self.written[path] = found
 
     def run(self) -> None:
+        self.version()
         self.identity()
         self.export()
         self.small_files()
@@ -240,9 +251,7 @@ class _Rebuild:
         found = self.rows("export")
         if len(found) != 1:
             raise ExchangeError(f"export: {len(found)} rows; an export has one")
-        if not re.fullmatch(r"1\.[0-9]+", found[0]["format_version"], re.ASCII):
-            raise ExchangeError(f"export: is of version {found[0]['format_version'][:20]!r}, and "
-                                f"this version of adr reads 1.x")
+        self.given_version = found[0]["format_version"]
         if found[0]["scope"] != "full":
             raise ExchangeError(f"export: is a {found[0]['scope'][:20]}, which holds what one user "
                                 f"may see; only a full export can be read back")
@@ -315,7 +324,7 @@ class _Rebuild:
         for d in docs:
             of = sorted(elements.pop(d["doc_id"], []), key=lambda e: e["order"])
             record = codec.join_document(d, map(codec.join_element, of))
-            self.write(document_files(d["doc_id"])[2], _stored(DocRecord, record, "elements"),
+            self.write(document_files(d["doc_id"])[2], stored(DocRecord, record, "elements"),
                        want[d["doc_id"]], "elements")
         self.none_left(elements, "elements", "document")
 
@@ -339,7 +348,7 @@ class _Rebuild:
                 self.id["base_applicability"] is not None) and path in self.headers else (
                 self.header(path, f"{base}validity"))
             record = header | {"records": {r["doc_id"]: codec.join_envelope(r) for r in rows}}
-            self.write(path, _stored(ap.ApplicabilityOverlay, record, f"{base}validity"), id_,
+            self.write(path, stored(ap.ApplicabilityOverlay, record, f"{base}validity"), id_,
                        f"{base}validity")
 
     def access(self) -> None:
@@ -371,7 +380,7 @@ class _Rebuild:
                 mine = rows.pop(t.table, [])
                 self.placed(place, [r["row_id"] for r in mine], f"the table {t.table}")
                 mine.sort(key=lambda r: place[r["row_id"]])
-                self.write(f"tables/{snapshot}/{t.file}", b"".join(_stored(
+                self.write(f"tables/{snapshot}/{t.file}", b"".join(stored(
                     RowRecord, codec.join_table_row(r, sources.pop((t.table, r["row_id"]), [])),
                     "table_rows") for r in mine), t.sha256, "table_rows")
         self.none_left(rows, "table_rows", "table")
@@ -404,7 +413,7 @@ class _Rebuild:
                     name = u["unit_id"]
                     if name not in private:
                         raise ExchangeError(f"{base}unit_private: has no row for {name!r}")
-                    data.append(_stored(Unit, codec.join_unit(u, sources.pop(name, []), [
+                    data.append(stored(Unit, codec.join_unit(u, sources.pop(name, []), [
                         (x, place.pop(x["link_id"], None)) for x in links.pop(name, [])],
                         private.pop(name)), f"{base}units"))
                 self.write(f"units/{snapshot}/{f.file}", b"".join(data), f.sha256, f"{base}units")
@@ -440,13 +449,13 @@ class _Rebuild:
         def node(part: Row) -> dict:
             record = codec.join_node(nodes[part["node_id"]], part, node_sources.pop(
                 (part["node_id"], part["doc_id"]), []))
-            _stored(Node, record, f"{base}node_parts")
+            stored(Node, record, f"{base}node_parts")
             return record
 
         def edge(row: Row) -> dict:
             record = codec.join_edge(row, edge_sources.pop((row["edge_id"], row["recorded_from"]),
                                                            []))
-            _stored(Edge, record, f"{base}edges")
+            stored(Edge, record, f"{base}edges")
             return record
 
         files = codec.graph_files(((p["doc_id"], node(p)) for p in node_parts), map(edge, edges))
@@ -478,7 +487,7 @@ class _Rebuild:
             clusters = _group(rows.pop(name, []), "cluster_id")
             record = self.header(path, "duplicates") | {
                 "clusters": [codec.join_cluster(clusters[c]) for c in sorted(clusters)]}
-            self.write(path, _stored(DedupOverlay, record, "duplicates"), want, "duplicates")
+            self.write(path, stored(DedupOverlay, record, "duplicates"), want, "duplicates")
         self.none_left(rows, "duplicates", "file")
 
     def decisions(self) -> None:
@@ -487,7 +496,7 @@ class _Rebuild:
             pid, record = r["proposal_id"], codec.join_proposal(r)
             if not _ID.fullmatch(pid):
                 raise ExchangeError(f"proposals: {pid[:80]!r} is no id")
-            self.write(f"curation/proposals/{pid}.json", _written(Proposal, record, "proposals"),
+            self.write(f"curation/proposals/{pid}.json", stored(Proposal, record, "proposals"),
                        pid, "proposals")
             for i in json.loads(r["decision_sets"]):
                 if i not in sets:
@@ -499,9 +508,9 @@ class _Rebuild:
                 raise ExchangeError("identity: decision_sets holds what is no id")
             s = DecisionSet.model_validate({"format_version": "0.1", "proposals": proposals})
             self.write(f"curation/sets/{i}.json", canonical(s), i, "proposals")
-        log = [(r["line"], _written(Decision, codec.join_decision(r), "decision_log"))
+        log = [(r["line"], stored(Decision, codec.join_decision(r), "decision_log"))
                for r in self.rows("decision_log")]
-        gaps = [(r["line"], json_bytes(codec.join_gap(r))) for r in self.rows("gaps")]
+        gaps = [(r["line"], line(codec.join_gap(r))) for r in self.rows("gaps")]
         for table, file, lines in (("decision_log", "decisions", log), ("gaps", "gaps", gaps)):
             lines.sort()
             if [n for n, _ in lines] != list(range(1, len(lines) + 1)):
@@ -521,16 +530,11 @@ class _Rebuild:
         access = None
         if ACCESS_FILES[0] in self.small:
             access = AccessFiles(*(self.small[f] for f in ACCESS_FILES))
-        for name, make in rows_of(p, access, self.id["search_settings"]).items():
-            self.digests[name] = []
+        self.digests = Digests()
+        for name, make in rows_of(p, access, self.id["search_settings"], self.digests).items():
             for row in make():
-                self.digests[name].append(row_digest(TABLES[name], row))
+                if name == "export":    # this version wrote it: the version is not compared
+                    given = row_digest(TABLES[name], row | {"format_version": self.given_version})
+            if name == "export":
+                self.digests.done[name] = [given]
             self._as_stated(name)
-
-
-def _written(model: type[BaseModel], record: dict, table: str) -> bytes:
-    """The bytes of a record of the curation, which has a writer of its own (`canonical`)."""
-    data = canonical(model.model_validate(record))
-    if data != json_bytes(record):
-        raise ExchangeError(f"{table}: a {model.__name__} is not in the form in which it is stored")
-    return data

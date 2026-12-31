@@ -5,9 +5,10 @@ A row is a dict with a value for every column of its table. `date` values are IS
 values are canonical JSON as text, `bytes` values are bytes.
 
 **The rules** (`Table.rule`) say who sees a row of a full export, and what a view keeps: `all`;
-`doc` and `docs` (every document in the columns `Table.docs` is visible); `node` (at least one of
-its parts is); `edge` (all its source documents and both end nodes are); `owner` (never in
-a view).
+`doc` and `docs` (every document in the columns `Table.docs` is visible); `held` (`doc`, and the
+reader holds the row's `principal`: who may see a document may not see who else may); `node` (at
+least one of its parts is); `edge` (all its source documents and both end nodes are); `owner` (never
+in a view).
 
 **The id of an export** (`exchange_id`) is made of one digest per row, sorted within its table, so
 it does not depend on the order in which a system gives its rows back. A null column is left out of
@@ -33,7 +34,16 @@ from adr_store.store import StoreError
 EXCHANGE_VERSION = "1.0"
 SCHEMA_NAME = f"exchange-{EXCHANGE_VERSION}.schema.json"
 ColumnType = Literal["text", "int", "float", "bool", "date", "json", "bytes"]
-Rule = Literal["all", "doc", "docs", "node", "edge", "owner"]
+Rule = Literal["all", "doc", "docs", "held", "node", "edge", "owner"]
+# for the schema, which is what a reader of an export has
+RULES: dict[Rule, str] = {
+    "all": "everybody", "doc": "who may see the document `doc_id`",
+    "docs": "who may see both documents, `from_doc` and `to_doc`",
+    "held": "who may see the document `doc_id` and holds `principal`; to others the row would tell "
+            "who else may see the document",
+    "node": "who sees a row of the node in node_parts",
+    "edge": "who may see all documents of the edge in edge_sources and sees both of its nodes",
+    "owner": "only the owner of the store"}
 Row = dict[str, Any]
 
 
@@ -67,7 +77,7 @@ def _columns(text: str) -> tuple[Column, ...]:
 
 
 def _table(name: str, key: str, rule: Rule, columns: str) -> Table:
-    docs = {"doc": ("doc_id",), "docs": ("from_doc", "to_doc")}.get(rule, ())
+    docs = {"doc": ("doc_id",), "held": ("doc_id",), "docs": ("from_doc", "to_doc")}.get(rule, ())
     return Table(name, _columns(columns), tuple(key.split()), rule, docs)
 
 
@@ -87,7 +97,7 @@ _MAIN = (
         doc_id:text chain_id:text? version_label:text status:text valid_from:date? valid_to:date?
         validity_basis:text supersedes:text? superseded_by:text? jurisdiction:text? issuer:text?
         authority_tier:int? provenance:json"""),
-    _table("access", "doc_id principal", "doc", "doc_id:text principal:text"),
+    _table("access", "doc_id principal", "held", "doc_id:text principal:text"),
     _table("members", "user principal", "owner", "user:text principal:text"),
     _table("table_rows", "table row_id", "doc", "table:text row_id:text doc_id:text data:json"),
     _table("value_sources", "table row_id column item", "doc", """
@@ -106,7 +116,7 @@ _MAIN = (
         start:int? end:int?"""),
     _table("unit_private", "unit_id", "owner", """
         unit_id:text tables_id:text? pointer_tables_id:text? meta_sha256:text
-        cache_key_sha256:text? curated_by:json aids:json"""),
+        cache_key_sha256:text? curated_by:json aids:json resolutions:json?"""),
     _table("nodes", "node_id", "node", "node_id:text kind:text"),
     _table("node_parts", "node_id doc_id", "doc", """
         node_id:text doc_id:text labels:json unit_id:text? names_doc:bool rest:json"""),
@@ -247,19 +257,24 @@ def id_of(tables: dict[str, dict[str, Any]]) -> str:
 
 
 class Digests:
-    """The row digests of the tables that were read to their end."""
+    """The row digests of the tables that were read to their end. The export and the import both
+    read a table through `watch`, so neither lets a row through that the other refuses."""
 
     def __init__(self) -> None:
         self.done: dict[str, list[bytes]] = {}
 
     def watch(self, t: Table, rows: Iterable[Row]) -> Iterator[Row]:
-        """`rows` as they are; their digests are kept once all were given."""
-        found = []
+        """`rows` as they are, each checked (`check_row`) and with a key of its own; their digests
+        are kept once all were given."""
+        found, keys = [], set()
         for row in rows:
+            check_row(t, row)
+            key = tuple(row[k] for k in t.key)
+            if key in keys:
+                raise ExchangeError(f"{t.name}: the row {key_of(t, row)} is given twice")
+            keys.add(key)
             found.append(row_digest(t, row))
             yield row
-        if len(set(found)) != len(found):
-            raise ExchangeError(f"{t.name}: two rows are the same, and a target holds a row once")
         self.done[t.name] = found
 
 
@@ -288,7 +303,8 @@ def schema() -> dict[str, Any]:
         "title": f"Exchange format {EXCHANGE_VERSION}", "x-version": EXCHANGE_VERSION,
         "type": "object", "additionalProperties": False,
         "properties": {t.name: {
-            "type": "array", "x-key": list(t.key), "x-rule": t.rule, "x-docs": list(t.docs),
+            "type": "array", "description": f"Who sees a row: {RULES[t.rule]}.",
+            "x-key": list(t.key), "x-rule": t.rule, "x-docs": list(t.docs),
             "x-unhashed": sorted(UNHASHED.get(t.name, ())),
             "items": {"type": "object", "additionalProperties": False,
                       "required": [c.name for c in t.columns],

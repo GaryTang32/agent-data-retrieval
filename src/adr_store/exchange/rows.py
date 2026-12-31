@@ -6,7 +6,10 @@ units build and one graph.
 
 **Nothing leaves that would not come back.** What a file's records were split into is joined again
 and must give the bytes of the file, by its hash; a store that holds something else is refused with
-the record's name. So a value that this code would lose stops the export, not the import.
+the record's name. The import asks more than that: that each joined record is in the form of its
+model (`codec.stored`), and each row in that of its table, with a key of its own (`Digests.watch`).
+The export asks the same, by the same code. So what the import would refuse stops the export, while
+the store is still there.
 
 **No hidden reference.** `no_foreign_ids` refuses a row whose `rest`, or other JSON column, holds
 the id of a document or unit that is not the row's own (plan ruling M5). A row rule cannot hide a
@@ -26,6 +29,8 @@ from dataclasses import dataclass
 from functools import cached_property, partial
 from pathlib import Path
 from typing import Any
+
+from pydantic import BaseModel
 
 from adr_store.applicability import Applicability
 from adr_store.curation.gaps import _records as read_gaps
@@ -54,13 +59,16 @@ from adr_store.exchange.model import (
     Row,
     canon,
     id_of,
+    row_digest,
     table_digests,
 )
+from adr_store.graph.model import Edge, Node
 from adr_store.graph.overlay import Graph, _json, load_graph
 from adr_store.graph.pages import page_row
-from adr_store.records import canonical_json
+from adr_store.records import DocRecord, canonical_json
 from adr_store.tables.overlay import _read_table
-from adr_store.units.envelope import unit_id
+from adr_store.tables.provenance import RowRecord
+from adr_store.units.envelope import Unit, unit_id
 from adr_store.units.overlay import UnitsManifest, _read_unit_file
 
 Rows = Callable[[], Iterator[Row]]
@@ -136,9 +144,9 @@ def _whole(what: str, data: bytes) -> list[bytes]:
 
 @dataclass(frozen=True)
 class _Units:
-    """One units build: its records and the document of each unit."""
+    """One units build: the rows of each unit, and the document of each."""
 
-    records: dict[str, list[dict]]      # by type
+    split: list[SplitUnit]
     docs: Mapping[str, str]
 
 
@@ -148,6 +156,7 @@ class _Reader:
     def __init__(self, p: Parts):
         self.p = p
         self._units: tuple[str, _Units] | None = None
+        self._unit_docs: dict[str, Mapping[str, str]] = {}      # by base; small, so both are kept
         self._graph: tuple[str, Graph] | None = None
 
     @cached_property
@@ -171,13 +180,20 @@ class _Reader:
     def units(self, base: str = "") -> _Units:
         id_, m, _ = self._build(base)
         if m is None:
-            return _Units({}, {})
+            return _Units([], {})
         if self._units is None or self._units[0] != id_:
             self._units = None      # before the next is read: two do not fit beside each other
             self._units = (id_, self._read_units(m))
         return self._units[1]
 
+    def unit_docs(self, base: str = "") -> Mapping[str, str]:
+        if base not in self._unit_docs:
+            self._unit_docs[base] = self.units(base).docs
+        return self._unit_docs[base]
+
     def _read_units(self, m: UnitsManifest) -> _Units:
+        """The build as rows, each unit joined again and checked. This is done once for all tables:
+        five are made of the units."""
         records, docs = {}, {}
         for f in m.units:
             records[f.type] = [json.loads(x) for x in _read_unit_file(
@@ -188,13 +204,34 @@ class _Reader:
                     raise ExchangeError(f"units: {u['unit_id']!r} is not the id of a {f.type} of a "
                                         f"document of the store")
                 docs[u["unit_id"]] = u["doc_id"]
-        return _Units(records, docs)
+            if [u["unit_id"] for u in records[f.type]] != sorted(
+                    {u["unit_id"] for u in records[f.type]}):
+                raise ExchangeError(f"units: {f.file} is not sorted by unit id")
+        doc_of, split = self._doc_of(docs), []
+
+        def joined(records: list[dict], type_: str) -> Iterator[bytes]:
+            for n, u in enumerate(records):
+                records[n] = None       # the rows take its place in memory
+                name, data = u["unit_id"], line(u)
+                x = _split_unit(type_, u, doc_of)
+                place = {q["id"]: q["position"] for q in x.positions}
+                if codec.stored(Unit, codec.join_unit(x.unit, x.sources, [
+                        (k, place.get(k["link_id"])) for k in x.links], x.private),
+                        "units") != data:
+                    raise ExchangeError(f"units: {name!r} would not come back from its rows as it "
+                                        f"is stored")
+                split.append(x)
+                yield data
+        for f in m.units:
+            _same_bytes(f"units: {f.file}", joined(records.pop(f.type), f.type), f.sha256)
+        return _Units(split, docs)
 
     def doc_of(self, base: str) -> Callable[[str], str]:
+        return self._doc_of(self.unit_docs(base))
+
+    def _doc_of(self, known: Mapping[str, str]) -> Callable[[str], str]:
         """The document of a unit: of one that the build has not, the one whose id begins with the
         end of the unit's id."""
-        known = self.units(base).docs
-
         def doc_of(unit: str) -> str:
             if (doc := known.get(unit)) is not None:
                 return doc
@@ -214,6 +251,15 @@ class _Reader:
             self._graph = None
             self._graph = (id_, load_graph(self.p.path, id_, history=True))
         return self._graph[1]
+
+
+def _split_unit(type_: str, u: dict, doc_of: Callable[[str], str]) -> SplitUnit:
+    name = u["unit_id"]
+    try:
+        return SplitUnit(u, doc_of)
+    except (KeyError, TypeError, AttributeError, IndexError) as e:
+        raise ExchangeError(f"units: {name!r} is not in the form of a {type_} that the exchange "
+                            f"format knows ({type(e).__name__}: {e})") from e
 
 
 def _same_bytes(what: str, joined: Iterable[bytes], stored: str) -> None:
@@ -262,7 +308,8 @@ class _Tables:
             source = codec.split_document(record, "", b"")
             joined = [codec.join_element(e) for e in sorted(elements, key=lambda e: e["order"])]
             _same_bytes(f"elements: the record of {doc_id[:12]}",
-                        [line(codec.join_document(source, joined))], sha256(data))
+                        [codec.stored(DocRecord, codec.join_document(source, joined), "elements")],
+                        sha256(data))
             if any(e["doc_id"] != doc_id for e in elements):
                 raise ExchangeError(f"elements: the record of {doc_id[:12]} holds an element of "
                                     f"another document")
@@ -291,17 +338,19 @@ class _Tables:
             for n, x in enumerate(_read_table(self.p.path, self.p.snapshot, t).splitlines()):
                 yield t.table, n, json.loads(x)
 
-    def _split_rows(self) -> Iterator[tuple[int, Row, list[Row]]]:
+    def _split_rows(self, check: bool = False) -> Iterator[tuple[int, Row, list[Row]]]:
+        """`check`: that each row comes back; once is enough, and `table_rows` asks it."""
         for table, n, record in self._table_rows():
-            stored = line(record)
+            stored = line(record) if check else None
             row, sources = codec.split_table_row(table, record)
-            if line(codec.join_table_row(row, sources)) != stored:
+            if check and codec.stored(RowRecord, codec.join_table_row(row, sources),
+                                      "table_rows") != stored:
                 raise ExchangeError(f"table_rows: row {n + 1} of {table} would not come back from "
                                     f"its rows as it is stored")
             yield n, row, sources
 
     def table_rows(self) -> Iterator[Row]:
-        yield from (row for _, row, _ in self._split_rows())
+        yield from (row for _, row, _ in self._split_rows(check=True))
 
     def value_sources(self) -> Iterator[Row]:
         for _, _, sources in self._split_rows():
@@ -309,42 +358,10 @@ class _Tables:
 
     # -- units
 
-    def _split_units(self, base: str) -> Iterator[SplitUnit]:
-        doc_of, build = self.r.doc_of(base), self.r.units(base)
-        for type_, records in build.records.items():
-            for u in records:
-                yield self._split_unit(type_, u, doc_of)
-
-    def _split_unit(self, type_: str, u: dict, doc_of: Callable[[str], str]) -> SplitUnit:
-        name = u["unit_id"]
-        try:
-            return SplitUnit(json.loads(json.dumps(u)), doc_of)
-        except (KeyError, TypeError, AttributeError, IndexError) as e:
-            raise ExchangeError(f"units: {name!r} is not in the form of a {type_} that the "
-                                f"exchange format knows ({type(e).__name__}: {e})") from e
-
-    def _check_units(self, base: str) -> None:
-        """Every unit file of the build comes back from its rows."""
-        m = self.r._build(base)[1]
-        doc_of, build = self.r.doc_of(base), self.r.units(base)
-        for f in m.units if m is not None else ():
-            def joined(records: list[dict], type_: str) -> Iterator[bytes]:
-                for u in records:
-                    x = self._split_unit(type_, u, doc_of)
-                    place = {q["id"]: q["position"] for q in x.positions}
-                    data = line(codec.join_unit(x.unit, x.sources, [
-                        (k, place.get(k["link_id"])) for k in x.links], x.private))
-                    if data != line(u):
-                        raise ExchangeError(f"units: {u['unit_id']!r} would not come back from its "
-                                            f"rows as it is stored")
-                    yield data
-            records = build.records[f.type]
-            if [u["unit_id"] for u in records] != sorted({u["unit_id"] for u in records}):
-                raise ExchangeError(f"units: {f.file} is not sorted by unit id")
-            _same_bytes(f"units: {f.file}", joined(records, f.type), f.sha256)
+    def _split_units(self, base: str) -> list[SplitUnit]:
+        return self.r.units(base).split
 
     def units(self, base: str = "") -> Iterator[Row]:
-        self._check_units(base)
         yield from (x.unit for x in self._split_units(base))
 
     def unit_sources(self, base: str = "") -> Iterator[Row]:
@@ -387,10 +404,16 @@ class _Tables:
 
     def _check_graph(self, g: Graph, base: str) -> None:
         """Every file of the build but its header comes back from its rows."""
+        def of(model: type[BaseModel], record: dict, table: str) -> dict:
+            codec.stored(model, record, base + table)
+            return record
+
         files = codec.graph_files(
-            ((part["doc_id"], codec.join_node(g.nodes[part["node_id"]].kind, part, sources))
+            ((part["doc_id"], of(Node, codec.join_node(
+                g.nodes[part["node_id"]].kind, part, sources), "node_parts"))
              for part, sources in self._split_nodes(base)),
-            (codec.join_edge(row, sources) for row, sources in self._split_edges(base)))
+            (of(Edge, codec.join_edge(row, sources), "edges")
+             for row, sources in self._split_edges(base)))
         m = g.manifest
         listed = [*m.shards.values(), *m.cross.values(), *([m.history] if m.history else [])]
         if files.keys() - {f.path for f in listed}:
@@ -435,11 +458,10 @@ class _Tables:
     def duplicates(self) -> Iterator[Row]:
         for path in self.p.duplicates:
             data = path.read_bytes()
-            DedupOverlay.model_validate_json(data)
             overlay = json.loads(data)
             rows = [codec.split_cluster(path.stem, c) for c in overlay.pop("clusters")]
-            _same_bytes(f"duplicates: {path.name}", [line(overlay | {
-                "clusters": [codec.join_cluster(r) for r in rows]})], sha256(data))
+            _same_bytes(f"duplicates: {path.name}", [codec.stored(DedupOverlay, overlay | {
+                "clusters": [codec.join_cluster(r) for r in rows]}, "duplicates")], sha256(data))
             for r in rows:
                 yield from r
 
@@ -535,7 +557,7 @@ def search_settings(store_path: Path) -> str | None:
         return canon(settings)
     except FileNotFoundError:
         return None
-    except (ValueError, KeyError, TypeError) as e:
+    except (ValueError, KeyError, TypeError, RecursionError) as e:
         raise ExchangeError(f"{path} is damaged, so the search settings are not known; run `adr "
                             f"index` again") from e
 
@@ -548,14 +570,16 @@ def full_rows(store_path: Path, access: AccessFiles | None) -> dict[str, Rows]:
     return rows_of(parts(store_path), access, search_settings(store_path))
 
 
-def rows_of(p: Parts, access: AccessFiles | None, settings: str | None) -> dict[str, Rows]:
+def rows_of(p: Parts, access: AccessFiles | None, settings: str | None,
+            seen: Digests | None = None) -> dict[str, Rows]:
+    """`full_rows` of a store whose parts are known. `seen` gets the digests of the rows read."""
     if access is not None:
         for what, data, want in (("directory", access.directory, p.acl.directory_sha256),
                                  ("policy", access.policy, p.acl.policy_sha256)):
             if sha256(data) != want:
                 raise ExchangeError(f"the access {what} given is not the file that the access list "
                                     f"in use was made from")
-    t, seen = _Tables(p, access, settings), Digests()
+    t, seen = _Tables(p, access, settings), seen or Digests()
 
     def checked(name: str) -> Iterator[Row]:
         table = TABLES[name]
@@ -564,7 +588,7 @@ def rows_of(p: Parts, access: AccessFiles | None, settings: str | None) -> dict[
         try:
             rows = make(base) if base else make()
             yield from seen.watch(table, rows if table.rule == "owner" else _without_ids(t, rows))
-        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError) as e:
             raise ExchangeError(f"{name}: the store holds a record that the exchange format cannot "
                                 f"hold ({type(e).__name__}: {str(e)[:200]})") from e
 
@@ -575,17 +599,17 @@ def rows_of(p: Parts, access: AccessFiles | None, settings: str | None) -> dict[
             if name != "identity" and name not in seen.done:
                 for _ in out[name]():
                     pass
-        row = t.identity()
-        for _ in seen.watch(TABLES["identity"], [row]):
-            pass
-        tables = table_digests(seen.done)
-        yield row | {"exchange_id": id_of(tables), "tables": canon(tables)}
+        table, row = TABLES["identity"], t.identity()
+        # its digest leaves out the two values that are made from the digests
+        tables = table_digests(seen.done | {"identity": [row_digest(table, row)]})
+        yield from seen.watch(table, [row | {
+            "exchange_id": id_of(tables), "tables": canon(tables)}])
 
     return out | {"identity": identity}
 
 
 def _without_ids(t: _Tables, rows: Iterable[Row]) -> Iterator[Row]:
-    units = t.r.units().docs.keys()
+    units = t.r.unit_docs().keys()
     for row in rows:
         no_foreign_ids(row, t.r.docs, units)
         yield row

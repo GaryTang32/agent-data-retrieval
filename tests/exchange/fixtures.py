@@ -97,6 +97,9 @@ def _gov(path: Path) -> AccessFiles:
     cx.decided(path, older, "approve")
     cx.decided(path, both, "approve")
     cx.decided(path, tt.set_(tt.ends(store, on="2027-03-01")), "reject")
+    log = path / "curation" / "decisions.jsonl"      # the last one by who proposed it
+    first, last = log.read_bytes().rsplit(b'"self_approved":false', 1)
+    log.write_bytes(first + b'"self_approved":true' + last)
     waived = tt.proposal("waive", {"finding_id": "0" * 64, "check": "dead_reference"},
                          {"reason": "source_fault"})
     cx.decided(path, tt.set_(waived))       # open: no line in the log
@@ -159,9 +162,10 @@ def _awkward(path: Path) -> AccessFiles:
     return _sync(path)
 
 
-def _with_values(path: Path, tables_id: str, *, twice: bool = False) -> str:
+def _with_values(path: Path, tables_id: str, *, twice: bool = False,
+                 edit=lambda data: data) -> str:
     """The tables build with `VALUES` added to the first row of its first table that has one;
-    with `twice` that row is there two times."""
+    with `twice` that row is there two times. `edit` changes the bytes of the table."""
     m = load_manifest(path, tables_id)
     folder = path / "tables" / m.snapshot
     t = next(t for t in m.tables if t.rows)
@@ -171,7 +175,8 @@ def _with_values(path: Path, tables_id: str, *, twice: bool = False) -> str:
     row["row"] |= {f"x_{k}": v for k, v in VALUES.items()}
     row["prov"] |= {f"x_{k}": [prov] * len(v) if isinstance(v, list) else prov
                     for k, v in VALUES.items()}
-    data = b"".join([cm.json_bytes(row)] * (1 + twice) + rest)
+    row["prov"]["x_one"] = prov | {"regex_agrees": False}
+    data = edit(b"".join([cm.json_bytes(row)] * (1 + twice) + rest))
     sha = hashlib.sha256(data).hexdigest()
     file = t.file.replace(t.sha256[:16], sha[:16])
     assert file != t.file

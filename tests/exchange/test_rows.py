@@ -1,6 +1,7 @@
 """A store as rows: what each table holds, what a row may not hold, and which stores are refused.
 That no value is lost on the way is tested by the way back (`test_rebuild.py`)."""
 
+import hashlib
 import json
 import os
 import re
@@ -16,7 +17,8 @@ from adr_store.exchange.layout import full_files, is_store_file, refuse_unsuppor
 from adr_store.exchange.model import BASE, BASED, TABLES, ExchangeError, canon, check_row
 from adr_store.exchange.rows import AccessFiles, full_rows, no_foreign_ids
 from adr_store.graph.overlay import load_graph
-from adr_store.store import Store, StoreError
+from adr_store.records import canonical_json
+from adr_store.store import Store, StoreError, snapshot_bytes
 from adr_store.tables.overlay import load_manifest, load_rows
 from adr_store.units.overlay import load_units, load_units_manifest
 from tests.exchange import fixtures as fx
@@ -116,7 +118,8 @@ def test_no_field_twice(rows):
                 assert not columns & json.loads(r["rest"]).keys(), t
         for u in all_["units"]:
             rest, keys = json.loads(u["rest"]), set(_own_keys(json.loads(u["rest"])))
-            assert not {("cross_refs", "*", "target_unit"), ("pointer", "tables_id"),
+            assert not {("cross_refs", "*", "target_unit"), ("cross_refs", "*", "resolution"),
+                        ("pointer", "tables_id"),
                         ("pointer", "doc_id"), ("definition", "text")} & keys
             assert not any(rest.get(k) for k in ("closure", "broader", "narrower", "defined_terms"))
 
@@ -338,8 +341,95 @@ def test_two_rows_of_one_content_are_refused_at_the_export(copied):
     m = copied("awkward")
     head = m.path / "tables" / "HEAD"
     head.write_text(fx._with_values(m.path, head.read_text().strip(), twice=True) + "\n")
-    with pytest.raises(ExchangeError, match="^table_rows: two rows are the same"):
+    with pytest.raises(ExchangeError, match="^table_rows: .*is given twice"):
         list(full_rows(m.path, m.access)["table_rows"]())
+
+
+# -- what the import would refuse ------------------------------------------------------------------
+
+def _with_record(m, edit) -> AccessFiles:
+    """Change the record of the first document, and the snapshot and access list to fit: a store
+    that says of itself that it is whole."""
+    s = Store.open(m.path)
+    d = s.doc_ids()[0]
+    file = m.path / "docs" / d[:2] / f"{d}.json"
+    record = json.loads(file.read_bytes())
+    edit(record["elements"])
+    file.write_bytes((canon(record) + "\n").encode())
+    records = {x: hashlib.sha256((m.path / "docs" / x[:2] / f"{x}.json").read_bytes()).hexdigest()
+               for x in s.doc_ids()}
+    data = snapshot_bytes(records, json.loads((m.path / "snapshots" / f"{s.snapshot_id}.json")
+                                              .read_bytes())["paths"])
+    id_ = hashlib.sha256(data).hexdigest()
+    (m.path / "snapshots" / f"{id_}.json").write_bytes(data)
+    (m.path / "HEAD").write_text(id_ + "\n")
+    return fx._sync(m.path)
+
+
+def _whole_confidence(elements: list[dict]) -> None:
+    for e in elements:
+        e["confidence"] = int(e["confidence"])
+
+
+def _one_id_twice(elements: list[dict]) -> None:
+    elements[-1]["element_id"] = elements[-2]["element_id"]
+
+
+def _default_left_out(elements: list[dict]) -> None:
+    for e in elements:
+        del e["section_path"]
+
+
+@pytest.mark.parametrize("edit, what", [
+    (_whole_confidence, "confidence is no finite number|not in the form in which it is stored"),
+    (_one_id_twice, "is given twice"),
+    (_default_left_out, "not in the form in which it is stored")])
+def test_a_record_that_the_import_would_refuse_is_refused_at_the_export(edit, what, copied):
+    """The owner must not learn of it when the store is gone. `Store` reads each of them."""
+    m = copied("folder")
+    access = _with_record(m, edit)
+    s = Store.open(m.path)
+    assert all(s.elements(d) for d in s.doc_ids())
+    with pytest.raises(ExchangeError, match=f"^elements: .*({what})"):
+        list(full_rows(m.path, access)["identity"]())
+
+
+@pytest.mark.parametrize("depth", [400, 100_000])
+def test_a_value_nested_too_deep_is_refused_at_the_export(depth, copied, monkeypatch):
+    m = copied("awkward")
+    head = m.path / "tables" / "HEAD"
+    monkeypatch.setitem(fx.VALUES, "text", "DEEP")
+    deep = b"[" * depth + b"]" * depth
+    head.write_text(fx._with_values(m.path, head.read_text().strip(),
+                                    edit=lambda b: b.replace(b'"DEEP"', deep)) + "\n")
+    with pytest.raises(ExchangeError, match="^table_rows: "):
+        list(full_rows(m.path, m.access)["identity"]())
+
+
+def _split_chain(m) -> str:
+    """Give the newer version of a chain no reader, in a list that is otherwise whole; the id of
+    the older one."""
+    v = next(v for v in full_rows(m.path, m.access)["validity"]() if v["superseded_by"])
+    id_, access = acl.read_head(m.path)
+    docs = access.docs | {v["superseded_by"]: []}
+    assert access.docs[v["doc_id"]]
+    data = canonical_json(access.model_copy(update={
+        "docs": docs, "entries_sha256": acl.entries_sha256(access.directory, docs, access.tools)}))
+    new = hashlib.sha256(data).hexdigest()
+    (m.path / "acl" / "snapshots" / f"{new}.json").write_bytes(data)
+    (m.path / "acl" / "HEAD").write_text(new + "\n")
+    return new
+
+
+def test_an_access_list_that_splits_a_chain_is_refused(copied):
+    """`validity` names the other versions of a source, so whoever sees one must see all."""
+    m = copied("gov")
+    new = _split_chain(m)
+    assert acl.read_head(m.path)[0] == new
+    for run in (lambda: full_files(m.path), lambda: full_rows(m.path, m.access)):
+        with pytest.raises(ExchangeError, match="the versions of chain ecfr:33:117 different access"
+                                                " lists.*all versions of a source share access"):
+            run()
 
 
 def test_access_files_that_are_not_those_in_use_are_refused(stores):

@@ -3,6 +3,7 @@
   "additionalProperties": false,
   "properties": {
     "access": {
+      "description": "Who sees a row: who may see the document `doc_id` and holds `principal`; to others the row would tell who else may see the document.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -29,10 +30,11 @@
         "doc_id",
         "principal"
       ],
-      "x-rule": "doc",
+      "x-rule": "held",
       "x-unhashed": []
     },
     "base_edge_sources": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -90,6 +92,7 @@
       "x-unhashed": []
     },
     "base_edges": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -168,6 +171,7 @@
       "x-unhashed": []
     },
     "base_names": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -196,6 +200,7 @@
       "x-unhashed": []
     },
     "base_node_parts": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -249,6 +254,7 @@
       "x-unhashed": []
     },
     "base_node_sources": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -299,6 +305,7 @@
       "x-unhashed": []
     },
     "base_nodes": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -326,6 +333,7 @@
       "x-unhashed": []
     },
     "base_pages": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -422,6 +430,7 @@
       "x-unhashed": []
     },
     "base_positions": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -457,6 +466,7 @@
       "x-unhashed": []
     },
     "base_unit_links": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -535,6 +545,7 @@
       "x-unhashed": []
     },
     "base_unit_private": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -566,6 +577,14 @@
             ],
             "x-type": "text"
           },
+          "resolutions": {
+            "contentMediaType": "application/json",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "json"
+          },
           "tables_id": {
             "type": [
               "string",
@@ -585,7 +604,8 @@
           "meta_sha256",
           "cache_key_sha256",
           "curated_by",
-          "aids"
+          "aids",
+          "resolutions"
         ],
         "type": "object"
       },
@@ -598,6 +618,7 @@
       "x-unhashed": []
     },
     "base_unit_sources": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -652,6 +673,7 @@
       "x-unhashed": []
     },
     "base_units": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -846,6 +868,7 @@
       "x-unhashed": []
     },
     "base_validity": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -957,6 +980,7 @@
       "x-unhashed": []
     },
     "decision_log": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1011,6 +1035,7 @@
       "x-unhashed": []
     },
     "documents": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1098,6 +1123,7 @@
       "x-unhashed": []
     },
     "duplicates": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1147,6 +1173,7 @@
       "x-unhashed": []
     },
     "edge_sources": {
+      "description": "Who sees a row: who may see all documents of the edge in edge_sources and sees both of its nodes.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1204,6 +1231,7 @@
       "x-unhashed": []
     },
     "edges": {
+      "description": "Who sees a row: who may see all documents of the edge in edge_sources and sees both of its nodes.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1282,6 +1310,7 @@
       "x-unhashed": []
     },
     "elements": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1389,6 +1418,7 @@
       "x-unhashed": []
     },
     "export": {
+      "description": "Who sees a row: everybody.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1442,6 +1472,7 @@
       ]
     },
     "gaps": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1482,6 +1513,7 @@
       "x-unhashed": []
     },
     "identity": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1623,6 +1655,7 @@
       ]
     },
     "members": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1651,6 +1684,7 @@
       "x-unhashed": []
     },
     "names": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1679,6 +1713,7 @@
       "x-unhashed": []
     },
     "node_parts": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1734,6 +1769,7 @@
       "x-unhashed": []
     },
     "node_sources": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1786,6 +1822,7 @@
       "x-unhashed": []
     },
     "nodes": {
+      "description": "Who sees a row: who sees a row of the node in node_parts.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1813,6 +1850,7 @@
       "x-unhashed": []
     },
     "pages": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1909,6 +1947,7 @@
       "x-unhashed": []
     },
     "positions": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -1944,6 +1983,7 @@
       "x-unhashed": []
     },
     "proposals": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2031,6 +2071,7 @@
       "x-unhashed": []
     },
     "store_files": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2059,6 +2100,7 @@
       "x-unhashed": []
     },
     "table_rows": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2100,6 +2142,7 @@
       "x-unhashed": []
     },
     "unit_links": {
+      "description": "Who sees a row: who may see both documents, `from_doc` and `to_doc`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2181,6 +2224,7 @@
       "x-unhashed": []
     },
     "unit_private": {
+      "description": "Who sees a row: only the owner of the store.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2212,6 +2256,14 @@
             ],
             "x-type": "text"
           },
+          "resolutions": {
+            "contentMediaType": "application/json",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "json"
+          },
           "tables_id": {
             "type": [
               "string",
@@ -2231,7 +2283,8 @@
           "meta_sha256",
           "cache_key_sha256",
           "curated_by",
-          "aids"
+          "aids",
+          "resolutions"
         ],
         "type": "object"
       },
@@ -2244,6 +2297,7 @@
       "x-unhashed": []
     },
     "unit_sources": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2300,6 +2354,7 @@
       "x-unhashed": []
     },
     "units": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2496,6 +2551,7 @@
       "x-unhashed": []
     },
     "validity": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
       "items": {
         "additionalProperties": false,
         "properties": {
@@ -2609,6 +2665,7 @@
       "x-unhashed": []
     },
     "value_sources": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
       "items": {
         "additionalProperties": false,
         "properties": {

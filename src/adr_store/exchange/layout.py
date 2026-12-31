@@ -225,6 +225,10 @@ def parts(store_path: Path) -> Parts:
     if access.content_snapshot != snapshot or access.docs.keys() - set(store.doc_ids()):
         raise ExchangeError(f"the access list {acl_id[:12]} is not of the store's snapshot "
                             f"{snapshot[:12]}; run `adr acl sync --store {s}`")
+    try:    # as `sync` does: `validity` and `unit_links` name the other versions of a source
+        acl._check_chains(acl.chains(store), {d: access.docs.get(d, []) for d in store.doc_ids()})
+    except acl.SyncError as e:
+        raise ExchangeError(f"the access list {acl_id[:12]} splits a source: {e}") from e
     if access.tool_snapshot is not None or access.tools:
         raise ExchangeError(f"the access list {acl_id[:12]} covers a tool catalog, which cannot be "
                             f"exported yet")
