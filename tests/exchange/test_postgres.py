@@ -651,6 +651,47 @@ def test_the_printed_statement_maps_a_reader(pg, stores):
         assert rows_as(con, name, "documents")
     text = " ".join(made.notes)
     assert "superuser" in text and "BYPASSRLS" in text and "how many rows" in text
+    assert "not give a mapped role's name to a different person" in text
+    assert "should not run one another's code" in text
+
+
+@pytest.mark.parametrize("version, major", [(170004, 17), (180000, 18), (200000, 20)])
+def test_a_newer_major_is_refused_unless_it_is_allowed(version, major, pg, stores, tmp_path,
+                                                       monkeypatch, capsys):
+    """The access guarantee was checked on 16 only; a newer major is refused, or used with a
+    warning when the owner takes it on themselves. The server itself is still 16 here."""
+    from adr_store.exchange import postgres
+
+    base = f"n{major}"
+    exported(stores("folder"), base)  # a sound export, made on 16, to import below
+    monkeypatch.setattr(postgres, "_server_version", lambda con: version)
+    monkeypatch.delenv(postgres.ALLOW_UNTESTED, raising=False)
+    for act in (lambda: exported(stores("folder"), f"{base} refused"),
+                lambda: import_store("postgres", base, tmp_path / "new")):
+        with pytest.raises(ExchangeError, match=f"PostgreSQL {major};.*checked on 16 only"):
+            act()
+    with pg.connect() as con:
+        assert schemas(con, f"{base} refused") == []
+    assert list(tmp_path.iterdir()) == []
+
+    monkeypatch.setenv(postgres.ALLOW_UNTESTED, "1")
+    exported(stores("folder"), f"{base} allowed")
+    out = import_store("postgres", f"{base} allowed", tmp_path / "new")
+    err = capsys.readouterr().err
+    assert out.rows and f"PostgreSQL {major} is newer than 16" in err
+    assert err.count("export") == 1 and err.count("import") == 1
+
+
+def test_the_tested_major_is_not_refused(pg, stores, tmp_path, monkeypatch, capsys):
+    """Sixteen, and a later minor of it, are used with no warning."""
+    from adr_store.exchange import postgres
+
+    monkeypatch.delenv(postgres.ALLOW_UNTESTED, raising=False)
+    for version in (160000, 169999):
+        monkeypatch.setattr(postgres, "_server_version", lambda con, v=version: v)
+        exported(stores("folder"), f"ok {version}")
+        import_store("postgres", f"ok {version}", tmp_path / str(version))
+    assert "newer" not in capsys.readouterr().err
 
 
 def test_the_commands_export_and_import(pg, copied, tmp_path, capsys):

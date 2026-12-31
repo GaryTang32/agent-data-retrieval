@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections.abc import Iterable, Iterator
 from datetime import date
 from typing import Any
@@ -54,6 +55,12 @@ from adr_store.exchange.model import TABLES, ExchangeError, Row, Table
 READER_ROLES = "reader_roles"
 LOADING = "loading"         # where rows are before they get their order; gone at the end
 OLDEST = 160000             # before 16 a role with CREATEROLE could make itself the owner
+# The access guarantee (a reader cannot read a hidden row through EXPLAIN, estimates or the
+# catalogue) rests on how PostgreSQL 16 orders a query's conditions, and was tried on 16 only. A
+# later major is refused, unless ADR_PG_ALLOW_UNTESTED is set; raise this when a newer one is
+# checked.
+NEWEST_TESTED_MAJOR = 16
+ALLOW_UNTESTED = "ADR_PG_ALLOW_UNTESTED"
 _TYPES = {"text": "text", "json": "json", "int": "int8", "float": "float8", "bool": "bool",
           "date": "date", "bytes": "bytea"}
 _NUL = "_nul"
@@ -126,6 +133,27 @@ def _without_secrets(text: str) -> str:
                   " ".join(text.split()), flags=re.IGNORECASE)
     secret = os.environ.get("PGPASSWORD")
     return text.replace(secret, "(left out)") if secret else text
+
+
+def _server_version(con: Any) -> int:
+    return con.info.server_version
+
+
+def _refuse_newer(con: Any, doing: str) -> None:
+    """Refuse a major newer than the newest that the access rules were checked on; with
+    ADR_PG_ALLOW_UNTESTED set, go on and print one warning instead. A `doing` names export or
+    import, for the message."""
+    major = _server_version(con) // 10000
+    if major <= NEWEST_TESTED_MAJOR:
+        return
+    if os.environ.get(ALLOW_UNTESTED) != "1":
+        raise ExchangeError(
+            f"this server is PostgreSQL {major}; the row rules that keep hidden rows from a reader "
+            f"were checked on {NEWEST_TESTED_MAJOR} only, and are not known to hold on a newer "
+            f"major. Set {ALLOW_UNTESTED}=1 to go on, having checked it yourself.")
+    print(f"warning: PostgreSQL {major} is newer than {NEWEST_TESTED_MAJOR}, the newest the row "
+          f"rules were checked on; that a reader cannot read a hidden row through EXPLAIN is only "
+          f"assumed here ({doing}).", file=sys.stderr)
 
 
 def _columns(table: Table) -> list[tuple[str, str, bool]]:
@@ -247,6 +275,7 @@ class _Writer:
             if self.con.info.server_version < OLDEST:
                 raise ExchangeError("an export needs PostgreSQL 16 or later: in older versions a "
                                     "role that may create roles can make itself the owner")
+            _refuse_newer(self.con, "export")
             # a check at the end must see what others did meanwhile
             self.con.autocommit = False
             self.con.read_only = False
@@ -447,6 +476,7 @@ class _Reader:
         self.name = _schema(where)
         self.con = _connect()
         try:
+            _refuse_newer(self.con, "import")
             # a table that row rules cut for this role is an error, and not a smaller store
             self.con.execute("SET row_security = off")
             self.con.execute("SET lock_timeout = '60s'")
@@ -534,7 +564,10 @@ def _hints(where: str) -> tuple[str, ...]:
         "many rows have an empty field or a yes/no value, those that it does not see included.",
         "Make no index on the tables that readers see, and set no statistics for their columns: "
         "either tells readers what is in hidden rows. Readers can copy what they see into a table "
-        "of their own.")
+        "of their own.",
+        "Do not give a mapped role's name to a different person later: a role dropped and remade "
+        "keeps its line here. A reader sees their own documents through any function or view they "
+        "run, so readers should not run one another's code.")
 
 
 BACKEND = Backend("postgres", True, _Writer, _Reader, hints=_hints)
