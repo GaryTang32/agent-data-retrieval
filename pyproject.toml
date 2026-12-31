@@ -32,10 +32,10 @@ dev = ["pytest==9.2.0", "ruff==0.17.4"]
 # the MCP server (`adr mcp`, Phase 2 spec §9.1): pinned exactly; the core install does not need it
 mcp = ["mcp==2.3.0"]
 # build-time binding analysis (Phase 4 spec §12.4, P11): only adr_store.bindings.analysis imports z3,
-# the gate never does; CI installs .[dev,mcp,graph] (no z3) and every z3 test is skipped there
+# the gate never does; CI installs .[dev,mcp,graph,export] (no z3) and every z3 test is skipped there
 analysis = ["z3-solver==5.3.3.0"]
 # lazy community detection (Phase 5 spec §8, P17): only adr_store.graph.communities imports
-# networkx, inside its functions; CI installs .[dev,mcp,graph]
+# networkx, inside its functions; CI installs .[dev,mcp,graph,export]
 graph = ["networkx==3.5"]
 # `adr export` and `adr import` (Phase 6B spec §8): only the target's module in adr_store.exchange
 # imports its library; the core install and `adr mcp` never do

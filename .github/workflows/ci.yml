@@ -17,6 +17,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-      - run: pip install -e '.[dev,mcp,graph]'
+      - run: pip install -e '.[dev,mcp,graph,export]'
+      # the tests load DuckLake's extension and never download it
+      - run: python -c "import duckdb; duckdb.connect().execute('INSTALL ducklake')"
       - run: ruff check .
       - run: pytest -q -W error
+        env:
+          ADR_REQUIRE_EXPORT: "1"  # a missing library of `adr export` fails, it does not skip

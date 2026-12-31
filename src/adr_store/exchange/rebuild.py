@@ -75,7 +75,7 @@ Source = Mapping[str, Callable[[], Iterable[Row]]]
 _NEWER = ("which this version of adr does not know, so the store would lose it: the import needs a "
           "newer version of adr")
 _ID = re.compile(r"[0-9a-f]{64}")
-_IDS = ("exchange_id", "snapshot", "acl_snapshot", "applicability", "tables_id", "units_id",
+IDS = ("exchange_id", "snapshot", "acl_snapshot", "applicability", "tables_id", "units_id",
         "graph_id", "curation", "base_applicability", "base_units_id", "base_graph_id")
 
 
@@ -95,6 +95,14 @@ def rebuild(rows: Source, staging: Path) -> None:
                       ) and not isinstance(e, ExchangeError):
             raise ExchangeError(f"the export is damaged: {type(e).__name__}: {str(e)[:500]}") from e
         raise
+
+
+def refuse_version(export: Row) -> None:
+    """ExchangeError for the `export` row of another major version."""
+    version = export.get("format_version")
+    if isinstance(version, str) and not re.fullmatch(r"1\.[0-9]+", version, re.ASCII):
+        raise ExchangeError(f"export: is of version {version[:20]!r}, and this version of adr "
+                            f"reads 1.x")
 
 
 def _fresh(staging: Path) -> bool:
@@ -176,10 +184,7 @@ class _Rebuild:
         rows = list(islice(self.source["export"](), 2))
         self.source = {**self.source, "export": lambda: rows}       # a source may be read once
         for row in rows:
-            version = row.get("format_version")
-            if isinstance(version, str) and not re.fullmatch(r"1\.[0-9]+", version, re.ASCII):
-                raise ExchangeError(f"export: is of version {version[:20]!r}, and this version of "
-                                    f"adr reads 1.x")
+            refuse_version(row)
 
     def identity(self) -> None:
         for name in sorted(TABLES.keys() - self.source.keys()):
@@ -192,7 +197,7 @@ class _Rebuild:
         if len(found) != 1:
             raise ExchangeError(f"identity: {len(found)} rows; an export has one")
         one = self.id = found[0]
-        for name in _IDS:
+        for name in IDS:
             if one[name] is not None and not _ID.fullmatch(one[name]):
                 raise ExchangeError(f"identity: {name} is no id")
         if one["snapshot"] is None or one["acl_snapshot"] is None or one["tables"] is None:

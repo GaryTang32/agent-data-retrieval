@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import UTC, datetime
 
 import pytest
@@ -99,6 +100,14 @@ def _wide_terminal(monkeypatch):
     whole line, in a UTF-8 locale; `tests/store/test_curation_print.py` sets its own of both."""
     monkeypatch.setenv("COLUMNS", "100000")
     monkeypatch.setenv("LC_ALL", "C.UTF-8")
+
+
+@pytest.fixture(autouse=True)
+def _no_database_from_outside(monkeypatch):
+    """No test reaches a server that the shell's settings name: `adr export` reads them (Phase 6B
+    spec §3)."""
+    for name in [k for k in os.environ if k.startswith(("PG", "NEO4J_"))]:
+        monkeypatch.delenv(name)
 
 
 @pytest.fixture(autouse=True)
