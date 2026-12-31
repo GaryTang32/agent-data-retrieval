@@ -289,23 +289,20 @@ def _e4(m: Measured, store: Path, use: list[str], work: Path, seed: int) -> None
     access = _access(store)
     clock = _clock(store)
     targets = _Targets(work)
+    # the store's own rows id: every system's export must equal it, so all systems agree without
+    # the raw id ever being written into a result (only a boolean is kept)
+    rows_id = next(iter(full_rows(store, access)["identity"]()))["exchange_id"]
     m.counts["systems"] = {}
-    ids = {}
     for b in use:
         got = []
         for _ in range(2):
             place = targets.place(b, "e4")
             got.append(export_store(store, b, place, Scope(None), access, clock=clock).exchange_id)
             targets.drop(b, place)
-        same = got[0] == got[1]
-        ids[b] = got[0]
-        m.counts["systems"][b] = {"same_twice": same}
-        if not same:
-            m.fail(f"E4 {b}: two exports differ")
-    across = len(set(ids.values())) == 1 if len(ids) > 1 else True
-    m.counts["same_across_systems"] = across
-    if not across:
-        m.fail("E4: the systems do not agree on the id")
+        same, equals_rows = got[0] == got[1], all(x == rows_id for x in got)
+        m.counts["systems"][b] = {"same_twice": same, "id_equals_rows": equals_rows}
+        if not (same and equals_rows):
+            m.fail(f"E4 {b}: two exports differ or do not match the store id")
 
 
 # -- A1: a view holds nothing hidden ---------------------------------------------------------------
@@ -327,12 +324,18 @@ def _a1(m: Measured, store: Path, use: list[str], work: Path, seed: int) -> None
             rows_differ += 1
             m.fail(f"A1 view {u}", tables=[t for t in ef.VIEW if want[t] != got[t]])
         by_docs.append((len(v["docs"]), u))
+    m.counts |= {"users": len(users), "rows_differ": rows_differ}
     # the byte search for hidden content is over the export written for the three users with the
-    # fewest, the median and the most documents (the bar: "every byte of the export")
-    by_docs.sort()
-    picked = {by_docs[0][1], by_docs[len(by_docs) // 2][1], by_docs[-1][1]}
-    m.counts |= {"users": len(users), "rows_differ": rows_differ, "leaks": 0}
-    _a1_written(m, store, sorted(picked), use, work, full, vis, clock)
+    # fewest, the median and the most documents (the bar: "every byte of the export"). It runs only
+    # when a system is given; the real-store rows carry the view equality alone, and the written
+    # phase is covered on the fixtures.
+    if use:
+        by_docs.sort()
+        picked = {by_docs[0][1], by_docs[len(by_docs) // 2][1], by_docs[-1][1]}
+        _a1_written(m, store, sorted(picked), use, work, full, vis, clock)
+    else:
+        m.cannot("the byte-leak search and the backend round-trip for A1 are covered on the gov "
+                 "fixture, not re-run on the real stores (the written phase exports a whole view)")
 
 
 def _a1_written(m: Measured, store: Path, users: list[str], use: list[str], work: Path,

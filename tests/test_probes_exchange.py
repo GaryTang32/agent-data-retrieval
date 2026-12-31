@@ -202,6 +202,48 @@ def test_the_command_refuses_an_unknown_criterion(tmp_path):
                      "--scratch", str(tmp_path / "s"), "--out", str(tmp_path / "o")]) == 2
 
 
+# -- the stages merge, they do not overwrite -------------------------------------------------------
+
+from adr_eval.phase6 import Result  # noqa: E402
+
+
+def _e1_row(corpus, backend, ok=True):
+    return Result("E1", corpus, ok, {"systems": {backend: {
+        "differ": 0 if ok else 1, "extra": 0, "ids_equal": True}}, "files": 1,
+        "failures": 0 if ok else 1, "seed": 0, "not_measured": []}, "")
+
+
+def test_merge_unions_the_systems_of_each_stage():
+    s1 = _e1_row("gov", "ducklake")
+    s2 = _e1_row("gov", "neo4j")
+    [m] = phase6b.merge_results([s1, s2])
+    assert sorted(m.counts["systems"]) == ["ducklake", "neo4j"] and m.passed is True
+
+
+def test_write_results_merges_a_later_stage_in_place_of_overwriting(tmp_path):
+    """The folder stage then the Neo4j stage write the same file; both systems must survive."""
+    phase6b.write_results([_e1_row("gov", "ducklake")], tmp_path)
+    phase6b.write_results([_e1_row("gov", "neo4j")], tmp_path)
+    import json
+    (r,) = json.loads((tmp_path / "exchange.json").read_text(encoding="utf-8"))["results"]
+    assert sorted(r["counts"]["systems"]) == ["ducklake", "neo4j"]
+    assert r["passed"] is True
+
+
+def test_merge_rejudges_a_miss_on_the_union():
+    """A system that fails in one stage makes the merged criterion a miss, not a pass."""
+    [m] = phase6b.merge_results([_e1_row("gov", "ducklake"), _e1_row("gov", "neo4j", ok=False)])
+    assert m.passed is False
+
+
+def test_a_not_measured_stage_carries_to_none_on_merge():
+    """A1 with no system: view equality passes, the written phase is noted, so the merge is None."""
+    view = Result("A1", "gov", None, {"users": 20, "rows_differ": 0, "failures": 0, "seed": 0,
+                                      "not_measured": ["written phase fixture-covered"]}, "")
+    [m] = phase6b.merge_results([view])
+    assert m.passed is None and "written phase" in m.note
+
+
 # -- helpers ---------------------------------------------------------------------------------------
 
 def _af(store):

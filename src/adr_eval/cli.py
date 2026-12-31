@@ -3522,7 +3522,12 @@ def _export_criteria(a: argparse.Namespace) -> int:
     """Run one Phase 6B criterion over the given stores and systems, and write the totals."""
     from adr_eval import phase6b
 
-    backends = a.to or list(phase6b.SYSTEMS)
+    if a.to is not None:
+        backends = a.to
+    elif a.criterion in phase6b.NEEDS_SYSTEM:
+        backends = list(phase6b.SYSTEMS)        # a system is required, so default to all four
+    else:
+        backends = []       # A1 and the store-level criteria need no system by default
     seed = a.seed if a.seed is not None else phase6b.SEED6B
     results = []
     for store in a.store:

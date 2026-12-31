@@ -28,9 +28,12 @@ from adr_store.store import StoreError
 
 SEED6B = 20261231
 CRITERIA = ("E1", "E2", "E3", "E4", "A1", "A2", "A3", "D1", "D2", "W1", "R1", "T1")
-# the criteria that need a target system; the rest read the store alone
-PER_SYSTEM = {"E1", "E2", "E3", "E4", "A1", "A2", "D1", "D2", "T1"}
-# A2 is PostgreSQL only; the others that need a system take all four
+# the criteria that write to a target system; the rest read the store alone
+USES_SYSTEM = {"E1", "E2", "E3", "E4", "A1", "A2", "D1", "D2", "T1"}
+# a system is required for these; A1 also uses a system for its written phase but its primary clause
+# (view equality) needs none, so it is measurable with no system given
+NEEDS_SYSTEM = USES_SYSTEM - {"A1"}
+# A2 is PostgreSQL only; the others that use a system take all four
 ONLY = {"A2": ("postgres",)}
 MINUTES = 600       # T1's bar, in seconds
 
@@ -56,8 +59,8 @@ class Measured:
 
 
 def backends_for(name: str, backends: list[str]) -> list[str]:
-    """The systems this criterion runs on, among those asked for."""
-    if name not in PER_SYSTEM:
+    """The systems this criterion writes to, among those asked for."""
+    if name not in USES_SYSTEM:
         return []
     want = ONLY.get(name, SYSTEMS)
     return [b for b in backends if b in want]
@@ -91,15 +94,19 @@ def _e3(m: Measured) -> tuple[bool, list[str]]:
 
 
 def _e4(m: Measured) -> tuple[bool, list[str]]:
-    good, miss = _per_system(m, "systems", lambda r: r["same_twice"])
-    return good and m.counts.get("same_across_systems", False), miss
+    # the id is the same twice on each system (determinism) and equal to the store's own rows id on
+    # every system, so all systems agree; judged on the merged systems after every stage has run
+    return _per_system(m, "systems", lambda r: r["same_twice"] and r["id_equals_rows"])
 
 
 def _a1(m: Measured) -> tuple[bool, list[str]]:
     c = m.counts
-    ok = (c.get("users", 0) > 0 and c.get("rows_differ", 1) == 0 and not c.get("leaks")
-          and c.get("written_rows_differ", 1) == 0 and not c.get("written_leaks"))
-    return ok, []
+    view_ok = c.get("users", 0) > 0 and c.get("rows_differ", 1) == 0
+    # the written phase (byte-leak and backend round-trip) runs only when a system is given; where
+    # it did not, it is covered on the fixtures and the probe notes so
+    written_ok = (c.get("written_rows_differ", 0) == 0 and not c.get("written_leaks")
+                  if "written" in c else True)
+    return view_ok and written_ok, []
 
 
 def _a2(m: Measured) -> tuple[bool, list[str]]:
@@ -153,7 +160,7 @@ def run_criterion(name: str, store: Path, backends: list[str], scratch: Path,
     store = Path(store)
     corpus = corpus_of(store)
     use = backends_for(name, backends)
-    if name in PER_SYSTEM and not use:
+    if name in NEEDS_SYSTEM and not use:
         raise ProbeError(f"{name} needs a target system; asked for {backends}, it runs on "
                          f"{', '.join(ONLY.get(name, SYSTEMS))}")
     work = Path(scratch) / f"{name}-{corpus}"
@@ -178,7 +185,9 @@ def run_criterion(name: str, store: Path, backends: list[str], scratch: Path,
     (work / "failures.json").write_text(
         json.dumps(m.counts.get("failures", []), indent=1, default=str) + "\n", encoding="utf-8")
     counts = {k: v for k, v in m.counts.items() if k != "failures"}
-    return [Result(name, corpus, passed, counts | {"failures": m.failed, "seed": seed}, note)]
+    # `not_measured` carries `missing` so a later merge across stages can re-judge
+    counts = counts | {"failures": m.failed, "seed": seed, "not_measured": list(m.missing)}
+    return [Result(name, corpus, passed, counts, note)]
 
 
 def _judge(name: str, m: Measured) -> tuple[bool | None, list[str]]:
@@ -217,12 +226,55 @@ def _totals(x: object, where: str = "") -> None:
                          f"totals are written")
 
 
+def _merge_counts(counts_list: list[dict]) -> dict:
+    """One counts dict for several stages of the same criterion and store: the `systems` sub-dicts
+    unioned, `not_measured` unioned, `failures` summed; the rest taken from the first stage (they do
+    not vary across stages of one store)."""
+    merged = dict(counts_list[0])
+    systems: dict = {}
+    not_measured: list[str] = []
+    failures = 0
+    has_systems = False
+    for c in counts_list:
+        if "systems" in c:
+            has_systems = True
+            systems.update(c["systems"] or {})
+        not_measured += c.get("not_measured", [])
+        failures += c.get("failures", 0)
+    if has_systems:
+        merged["systems"] = systems
+    merged["not_measured"] = sorted(set(not_measured))
+    merged["failures"] = failures
+    return merged
+
+
+def merge_results(results: list[Result]) -> list[Result]:
+    """Merge results by (criterion, corpus): union the systems a criterion was measured on across
+    stages, and judge `passed` on the merged whole. Writing one stage then another never overwrites
+    the first; a criterion's verdict is decided only once all stages are in."""
+    groups: dict[tuple[str, str | None], list[Result]] = {}
+    for r in results:
+        groups.setdefault((r.criterion, r.corpus), []).append(r)
+    out = []
+    for (crit, corpus), rs in sorted(groups.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
+        counts = _merge_counts([r.counts for r in rs])
+        m = Measured(counts={k: v for k, v in counts.items()
+                             if k not in ("failures", "seed", "not_measured")},
+                     failed=counts["failures"], missing=list(counts["not_measured"]))
+        passed, missing = _judge(crit, m)
+        out.append(Result(crit, corpus, passed, counts, _note(crit, m, missing)))
+    return out
+
+
 def write_results(results: list[Result], out: Path) -> Path:
-    """Write `results` to `exchange.json` in `out`; totals only, so anything that looks like an id
-    is refused."""
-    data = [asdict(r) for r in results]
-    _totals(data)
+    """Merge `results` into `exchange.json` in `out` (never overwrite an earlier stage's systems),
+    and write. Totals only, so anything that looks like an id is refused."""
     path = Path(out) / "exchange.json"
+    existing = []
+    if path.exists():
+        existing = [Result(**r) for r in json.loads(path.read_text(encoding="utf-8"))["results"]]
+    data = [asdict(r) for r in merge_results([*existing, *results])]
+    _totals(data)
     path.write_text(json.dumps({"format": "exchange-criteria@1", "results": data}, indent=2,
                                sort_keys=True) + "\n", encoding="utf-8")
     return path
