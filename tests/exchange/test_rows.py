@@ -28,6 +28,7 @@ from adr_store.exchange.rows import AccessFiles, full_rows, no_foreign_ids
 from adr_store.graph.overlay import load_graph
 from adr_store.records import canonical_json
 from adr_store.store import Store, StoreError, snapshot_bytes
+from adr_store.tables.contracts import load_contracts
 from adr_store.tables.overlay import load_manifest, load_rows
 from adr_store.units.overlay import _read_unit_file, load_units, load_units_manifest
 from tests.exchange import fixtures as fx
@@ -187,24 +188,77 @@ def test_the_id_changes_with_the_state_only(copied, rows):
 
 # -- references ------------------------------------------------------------------------------------
 
-def test_a_reference_in_rest_is_refused(stores, rows):
+def _card(rows) -> tuple[dict, str, str]:
+    """A unit, the id of a unit of another document, and that of another document."""
     got = rows("gov")
-    units = set(ids(got["units"], "unit_id"))
-    docs = frozenset(ids(got["documents"], "doc_id"))
     u = next(u for u in got["units"] if u["type"] == "rule_card")
-    foreign = next(x for x in units if x[-16:] != u["doc_id"][:16])
-    other = next(d for d in docs if d != u["doc_id"])
-    no_foreign_ids(u, docs, units)
-    rest = json.loads(u["rest"])
-    own = {"own": [u["unit_id"], u["doc_id"], f"see {u['doc_id']}"]}
-    no_foreign_ids(u | {"rest": canon(rest | own)}, docs, units)
+    foreign = next(x for x in ids(got["units"], "unit_id") if x[-16:] != u["doc_id"][:16])
+    return u, foreign, next(d for d in ids(got["documents"], "doc_id") if d != u["doc_id"])
+
+
+UNITS = TABLES["units"]
+
+
+def _bad(foreign: str, other: str) -> list:
     gone = foreign.replace(foreign.split("/")[-2], "0" * 12)      # of another build
-    for bad in (foreign, other, f"see {foreign} there", f"0{other}", gone, {foreign: 1},
-                {"deep": [[other]]}, "caf\u00e9 " + foreign):
+    return [foreign, other, f"see {foreign} there", f"0{other}", gone, {foreign: 1},
+            {"deep": [[other]]}, "caf\u00e9 " + foreign, "\x00" + other]
+
+
+def test_a_reference_in_rest_is_refused(rows):
+    u, foreign, other = _card(rows)
+    rest = json.loads(u["rest"])
+
+    def unasked(doc_id):
+        raise AssertionError("the text is read only when an id was found")
+    no_foreign_ids(UNITS, u, unasked)
+    own = {"own": [u["unit_id"], u["doc_id"], f"see {u['doc_id']}", "\x00" + "1" * 60]}
+    no_foreign_ids(UNITS, u | {"rest": canon(rest | own)}, unasked)
+    asked = []
+    for bad in _bad(foreign, other):
         with pytest.raises(ExchangeError, match="^rest of the row .*another document or unit"):
-            no_foreign_ids(u | {"rest": canon(rest | {"more": bad})}, docs, units)
+            no_foreign_ids(UNITS, u | {"rest": canon(rest | {"more": bad})},
+                           lambda d: asked.append(d) or "another text")
+    assert set(asked) == {u["doc_id"]}
     with pytest.raises(ExchangeError, match="^heading_path of the row"):
-        no_foreign_ids(u | {"heading_path": canon([foreign])}, docs, units)
+        no_foreign_ids(UNITS, u | {"heading_path": canon([foreign])}, lambda d: "")
+
+
+def test_an_id_that_the_document_quotes_may_stand_in_rest(rows):
+    """In whichever letters; the text is given in small ones."""
+    u, foreign, other = _card(rows)
+    for bad in _bad(foreign, other):
+        text = " ".join(rows_module._texts({"more": bad})).lower()
+        row = u | {"rest": canon({"more": bad})}
+        no_foreign_ids(UNITS, row, lambda d, text=text: f"it says {text}.")
+        with pytest.raises(ExchangeError, match="does not say it"):
+            no_foreign_ids(UNITS, row, lambda d, text=text: text.replace("0", "x")
+                           .replace("1", "y").replace("a", "z"))
+
+
+def test_an_id_is_refused_whether_or_not_the_store_has_it(rows):
+    """Else a view would tell which documents are hidden."""
+    u, *_ = _card(rows)
+    for bad in ("7" * 64, f"rule_card/33 CFR 1.1/{'7' * 12}/{'8' * 16}"):
+        with pytest.raises(ExchangeError, match="does not say it"):
+            no_foreign_ids(UNITS, u | {"rest": canon({"more": bad})}, lambda d: "")
+
+
+def test_the_id_of_an_entity_is_not_one_of_a_document(rows):
+    """It is the hash of a name. The columns that hold one are those that the contracts name."""
+    contracts = load_contracts().values()
+    assert rows_module._ENTITY_IDS == {"entity_id"} | {c for t in contracts for c in t.entities}
+    assert all("entity_id" in {c.name for c in t.columns} for t in contracts if t.kind == "entity")
+    table = TABLES["table_rows"]
+    row = {"table": "t", "row_id": "r", "doc_id": "d" * 64}
+    no_foreign_ids(table, row | {"data": canon({"agency_id": "7" * 64, "n": 1})}, lambda d: "")
+    for data in ({"agency_id": "see " + "7" * 64}, {"agency": "7" * 64}, {"agency_id": ["7" * 64]}):
+        with pytest.raises(ExchangeError, match="^data of the row"):
+            no_foreign_ids(table, row | {"data": canon(data)}, lambda d: "")
+    with pytest.raises(ExchangeError, match="^rest of the row"):
+        no_foreign_ids(TABLES["node_parts"], {
+            "node_id": "n", "doc_id": "d" * 64, "labels": "[]", "unit_id": None, "names_doc": False,
+            "rest": canon({"agency_id": "7" * 64})}, lambda d: "")
 
 
 def test_no_row_that_a_rule_shows_holds_a_foreign_id(rows):
@@ -417,7 +471,7 @@ def test_a_value_nested_too_deep_is_refused_at_the_export(depth, copied, monkeyp
 
 @pytest.mark.parametrize("depth, what", [(400, "{id!r} "), (100_000, "line 1 of {file} ")])
 def test_a_unit_that_cannot_be_read_is_named(depth, what, stores, monkeypatch):
-    """The units are read for the first table that is asked, whichever it is."""
+    """The units are read for the first table that is made of them."""
     named = []
 
     def deep(path, snapshot, f):
@@ -429,7 +483,7 @@ def test_a_unit_that_cannot_be_read_is_named(depth, what, stores, monkeypatch):
     monkeypatch.setattr(rows_module, "_read_unit_file", deep)
     m = stores("gov_plain")
     with pytest.raises(ExchangeError) as e:
-        list(full_rows(m.path, m.access)["export"]())
+        list(full_rows(m.path, m.access)["units"]())
     assert str(e.value).startswith(f"units: {named[0]}")
 
 

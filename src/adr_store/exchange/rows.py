@@ -12,8 +12,9 @@ The export asks the same, by the same code. So what the import would refuse stop
 the store is still there.
 
 **No hidden reference.** `no_foreign_ids` refuses a row whose `rest`, or other JSON column, holds
-the id of a document or unit that is not the row's own (plan ruling M5). A row rule cannot hide a
-part of a column, so such a reference needs a table. Tables that only the owner reads are left out.
+the id of a document or unit that is not the row's own (plan ruling M5), unless the row's document
+says that id itself, so that its readers see it anyway. A row rule cannot hide a part of a column,
+so any other reference needs a table. Tables that only the owner reads are left out.
 
 The `identity` row holds the id of all the other rows. Its function reads the tables that were not
 read to their end before it, so a writer gives it last.
@@ -28,7 +29,6 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from functools import cached_property, partial
 from pathlib import Path
@@ -78,10 +78,13 @@ from adr_store.units.envelope import Unit, unit_id
 from adr_store.units.overlay import UnitsManifest, _read_unit_file
 
 Rows = Callable[[], Iterator[Row]]
-_JSON_COLUMNS = frozenset(c.name for t in TABLES.values() if t.rule != "owner"
-                          for c in t.columns if c.type == "json")
 _DOC = re.compile(r"(?=([0-9a-f]{64}))")            # also inside a longer run of digits
 _UNIT_END = re.compile(r"/[0-9a-f]{12}/([0-9a-f]{16})(?![0-9a-f])")
+_HASH = re.compile(r"[0-9a-f]{64}")
+# Columns of the typed tables with the id of an entity: the hash of a name, in the same form as the
+# id of a document. No text of a document gets into them.
+_ENTITY_IDS = frozenset({"entity_id", "agency_id", "author_id", "cfr_part_id", "docket_id",
+                         "licence_id", "venue_id"})
 
 
 @dataclass(frozen=True)
@@ -120,34 +123,39 @@ def _texts(value: Any) -> Iterator[str]:
             yield from _texts(v)
 
 
-def no_foreign_ids(row: Row, docs: AbstractSet[str], units: AbstractSet[str]) -> None:
-    """ExchangeError when a JSON column of `row` holds the id of one of `docs` or `units` that is
-    not the row's own `doc_id` or `unit_id`, alone or inside a longer text. The end of a unit's id
-    names its document, so the id of a unit of another build is found too."""
-    own_doc, own_unit = row.get("doc_id"), row.get("unit_id")
-    for name in _JSON_COLUMNS & row.keys():
-        if (text := row[name]) is None:
+def no_foreign_ids(t: Table, row: Row, said: Callable[[str], str]) -> None:
+    """ExchangeError when a JSON column of `row` holds what has the form of the id of a document or
+    unit, alone or inside a longer text, and is neither the row's own nor stands in the text or
+    the address of a document of the row (`said`, in small letters; it is asked only when an id
+    was found). Whether the store has what the id names is no part of the question: a view would
+    tell it by a refusal."""
+    for c in t.columns:
+        text = row[c.name] if c.type == "json" else None
+        if text is None or not (_DOC.search(text) or _UNIT_END.search(text)):
             continue
-        found = next((m[1] for m in _DOC.finditer(text) if m[1] != own_doc and m[1] in docs), None)
-        if found is None and (units or "/" in text):
-            found = next((s for s in _texts(json.loads(text))
-                          if s != own_unit and (s in units or _names_a_unit(s, own_unit, docs))),
-                         None)
-        if found is not None:
-            what = ", ".join(f"{k} {str(row[k])[:80]!r}" for k in (
-                "table", "row_id", "unit_id", "node_id", "element_id", "doc_id") if row.get(k))
-            raise ExchangeError(f"{name} of the row with {what} holds the id {found[:80]!r} of "
-                                f"another document or unit: the exchange format needs a table for "
-                                f"such a reference, so that it can be hidden with what it names")
+        value = json.loads(text)
+        if t.name == "table_rows":
+            value = {k: v for k, v in value.items() if k not in _ENTITY_IDS
+                     or not isinstance(v, str) or not _HASH.fullmatch(v)}
+        docs = [row[d] for d in t.docs]
+        for found in _ids(value, docs, row.get("unit_id")):
+            if not any(found in said(d) for d in docs):
+                what = ", ".join(f"{k} {str(row[k])[:80]!r}" for k in (
+                    "table", "row_id", "unit_id", "node_id", "element_id", "doc_id") if row.get(k))
+                raise ExchangeError(
+                    f"{c.name} of the row with {what} holds {found[:80]!r}, which has the form of "
+                    f"the id of another document or unit, and the document of the row does not say "
+                    f"it: the exchange format needs a table for such a reference, so that it can "
+                    f"be hidden with what it names")
 
 
-def _names_a_unit(s: str, own: str | None, docs: AbstractSet[str]) -> bool:
-    return any((own is None or not s[:m.end()].endswith(own)) and _known(m[1], docs)
-               for m in _UNIT_END.finditer(s))
-
-
-def _known(doc16: str, docs: AbstractSet[str]) -> bool:
-    return any(d.startswith(doc16) for d in docs)
+def _ids(value: Any, own_docs: list[str], own_unit: str | None) -> Iterator[str]:
+    """What looks like an id in the texts of `value`, but for the row's own. Of a unit's id that is
+    the end, which names the text of the unit and its document."""
+    for s in _texts(value):
+        yield from (m[1] for m in _DOC.finditer(s) if m[1] not in own_docs)
+        yield from (m[0] for m in _UNIT_END.finditer(s)
+                    if own_unit is None or not s[:m.end()].endswith(own_unit))
 
 
 # -- reading ---------------------------------------------------------------------------------------
@@ -178,11 +186,19 @@ class _Reader:
         self._units: tuple[str, _Units] | None = None
         self._unit_docs: dict[str, Mapping[str, str]] = {}      # by base; small, so both are kept
         self._graph: tuple[str, Graph] | None = None
+        self._said: tuple[str, str] | None = None
 
     @cached_property
     def docs(self) -> frozenset[str]:
-        """Every document of the store: ids are looked for among them, hidden or not."""
         return frozenset(self.p.store.doc_ids())
+
+    def said(self, doc_id: str) -> str:
+        """The text and the address of a document in small letters, as some builders write what they
+        take from it. The last is kept: its rows follow each other."""
+        if self._said is None or self._said[0] != doc_id:
+            store = self.p.store
+            self._said = (doc_id, f"{store.text(doc_id)}\n{store.source(doc_id).uri}".lower())
+        return self._said[1]
 
     def has(self, doc_id: str) -> bool:
         """Whether the document's records become rows."""
@@ -656,7 +672,8 @@ def rows_of(p: Parts, access: AccessFiles | None, settings: str | None,
             rows = make(base) if base else make()
             if cut is not None:
                 rows = filter(partial(cut.keep, table), rows)
-            yield from seen.watch(table, rows if table.rule == "owner" else _without_ids(t, rows))
+            yield from seen.watch(table, rows if table.rule == "owner" else _without_ids(
+                table, rows, t.r.said))
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError) as e:
             raise ExchangeError(f"{name}: the store holds a record that the exchange format cannot "
                                 f"hold ({type(e).__name__}: {str(e)[:200]})") from e
@@ -677,8 +694,7 @@ def rows_of(p: Parts, access: AccessFiles | None, settings: str | None,
     return out | {"identity": identity}
 
 
-def _without_ids(t: _Tables, rows: Iterable[Row]) -> Iterator[Row]:
-    units = t.r.unit_docs().keys()
+def _without_ids(t: Table, rows: Iterable[Row], said: Callable[[str], str]) -> Iterator[Row]:
     for row in rows:
-        no_foreign_ids(row, t.r.docs, units)
+        no_foreign_ids(t, row, said)
         yield row

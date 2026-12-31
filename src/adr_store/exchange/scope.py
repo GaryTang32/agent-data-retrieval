@@ -102,12 +102,13 @@ def _resolve(store_path: Path, user: str, clock: Callable[[], datetime]) -> acl.
     nothing of the store's state."""
     if acl.USER.fullmatch(user) is None:
         raise ExchangeError(f"{user[:40]!r} is not a user principal")
-    snapshot = Store.open(store_path).snapshot_id
     try:
-        return acl.resolve(store_path, user, snapshot, clock=clock)
+        return acl.resolve(store_path, user, Store.open(store_path).snapshot_id, clock=clock)
     except AclDenied as e:      # the user's name is in order, so F5 is of the list, as F1 is
         text = f"access denied ({e.code}): {DAMAGED_LIST}" if e.code in ("F1", "F5") else str(e)
         raise ExchangeError(text) from e
+    except Exception as e:      # as in `_told`; the snapshot is read before the user is looked up
+        raise ExchangeError(REFUSED) from e
 
 
 def _told(rows: Rows) -> Iterator[Row]:

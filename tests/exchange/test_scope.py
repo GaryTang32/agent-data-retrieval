@@ -18,6 +18,8 @@ import pytest
 from adr_store import acl
 from adr_store.curation import state as st
 from adr_store.curation import transform as tr
+from adr_store.exchange import codec
+from adr_store.exchange import rows as rows_module
 from adr_store.exchange import scope as scope_module
 from adr_store.exchange.model import TABLES, ExchangeError, canon, exchange_id, row_digest
 from adr_store.exchange.rows import AccessFiles, full_rows
@@ -135,17 +137,58 @@ def _bytes(rows: Rows) -> str:
 
 
 def _names(rs: Rows) -> set[str]:
-    """What the rows call things: titles, labels, addresses, and ids of units, nodes and links."""
+    """What the rows call things: addresses, titles, references and labels."""
     out = {r[c] for t, c in (("documents", "uri"), ("elements", "title"), ("units", "title"),
-                             ("units", "canonical_ref"), ("units", "unit_id"),
-                             ("elements", "element_id"), ("nodes", "node_id"),
-                             ("edges", "edge_id"), ("unit_links", "link_id"),
-                             ("table_rows", "row_id")) for r in rs[t]}
+                             ("units", "canonical_ref")) for r in rs[t]}
     return {x for x in out | {x for r in rs["node_parts"] for x in json.loads(r["labels"])} if x}
 
 
+def _ids(rs: Rows) -> set[str]:
+    return {r[c] for t, c in (("units", "unit_id"), ("elements", "element_id"),
+                              ("nodes", "node_id"), ("edges", "edge_id"), ("unit_links", "link_id"),
+                              ("table_rows", "row_id")) for r in rs[t]}
+
+
+# The names that the builders put together, each from parts that the document must say itself.
+DERIVED = [re.compile(x) for x in (
+    r"(\d+ CFR) (?:part )?(\d+(?:\.\w+)?)(?:\(\w+\))*",      # a section, and a paragraph of it
+    r"concept:\d+ CFR (?:part )?(\d+(?:\.\w+)?):(.+)",         # a term, where it is defined
+    r"concept:IRM ([\d.]+):(.+)",
+    r"IRM ([\d.]+)(?: table \d+)?(?: (.+))?",                    # a section with its heading
+    r"(.+) step s\d+",                                         # a step of a procedure
+    r"(?:drawbridge|fr)_[a-z_]+ ([\d.-]+)(?: ([\d-]+))?",         # a card of a typed table's rows
+    r'tables:(?:drawbridge|fr)_[a-z_]+:\{"(?:section|id)":"([^"]+)"(?:,"version":"([^"]+)")?\}')]
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.casefold().split())
+
+
+def _says(own: str, name: str) -> bool:
+    """Whether what documents say (`own`, as `_plain` gives it) has the name, or all its parts."""
+    if _plain(name) in own:
+        return True
+    return any(all(_says(own, part) for part in m.groups() if part)
+               for form in DERIVED if (m := form.fullmatch(name)))
+
+
+def _hidden_names(path: Path, every: Rows, docs: set[str]) -> set[str]:
+    """The names in the store that none of `docs` says. What they say is read from their files, so
+    a name is not taken for theirs because an export has it in a row of theirs. Their bytes count
+    too: the headings of the IRM are in its HTML only."""
+    store, own, names = Store.open(path), [], _names(every)
+    for d in store.doc_ids():
+        names |= {store.source(d).uri} | {e.title for e in store.elements(d) if e.title}
+        if d in docs:
+            record = json.loads((path / "docs" / d[:2] / f"{d}.json").read_bytes())
+            raw = (path / "blobs" / d[:2] / d).read_bytes().decode("utf-8")
+            own += [store.text(d), canon(record), raw]
+    said = _plain("\n".join(own))
+    return {n for n in names if not _says(said, n)}
+
+
 @pytest.mark.parametrize("user", USERS)
-def test_a_view_names_no_hidden_document_principal_title_or_label(user, full, view):
+def test_a_view_names_no_hidden_document_principal_title_or_label(user, stores, full, view):
     every, got = full("gov"), view("gov", user)
     text, docs = _bytes(got), visible_docs(every, user)
     hidden = {r["doc_id"] for r in every["documents"]} - docs
@@ -154,15 +197,32 @@ def test_a_view_names_no_hidden_document_principal_title_or_label(user, full, vi
     mine = {r["principal"] for r in every["members"] if r["user"] == user}
     others = {r["principal"] for t in ("members", "access") for r in every[t]} - mine
     assert others and not [p for p in others if p in text]
-    # a name that a visible document says itself, or that is of something visible, is not hidden:
-    # an agency, a section number. What is left out so is worked out on the store's documents
-    own = "\n".join(r["text"] + r["uri"] for r in every["documents"] if r["doc_id"] in docs)
-    shown = _names(filtered(every, user))
-    own, folded = own + "\n".join(shown), own.casefold()
-    names = {n for n in _names(every) - shown if n not in own}
-    names -= {n for n in names if n == n.casefold() and n in folded}    # an entity's plain form
+    names = _hidden_names(stores("gov").path, every, docs)
     assert names or user == "user:auditor"
     assert not [n for n in names if n in text]
+    # an id says nothing of itself: hidden is one that no row of the user's has for its key
+    ids = _ids(every) - _ids(filtered(every, user))
+    assert ids and not [i for i in ids if i in text]
+
+
+PLACES = [("node_parts", "labels"), ("elements", "title"), ("units", "title"),
+          ("units", "canonical_ref"), ("table_rows", "data")]
+
+
+@pytest.mark.parametrize("table, column", PLACES)
+def test_a_hidden_title_in_a_visible_row_is_found(table, column, stores, full):
+    """The test above on an exporter that puts one there: in the full rows and in the view."""
+    every = full("gov")
+    docs = visible_docs(every, "user:acme-0")
+    title = next(r["title"] for r in every["elements"]
+                 if r["doc_id"] not in docs and r["title"]
+                 and r["title"] in _hidden_names(stores("gov").path, every, docs))
+    bad = [r | {column: canon([title]) if column == "labels" else canon({"title": title})
+                if column == "data" else title} if r["doc_id"] in docs else r
+           for r in every[table]]
+    every = every | {table: bad}
+    assert title in _hidden_names(stores("gov").path, every, docs)
+    assert title in _bytes(filtered(every, "user:acme-0"))
 
 
 def test_a_view_has_no_owner_table_and_no_whole_store_id(full, view):
@@ -373,8 +433,9 @@ def built_again(tmp_path_factory):
             for n, before in (("a", [EARLY]), ("b", [EARLY, hidden, EARLY]))]
 
 
-@pytest.mark.xfail(strict=True, reason="a user can notice from the build numbers of an edge that "
-                   "the graph was built in between, as the graph tools show the same numbers")
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="a user can notice from the build numbers of an edge that the "
+                   "graph was built in between, as the graph tools show the same numbers")
 def test_a_build_for_a_hidden_document_leaves_the_view_the_same(built_again):
     a, b = built_again
     assert a == b
@@ -388,21 +449,27 @@ def test_a_build_for_a_hidden_document_shows_in_the_build_numbers_only(built_aga
         return {t: [{c: v for c, v in r.items() if not c.startswith("recorded_")} for r in rs]
                 for t, rs in rows.items() if t != "identity"}
     assert without(a) == without(b)
+    assert {e["recorded_to"] for rs in (a, b) for e in rs["edges"]} == {None}
     assert {e["recorded_from"] for e in a["edges"]} == {1, 2}
     assert {e["recorded_from"] for e in b["edges"]} == {1, 4}
 
 
-def _research(path: Path, *more) -> Path:
-    """The papers store, all of it for tenant acme, and `more` documents for tenant globex."""
-    store = uf.make_units_store(path, [*gf.RESEARCH_DOCS, *more])
-    assert gate(path, build_tables(path, "research").tables_id, [], 0).promoted
-    gf._index_and_dedup(path)
-    uf.promote_units(path, "research")
-    gf.promote_graph(path)
-    m = fx.Made(path, fx._sync(path))
-    hidden = {d.doc_id for d, _ in more}
-    _change_list(m, docs={d: ["tenant:globex" if d in hidden else "tenant:acme"]
-                          for d in store.doc_ids()})
+def _research(path: Path, *builds) -> Path:
+    """The papers store, all of it for tenant acme, built once for each of `builds`: the documents
+    beside it at that time, which are for tenant globex."""
+    graph = None
+    for more in builds:
+        for part in ("tables", "units"):
+            (path / part / "HEAD").unlink(missing_ok=True)
+        store = uf.make_units_store(path, [*gf.RESEARCH_DOCS, *more])
+        assert gate(path, build_tables(path, "research").tables_id, [], 0).promoted
+        gf._index_and_dedup(path)
+        uf.promote_units(path, "research")
+        graph, _ = write_graph(path, build_graph(graph_inputs(path)), graph)
+        _set_graph_head(path, graph)
+    ours = {d.doc_id for d, _ in gf.RESEARCH_DOCS}
+    _change_list(fx.Made(path, fx._sync(path)), docs={
+        d: ["tenant:acme" if d in ours else "tenant:globex"] for d in store.doc_ids()})
     return path
 
 
@@ -426,12 +493,12 @@ ONE_PAPER = [*OTHER_PAPERS, b"n,,,,A Survey of Things,,,,,,2501.00001,,,,,"]
 
 @pytest.mark.parametrize("rows", [
     pytest.param(OTHER_PAPERS, id="other papers"),
-    pytest.param(SAME_ROWS, marks=pytest.mark.xfail(strict=True, reason=SHARED_KEY),
-                 id="the same rows"),
-    pytest.param(ONE_PAPER, marks=pytest.mark.xfail(strict=True, reason=CITED),
-                 id="a paper of the visible one")])
+    pytest.param(SAME_ROWS, id="the same rows", marks=pytest.mark.xfail(
+        strict=True, raises=AssertionError, reason=SHARED_KEY)),
+    pytest.param(ONE_PAPER, id="a paper of the visible one", marks=pytest.mark.xfail(
+        strict=True, raises=AssertionError, reason=CITED))])
 def test_a_hidden_catalogue_beside_a_visible_one_leaves_the_view_the_same(rows, tmp_path):
-    a, b = _research(tmp_path / "a"), _research(tmp_path / "b", catalogue(rows))
+    a, b = _research(tmp_path / "a", []), _research(tmp_path / "b", [catalogue(rows)])
     assert view_rows(a, "user:acme-0") == view_rows(b, "user:acme-0")
 
 
@@ -440,7 +507,7 @@ def test_a_hidden_catalogue_beside_a_visible_one_leaves_the_view_the_same(rows, 
 def test_a_hidden_catalogue_takes_rows_away_and_shows_nothing_of_itself(rows, gone, tmp_path):
     """What is known of it, and no more."""
     a, b = (view_rows(p, "user:acme-0") for p in (
-        _research(tmp_path / "a"), _research(tmp_path / "b", catalogue(rows))))
+        _research(tmp_path / "a", []), _research(tmp_path / "b", [catalogue(rows)])))
     lost = {t: [r for r in a[t] if r not in b[t]] for t in VIEW - {"identity"}}
     assert not [r for t in lost for r in b[t] if r not in a[t]]
     if gone == {"cites_paper"}:
@@ -448,6 +515,43 @@ def test_a_hidden_catalogue_takes_rows_away_and_shows_nothing_of_itself(rows, go
         assert {r["predicate"] for r in lost["edges"]} == gone
     else:
         assert {r["table"] for r in lost["table_rows"]} == gone
+        # and what is made of these rows
+        assert {t for t, rs in lost.items() if rs} == {
+            "table_rows", "value_sources", "units", "unit_sources", "nodes", "node_parts",
+            "node_sources", "edges", "edge_sources"}
+
+
+@pytest.fixture(scope="module")
+def came_and_went(tmp_path_factory):
+    """Two stores of the same documents. In the second a hidden catalogue that lists a paper of the
+    visible one was there for one build, and is gone."""
+    path = tmp_path_factory.mktemp("went")
+    return [view_rows(_research(path / n, *builds), "user:acme-0") for n, builds in (
+        ("a", [[]]), ("b", [[], [catalogue(ONE_PAPER)], []]))]
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="a user can notice that a citation they see was withdrawn and came back "
+                   "while a hidden catalogue listed the paper, as the graph tools show in the "
+                   "history too")
+def test_a_hidden_catalogue_that_came_and_went_leaves_the_view_the_same(came_and_went):
+    a, b = came_and_went
+    assert a == b
+
+
+def test_a_hidden_catalogue_that_came_and_went_shows_in_one_citation_only(came_and_went):
+    """What is known of it, and no more: the same citation twice, up to that build and after it."""
+    a, b = came_and_went
+    assert {t for t in VIEW - {"identity"} if a[t] != b[t]} == {"edges", "edge_sources"}
+    new = {t: [r for r in b[t] if r not in a[t]] for t in ("edges", "edge_sources")}
+    (old,), (ended, again) = [r for r in a["edges"] if r not in b["edges"]], sorted(
+        new["edges"], key=lambda r: r["recorded_from"])
+    assert old["predicate"] == "cites_paper" and old["recorded_to"] is None
+    assert ended == old | {"recorded_to": 2} and again == old | {"recorded_from": 3}
+    assert new["edge_sources"] == [r | {"recorded_from": 3} for r in a["edge_sources"]
+                                   if r["edge_id"] == old["edge_id"]]
+    assert len(b["edges"]) == len(a["edges"]) + 1
+    assert [r for r in a["edge_sources"] if r not in b["edge_sources"]] == []
 
 
 # -- refusals --------------------------------------------------------------------------------------
@@ -580,15 +684,101 @@ def test_a_list_that_does_not_fit_its_form_is_refused_without_its_words(copied):
     assert "missing or damaged" in text and hidden[:12] not in text
 
 
-def test_a_hidden_record_that_no_export_can_hold_does_not_refuse_the_view(tmp_path):
-    """A heading that names another document stops the full export. Who does not see the heading
-    must not learn of it by a refusal; who sees it is refused, without the id."""
-    named = gf.DOC_FR1
-    quoting = gf.md_doc(f"# About {named}\n\nA line.\n".encode(), "file://notes/about.md")
-    plain, path = made(tmp_path / "a", DOCS), made(tmp_path / "b", [*DOCS, quoting])
-    with pytest.raises(ExchangeError, match="holds the id"):
-        list(full_rows(path, None)["elements"]())
-    assert read(path, "user:acme-0") == read(plain, "user:acme-0")
+@pytest.mark.parametrize("user", ["user:acme-0", "user:nobody"])
+@pytest.mark.parametrize("file, data", [("HEAD", b"\xff\xfe"), ("HEAD", b"x"), ("snapshot", b"{}"),
+                                        ("snapshot", None)])
+def test_a_damaged_snapshot_is_refused_in_the_same_words_for_all(user, file, data, copied):
+    m = copied("folder")
+    path = m.path / "HEAD"
+    if file == "snapshot":
+        path = m.path / "snapshots" / f"{path.read_text().strip()}.json"
+    path.unlink() if data is None else path.write_bytes(data)
+    with pytest.raises(ExchangeError) as e:
+        scoped(m.path, Scope(user), None, needs_fresh=True, clock=now)
+    assert str(e.value) == scope_module.REFUSED
+
+
+# -- ids that a document quotes --------------------------------------------------------------------
+
+def _without(doc) -> list:
+    return [d for d in DOCS if d is not doc]
+
+
+@pytest.fixture(scope="module")
+def quoted(unchanged) -> dict[str, tuple]:
+    """A document that acme-0 does not see, with an id of it: its own, and that of a unit."""
+    _, every = unchanged
+    unit = next(r["unit_id"] for r in every["units"] if r["doc_id"] == DOCS[2][0].doc_id
+                and r["type"] == "procedure")
+    return {"document": (FR2, FR2[0].doc_id), "unit": (DOCS[2], unit)}
+
+
+@pytest.mark.parametrize("what, heading, uri", [
+    ("document", "About {}", "about.md"), ("document", "About the other", "{}.md"),
+    ("document", "About {} and 0{}", "about.md"), ("unit", "About {}", "about.md"),
+    ("unit", "About ({}): more", "about.md")])
+def test_a_quoted_id_tells_nothing_of_the_document_it_names(what, heading, uri, quoted, tmp_path):
+    """The reader sees the id in the document. Whether the store has what it names, they must not
+    learn: neither by a refusal nor by a row."""
+    hidden, id_ = quoted[what]
+    note = gf.md_doc(f"# {heading.format(id_, id_)}\n\nA line.\n".encode(),
+                     f"file://shared/{uri.format(id_)}")
+    there = made(tmp_path / "a", [*DOCS, note])
+    gone = made(tmp_path / "b", [*_without(hidden), note])
+    a, b = view_rows(there, "user:acme-0"), view_rows(gone, "user:acme-0")
+    assert hidden[0].doc_id not in ids_of(a) and note[0].doc_id in ids_of(a)
+    assert any(id_ in r[c] for t, c in (("elements", "title"), ("documents", "uri"))
+               for r in a[t] if r[c])
+    assert a == b
+    for path in (there, gone):
+        assert note[0].doc_id in ids_of({t: list(r()) for t, r in full_rows(path, None).items()})
+
+
+def test_a_quoted_id_in_capitals_tells_nothing_either(tmp_path):
+    """The key of an agency is its name in small letters, and so has the form of an id."""
+    id_ = FR2[0].doc_id
+    office = fr("2025-20004", "Notice", "USCG-2025-0888", agency=f"Office {id_.upper()}")
+    a, b = (view_rows(made(tmp_path / n, [*docs, office]), "user:acme-0")
+            for n, docs in (("a", DOCS), ("b", _without(FR2))))
+    assert a == b and any(id_ in r["data"] for r in a["table_rows"])
+
+
+def ids_of(rows: Rows) -> set[str]:
+    return {r["doc_id"] for r in rows["documents"]}
+
+
+def _refer(monkeypatch, doc_id: str, to: str) -> None:
+    """A builder that puts `to` into the attributes of what `doc_id` says of a node."""
+    real = codec.split_node
+
+    def split(d, n, doc_of):
+        part, sources = real(d, n, doc_of)
+        rest = json.loads(part["rest"]) | ({"see": to} if d == doc_id else {})
+        return part | {"rest": canon(rest)}, sources
+    monkeypatch.setattr(codec, "split_node", split)
+    monkeypatch.setattr(rows_module._Tables, "_check_graph", lambda *a: None)
+
+
+@pytest.mark.parametrize("what", ["document", "unit"])
+def test_a_reference_that_no_document_quotes_is_refused_there_or_not(what, quoted, unchanged,
+                                                                     tmp_path, monkeypatch):
+    hidden, id_ = quoted[what]
+    gone = made(tmp_path / "s", _without(hidden))
+    _refer(monkeypatch, FR1[0].doc_id, id_)
+    for path in (unchanged[0], gone):
+        assert read(path, "user:acme-0") == scope_module.REFUSED
+        with pytest.raises(ExchangeError, match="^rest of the row .*does not say it"):
+            list(full_rows(path, None)["node_parts"]())
+
+
+def test_a_hidden_record_that_no_export_can_hold_does_not_refuse_the_view(unchanged, monkeypatch):
+    """Who does not see the record must not learn of it by a refusal; who sees it is refused."""
+    path, _ = unchanged
+    want = read(path, "user:acme-0")
+    _refer(monkeypatch, FR2[0].doc_id, FR1[0].doc_id)
+    with pytest.raises(ExchangeError, match="does not say it"):
+        list(full_rows(path, None)["node_parts"]())
+    assert read(path, "user:acme-0") == want != scope_module.REFUSED
     assert read(path, "user:acme-1") == scope_module.REFUSED
 
 
