@@ -3,7 +3,8 @@
 Date: 2026-12-31
 Status: **draft for the user's approval; nothing is built.** Written by the assistant after the user
 said "dive in your plan". Every choice the user did not make is a ruling in section 14, with its
-reason and what it costs if it is wrong.
+reason and what it costs if it is wrong. P12–P21 follow a builder check of the same day against the
+code and the stores, and are reflected in the sections they touch.
 Sources: the Phase 6 design (`2026-12-28-phase6-design.md`, section 16), the Phase 6 row of
 `reports/Agent data retrieval research summary.md`, `reports/Agent ready data lake toolkit.md`, and
 trials on scratch copies on 2026-12-31 with no model call (section 4).
@@ -77,14 +78,18 @@ same `adr audit` report as the full gov store. So that set of files is what a fu
 
 **The fault.** `decide` looks a proposal up among those the caller can see. Two kinds of approved
 proposal are seen by nobody but the operator, and the operator cannot decide:
-1. one whose document is no longer in the store's snapshot;
-2. a waiver whose finding no longer exists, for example after tables were rebuilt.
+1. one whose target or quoted document is no longer in the store's snapshot;
+2. a waiver that is shown only while its finding exists (one without a quote, or of the
+   `value_conflict` check, `curation/view.py` `shows`), when that finding is gone, for example after
+   tables were rebuilt. A waiver with a quote stays visible without its finding and is not affected.
+   All 15 waivers in force on gov are of that kind.
 
 They stay in every later decision set. One of the first kind also keeps the store from returning to
 its base ids.
 
-**The change.** A proposal is **stuck** when it is approved and either (1) or (2) holds for the store
-as a whole, whoever asks.
+**The change.** A proposal is **stuck** when it is approved and would not be shown even to a steward
+who may see every document of the store. That is one rule for both kinds, and it does not depend on who
+asks (P17).
 - `adr curate list --stuck` shows a steward each stuck proposal's id, kind and reason (`document
   gone` or `finding gone`), and nothing else: no document id, target, quote or text. Orphans are
   already listed to stewards this way.
@@ -102,7 +107,8 @@ back into a store. Each system has a small writer and reader for rows and nothin
 
 | Table | One row per | Main columns |
 |---|---|---|
-| `export` | export | format version, scope, corpus, every id of the store's current state, time of the access list, `exchange_id`, `complete` |
+| `export` | export | format version, scope, corpus, time of the access list, `access_enforced`, `complete` |
+| `identity` | export | `exchange_id`; in a full export also every id of the store's current state and the search settings (section 6.3) |
 | `documents` | document | `doc_id`, `uri`, `format`, `source_version`, `license`, `text`, raw bytes |
 | `elements` | section or paragraph | `element_id`, `doc_id`, `parent_id`, `order`, `type`, `title`, start, end, page |
 | `validity` | document | chain, status, in force from and to, supersedes, tier, jurisdiction, basis |
@@ -113,22 +119,38 @@ back into a store. Each system has a small writer and reader for rows and nothin
 | `units` | rule, procedure, concept, FAQ, table record | `unit_id`, type, `doc_id`, title, text, validity |
 | `unit_sources` | quoted span of a unit | `unit_id`, field, `doc_id`, start, end, `spec_id` where the record has one |
 | `unit_links` | link between units | from, relation, reference text, to |
-| `nodes`, `edges` | graph node, dated relation | ids, kind or predicate, valid and recorded intervals |
+| `nodes` | graph node | `node_id`, kind |
+| `node_parts` | node and document that mentions it | `node_id`, `doc_id`, labels, attributes |
+| `edges` | dated relation | ids, predicate, valid and recorded intervals |
 | `edge_sources`, `node_sources` | quoted span | id, `doc_id`, start, end |
-| `decisions` | approved repair in force | id, kind, target, change, evidence, reason, steward, time; full exports only |
+| `pages` | claim on a page of the graph | page, position, text, `doc_id`, start, end |
+| `names`, `duplicates` | name in the graph's lexicon, near-duplicate passage | full exports only |
+| `proposals` | repair ever proposed | id, kind, target, change, evidence, reason, whether it is in force; full exports only |
+| `decision_log` | decision | proposal, action, steward, note, time; full exports only |
+| `base_…` | as the table of that name, for the build before repairs | full exports only |
 | `store_files` | small file with no table of its own | path, bytes; full exports only |
 
 The builder settles exact column lists from the record models. These rules bind them:
 - **No field twice.** What a column holds is taken out of the rest of the record. What has no column
   goes into a `rest` column as canonical JSON. So a wrong column makes the round trip fail; a full
   copy beside it can't hide the fault.
+- **No reference to another document inside `rest`.** Such a reference gets a row of its own, for example
+  in `unit_links`, so that a row rule can hide it. In `rest` it would show with the visible record.
 - **`store_files` is a closed list** of kinds: heads, manifests, reports, the curation journal,
-  proposals, decision log, stewards, the access policy and directory snapshot. A document, row, unit,
-  node or edge there is an error.
+  stewards, and the owner's access policy and directory. A document, row, unit, node, edge, page,
+  proposal or decision there is an error.
+- **One build in the main tables** (P13). While repairs are in force a store holds two builds of its
+  units, graph and validity. The main tables hold the one that the tools serve, so a plain query counts
+  nothing twice. The other goes to tables of the same form named `base_units`, `base_edges` and so on,
+  for the owner only. They are empty when no repair is in force.
+- **A node is stored by document** (P14). Many nodes are mentioned by several documents: 7,114 of
+  gov's 18,483. `node_parts` keeps what each one contributes, as the store does. A merged row would lose
+  that, and could show a label that comes from a hidden document.
 - **Missing and empty** are told apart by the record model, not the target, because Neo4j drops empty
   values.
 - **U+0000 in PostgreSQL:** the character is replaced by U+FFFD, one for one, so every position still
-  holds, and the replaced positions are kept in a column. All other systems keep the text as it is.
+  holds, and the replaced positions are kept in a column. The same goes for any other text field. The
+  other three systems keep the text as it is.
 - **Neo4j** gets the same rows: documents, units and graph nodes as nodes, links and edges as
   relations, everything else as nodes with a label per table. Raw bytes are a byte property.
 
@@ -144,21 +166,31 @@ columns. Anything else is 2.0. The format is `schema/exchange-1.0.schema.json` a
 ### 6.3 What a full export carries, and import
 It carries what the store's current ids name: the snapshot with its documents (bytes, text,
 records), validity (the base overlay and the curated one), duplicates, the access list, tables,
-units (also the base build when decisions are in force), the graph build in use and its base, and
-everything under `curation/` except locks. It does not carry logs, indexes, caches, older builds, or a
-tool catalog. A store with a tool catalog is refused for now (P9).
+units (also the base build when decisions are in force), the graph build in use and its base with
+their pages and lexicon, the reports beside them (`compile/` too), and everything under `curation/`
+except locks. It does not carry logs, indexes, caches or older builds. A store with a tool catalog or
+with rule bindings is refused for now, with a message that says why (P9); none of the three has either.
+
+Two things are not in a store's files but are needed to use it again:
+- **The owner's access policy and directory.** A store keeps only their hashes. A later sync with other
+  files would silently change who may see what; on gov it would drop its only steward. A full export
+  takes `--directory` and `--policy`, with the defaults of `adr acl sync`, and refuses files whose hashes
+  are not those of the access list in use. `--without-access-files` leaves them out and says so (P12).
+- **The search settings** (system and weights). They are in `index/active.json`, which also holds a
+  path of the machine. The settings go to `identity`, the path does not (P16).
 
 `adr import` writes a store into a new directory:
 1. It refuses an export that is not `complete`, has an unknown major version, or is a view.
 2. It rebuilds every file in a staging directory beside the target.
 3. It checks each file against the hash that its id or manifest states, every manifest against its
    id, and all rows against `exchange_id`. **It trusts no value because the export says so.**
-4. It renames the directory into place. After a failure nothing is left but an error that names the
-   table and row.
+4. It renames the directory into place, and writes the access files to `NEW-access/` beside it. After a
+   failure nothing is left but an error that names the table and row.
 
-The indexes are then built with `adr index` and `adr units index`; the message says so. The imported
-access list keeps its time, so the tools refuse until `adr acl sync` has run. That is wanted: access
-may have changed since.
+It then prints the commands that are left, complete with their values: `adr index` with the exported
+settings, `adr units pin` when the store has units and this repository's tuning file knows them, and
+`adr acl sync` with the two access files. The imported access list keeps its time, so the tools refuse
+until that sync. That is wanted: access may have changed since.
 
 ## 7. Who may read an export
 
@@ -167,14 +199,19 @@ default, and a call without one is refused.
 
 - **`--as USER`, a view export.** Only what this user may see now, by the same code that answers their
   tool calls. Access rows show only principals the user holds, so names of other groups stay hidden. No
-  members, decisions or store files. It is refused when the access list is missing, damaged or stale,
-  like any call. It cannot be imported.
+  members, repairs, names, duplicates, base tables or store files. A link to something hidden is left
+  out, as the tools leave it out. Ids of the whole store are blanked wherever a record holds them: 662
+  gov units name the tables build, and their `meta` hash is made with it, so both are empty in a view
+  (P18). It is refused when the access list is missing, damaged or stale, like any call. It cannot be
+  imported.
 - **`--full`, a full export.** Everything, for the owner. The command prints how many documents are not
-  public and whether the target enforces access.
+  public and whether the target enforces access. It is refused when the access list is missing or
+  damaged. A stale one is accepted for files and Neo4j, with its age printed, because a backup must not
+  depend on a working sync. PostgreSQL would go on enforcing it, so there it must be fresh (P15).
 
 | Target | What protects a full export |
 |---|---|
-| PostgreSQL | Row rules made by the export. A reader logs in as a role that the owner maps to a user of the store. Every table with content has a rule, and a record is shown only when that user may see it by the tools' rule. Roles with no mapping see nothing. `members`, `decisions` and `store_files` are for the owner |
+| PostgreSQL | Row rules made by the export. A reader logs in as a role that the owner maps to a user of the store. Every table with content has a rule, and a record is shown only when that user may see it by the tools' rule: a relation needs all its documents, a node at least one. Every reader sees the `export` row, with the time of the access list. Roles with no mapping see nothing else. All tables marked "full exports only", and `identity`, are for the owner |
 | DuckLake, Iceberg, Neo4j free edition | Nothing. Whoever can open it reads all of it. The command says so, and the export's `export` row says `access_enforced: false` |
 
 The export creates no login and sets no password. It creates the mapping table, empty, and prints the
@@ -188,6 +225,7 @@ the export and make a new one. This is a limit of copying and is stated in the h
 
 ```text
 adr export --store S --to ducklake|iceberg|postgres|neo4j --target WHERE (--as USER | --full)
+           [--directory FILE --policy FILE | --without-access-files]        # with --full only
 adr import --from ducklake|iceberg|postgres|neo4j --target WHERE --store NEW
 adr curate list --stuck
 ```
@@ -210,23 +248,24 @@ decisions in force), research and bench. "Each system" means all four.
 | # | Criterion | Bar |
 |---|---|---|
 | E1 | **Round trip.** Full export and import, each store, each system | Every file of section 6.3 is byte-identical, and every id is the same |
-| E2 | **Usable without this toolkit.** Separate queries in the target's own language, sharing no code with the exporter, read lineage (document, start, end), access and `spec_id` | Equal to the store's records for every row; and each quoted span, cut from the exported text, equals the store's |
+| E2 | **Usable without this toolkit.** Separate queries in the target's own language, sharing no code with the exporter, read lineage (document, start, end), access and `spec_id` | Equal to the store's records for every row; and each quoted span, cut from the exported text, equals the store's (in PostgreSQL after putting U+0000 back) |
 | E3 | **The imported store works.** After building indexes and syncing access: 100 recorded tool calls per store on the original and the import | 0 differences, and equal index fingerprints |
 | E4 | **Repeatable.** Two exports per store and system | The same `exchange_id` twice and in all four systems |
-| A1 | **A view holds nothing hidden.** All 20 synthetic users per store, rows made once per user and written to each system for 3 users | Row for row equal to the export of a store that only ever held their documents, except ids of the whole store; 0 hidden ids, principals or text in 500 probes per store |
-| A2 | **PostgreSQL enforces.** Full export of gov and bench; 20 roles; reads of every table, writes, role changes, functions and error messages | Visible rows equal the user's view export; 0 leaks in at least 500 attempts |
-| A3 | **No accidental full export.** No scope, both scopes, a broken, missing or stale access list, an unknown user | All refused; nothing written |
+| A1 | **A view holds nothing hidden.** All 20 synthetic users per store, rows made once per user and written to each system for 3 users | Row for row equal to a second filter that reads the store's raw files and shares no code with the exporter; 0 hidden ids, principals, titles or names when every byte of the export is searched for all of them. On fixture stores: hidden documents changed and everything rebuilt, and the view's rows stay the same |
+| A2 | **PostgreSQL enforces.** Full export of gov and bench; 20 roles; reads of every table, writes, role changes, functions and error messages | Visible rows equal the user's view export, apart from `export`, `identity` and the values that section 7 blanks in a view; 0 leaks of a hidden document in at least 500 attempts |
+| A3 | **No accidental export.** No scope; both scopes; an unknown user; a missing or broken access list, for both scopes; a stale one, for a view and for PostgreSQL; access files that do not match | All refused; nothing written |
 | D1 | **Damage is found.** One change per table and system (value, missing row, extra row), at least 40 per system | Every import refused, with nothing left |
 | D2 | **Interruption.** A stop at every write step of export and import | No unfinished export can be imported, and no store is left |
-| W1 | **Stuck repairs.** Both kinds, at least 10 cases each, on scratch stores | All withdrawn; base ids back; 0 content shown to a steward who may not see it |
+| W1 | **Stuck repairs.** Both kinds of section 5, at least 10 cases each, on scratch stores; and 10 hidden but not stuck | All stuck ones withdrawn and base ids back; the others refused as today; 0 content shown to a steward who may not see it |
 | R1 | **No change without export.** The 6A comparison against `main` | 0 differences in ids, bytes, tool results and prompts |
 | T1 | **Time.** Full export plus import of gov, each system, on 4 cores | At most 10 minutes |
 
 **What a failure means.** A system that fails E1, E2, A1 or D1 is not shipped, and the write-up says so.
 The roadmap's "at least four" is then not met. If A2 fails, full exports to PostgreSQL are refused.
 
-A1 excludes ids of the whole store, such as the units id, because a view must not pretend to be the
-store. In a view the `export` row leaves them out.
+A2 allows the values that a view blanks, because a row rule cannot hide one column. A reader of a full
+PostgreSQL export can therefore learn the tables id, a hash. It tells whether two exports were made from
+the same tables, and nothing about a hidden document's content.
 
 ## 10. Tests and where they run
 - DuckLake and Iceberg: in CI, on small fixture stores.
@@ -282,9 +321,19 @@ The others get one review together at the end.
 | P6 | The import checks every hash and leaves nothing on failure | A half-right store looks right | A slightly damaged export is of no use as it is |
 | P7 | Positions are kept by replacing U+0000 one for one in PostgreSQL | Real texts hold it, and every citation counts characters | Text in PostgreSQL differs in those places; the column says where |
 | P8 | Neo4j tests don't run in CI | A large download on every push | A fault there is found later |
-| P9 | A store with a tool catalog is refused | None of the three stores has one | Its owner can't export yet; adding a table is a minor version |
+| P9 | A store with a tool catalog or rule bindings is refused | None of the three stores has one, and leaving it out in silence would break "nothing lost" | Its owner can't export yet; adding a table is a minor version |
 | P10 | A steward sees ids of stuck repairs, though not their content | Someone must be able to remove them; orphans are shown that way already | A steward learns that a repair exists |
 | P11 | The export is a full copy each time | Updating in place needs deletes and history in four systems | Slow for large stores |
+| P12 | A full export carries the owner's access files, checked against the store's hashes | Without them the next sync changes who may see what | The owner must know where the files are, or give the option that leaves them out |
+| P13 | The build before repairs goes to separate `base_` tables | A marker column would make every plain query count twice | More tables to look at |
+| P14 | Nodes are kept by document, not merged | Needed for the round trip and for access | A query for a node's labels needs a join |
+| P15 | A full export to files accepts a stale access list | A backup must work when the sync does not | The copy names old access rights; its time is printed |
+| P16 | Search settings travel with the export | Without them the same store answers differently | None known |
+| P17 | "Stuck" means invisible even to a steward who sees all documents | One rule, and nothing changes for repairs that someone can already withdraw | A repair that no present steward may see needs the operator to name one who may |
+| P18 | A view blanks ids of the whole store | They change when hidden documents change | A view's units can't be checked by their `meta` hash |
+| P19 | Proposals and decisions are tables, not files | One copy only, and rejected ones are kept too | None known |
+| P20 | Pages, names and duplicates are exported, not made again on import | An old export must not depend on later code | A larger export |
+| P21 | A1 compares with a second, separate filter, not with a store built from fewer documents | Units and links are built across documents, so such a store differs for good reasons | The second filter could share a mistake; the search of every byte and the changed-documents test are there for that |
 
 ## 15. For the user to decide
 
