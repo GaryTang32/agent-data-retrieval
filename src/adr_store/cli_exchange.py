@@ -13,9 +13,12 @@ from adr_store.exchange.backend import SYSTEMS
 from adr_store.exchange.model import ExchangeError
 
 WHERE = ("a new directory, or an empty one (for ducklake and iceberg); the name of a new schema "
-         "(for postgres), in the database that the PG* variables of the environment name")
-NO_PROTECTION = ("An export leaves the access check of the store behind. Nothing in ducklake or "
-                 "iceberg protects it. Whoever can open it reads all of it. In postgres a full "
+         "(for postgres), in the database that the PG* variables of the environment name; the name "
+         "of a database without any node (for neo4j; the community edition has one, neo4j), on the "
+         "server of NEO4J_URI, with NEO4J_USERNAME and NEO4J_PASSWORD")
+NO_PROTECTION = ("An export leaves the access check of the store behind. Nothing in ducklake, "
+                 "iceberg or neo4j protects it. Whoever can open it reads all of it. In "
+                 "postgres a full "
                  "export has row rules: a login role reads only what the user may see to whom the "
                  "owner maps it. They do not hold for superusers, for the role that made the "
                  "export, for roles with BYPASSRLS, REPLICATION or access to the server's files, "
@@ -64,7 +67,8 @@ def register(subparsers) -> None:
     p.add_argument("--from", dest="from_", required=True, choices=SYSTEMS,
                    help="the system that holds the export")
     p.add_argument("--target", required=True, metavar="WHERE",
-                   help="where the export is now: a directory, or for postgres a schema")
+                   help="where the export is now: a directory, for postgres a schema, for "
+                        "neo4j a database")
     p.add_argument("--store", type=Path, required=True, metavar="NEW",
                    help="the new store directory")
     p.set_defaults(fn=_import)

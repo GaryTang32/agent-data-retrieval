@@ -52,11 +52,13 @@ packages = ["src/adr_eval", "src/adr_store"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-# realdata tests are opt-in: `pytest -m realdata` runs them (a later -m replaces this one)
-addopts = "-m 'not realdata'"
+# realdata and neo4j tests are opt-in: `pytest -m realdata` or `-m neo4j` runs them (a later -m
+# replaces this one)
+addopts = "-m 'not realdata and not neo4j'"
 markers = [
     "slow: downloads the embedding model",
     "realdata: reads the scratch stores under .cache/store-p2 (skipped when absent)",
+    "neo4j: needs a Neo4j server; run with -m neo4j",
 ]
 
 [tool.ruff]

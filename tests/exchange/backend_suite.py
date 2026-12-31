@@ -95,6 +95,11 @@ class BackendSuite:
 
     # -- what a backend's test file gives
 
+    @classmethod
+    def jobs_runner(cls, run: Callable[[list[dict]], list[tuple[int, str]]]) -> Callable:
+        """How the jobs of `in_processes` are run: as they are, several at once."""
+        return run
+
     @pytest.fixture(scope="class")
     @classmethod
     def target(cls) -> Callable[..., str]:
@@ -295,7 +300,7 @@ class BackendSuite:
                 assert all(lines), (tmp / "stderr").read_text()[-3000:]
                 out = {n: (code, said) for n, code, said in map(json.loads, lines)}
                 return [out[n] for n in range(len(jobs))]
-            yield run
+            yield cls.jobs_runner(run)
 
     @staticmethod
     def stops(steps: list[str], kill_at_each: bool = True) -> list[dict]:
