@@ -21,8 +21,16 @@ jobs:
       # the tests load DuckLake's extension and never download it
       - run: python -c "import duckdb; duckdb.connect().execute('INSTALL ducklake')"
       # the PostgreSQL export tests (D1, A2) run their own private server on a socket; they only
-      # need the binaries at /usr/lib/postgresql/16/bin, not the system cluster
-      - run: sudo apt-get update && sudo apt-get install -y postgresql-16
+      # need the version-16 binaries at /usr/lib/postgresql/16/bin, not the system cluster. The
+      # runner's default archive need not carry postgresql-16, so install it from the PGDG apt repo.
+      - run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
       - run: ruff check .
       - run: pytest -q -W error
         env:
