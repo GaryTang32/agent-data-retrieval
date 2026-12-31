@@ -209,8 +209,8 @@ def test_a_reference_in_rest_is_refused(rows):
     u, foreign, other = _card(rows)
     rest = json.loads(u["rest"])
 
-    def unasked(doc_id):
-        raise AssertionError("the text is read only when an id was found")
+    def unasked(doc_id, id_):
+        raise AssertionError("a document is read only when an id was found")
     no_foreign_ids(UNITS, u, unasked)
     own = {"own": [u["unit_id"], u["doc_id"], f"see {u['doc_id']}", "\x00" + "1" * 60]}
     no_foreign_ids(UNITS, u | {"rest": canon(rest | own)}, unasked)
@@ -218,22 +218,20 @@ def test_a_reference_in_rest_is_refused(rows):
     for bad in _bad(foreign, other):
         with pytest.raises(ExchangeError, match="^rest of the row .*another document or unit"):
             no_foreign_ids(UNITS, u | {"rest": canon(rest | {"more": bad})},
-                           lambda d: asked.append(d) or "another text")
+                           lambda d, _: asked.append(d))
     assert set(asked) == {u["doc_id"]}
     with pytest.raises(ExchangeError, match="^heading_path of the row"):
-        no_foreign_ids(UNITS, u | {"heading_path": canon([foreign])}, lambda d: "")
+        no_foreign_ids(UNITS, u | {"heading_path": canon([foreign])}, lambda *_: False)
 
 
 def test_an_id_that_the_document_quotes_may_stand_in_rest(rows):
-    """In whichever letters; the text is given in small ones."""
     u, foreign, other = _card(rows)
     for bad in _bad(foreign, other):
         text = " ".join(rows_module._texts({"more": bad})).lower()
         row = u | {"rest": canon({"more": bad})}
-        no_foreign_ids(UNITS, row, lambda d, text=text: f"it says {text}.")
+        no_foreign_ids(UNITS, row, lambda d, id_, text=text: d == u["doc_id"] and id_ in text)
         with pytest.raises(ExchangeError, match="does not say it"):
-            no_foreign_ids(UNITS, row, lambda d, text=text: text.replace("0", "x")
-                           .replace("1", "y").replace("a", "z"))
+            no_foreign_ids(UNITS, row, lambda d, id_, text=text: id_ not in text)
 
 
 def test_an_id_is_refused_whether_or_not_the_store_has_it(rows):
@@ -241,24 +239,28 @@ def test_an_id_is_refused_whether_or_not_the_store_has_it(rows):
     u, *_ = _card(rows)
     for bad in ("7" * 64, f"rule_card/33 CFR 1.1/{'7' * 12}/{'8' * 16}"):
         with pytest.raises(ExchangeError, match="does not say it"):
-            no_foreign_ids(UNITS, u | {"rest": canon({"more": bad})}, lambda d: "")
+            no_foreign_ids(UNITS, u | {"rest": canon({"more": bad})}, lambda *_: False)
 
 
 def test_the_id_of_an_entity_is_not_one_of_a_document(rows):
-    """It is the hash of a name. The columns that hold one are those that the contracts name."""
+    """It is the hash of a name. A contract with another column of hashes fails here: list the
+    column in `_ENTITY_IDS` if no text of a document can get into it, or give it a table."""
     contracts = load_contracts().values()
-    assert rows_module._ENTITY_IDS == {"entity_id"} | {c for t in contracts for c in t.entities}
-    assert all("entity_id" in {c.name for c in t.columns} for t in contracts if t.kind == "entity")
+    linked = {c for t in contracts for c in t.entities}
+    hashes = {c.name for t in contracts for c in t.columns if "SHA-256" in c.description}
+    assert rows_module._ENTITY_IDS == {"entity_id"} | linked == hashes
+    named = re.findall(r"`(\w+_id)`", no_foreign_ids.__doc__)
+    assert set(named) == rows_module._ENTITY_IDS
     table = TABLES["table_rows"]
     row = {"table": "t", "row_id": "r", "doc_id": "d" * 64}
-    no_foreign_ids(table, row | {"data": canon({"agency_id": "7" * 64, "n": 1})}, lambda d: "")
+    no_foreign_ids(table, row | {"data": canon({"agency_id": "7" * 64, "n": 1})}, lambda *_: False)
     for data in ({"agency_id": "see " + "7" * 64}, {"agency": "7" * 64}, {"agency_id": ["7" * 64]}):
         with pytest.raises(ExchangeError, match="^data of the row"):
-            no_foreign_ids(table, row | {"data": canon(data)}, lambda d: "")
+            no_foreign_ids(table, row | {"data": canon(data)}, lambda *_: False)
     with pytest.raises(ExchangeError, match="^rest of the row"):
         no_foreign_ids(TABLES["node_parts"], {
             "node_id": "n", "doc_id": "d" * 64, "labels": "[]", "unit_id": None, "names_doc": False,
-            "rest": canon({"agency_id": "7" * 64})}, lambda d: "")
+            "rest": canon({"agency_id": "7" * 64})}, lambda *_: False)
 
 
 def test_no_row_that_a_rule_shows_holds_a_foreign_id(rows):

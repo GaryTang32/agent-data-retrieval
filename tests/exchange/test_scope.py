@@ -743,6 +743,22 @@ def test_a_quoted_id_in_capitals_tells_nothing_either(tmp_path):
     assert a == b and any(id_ in r["data"] for r in a["table_rows"])
 
 
+def test_an_id_in_the_bytes_of_a_document_only_tells_nothing_either(tmp_path):
+    """The headings of the IRM are in its HTML and not in its text. A reader gets the bytes."""
+    id_, title = FR2[0].doc_id, b"Missing Refund Research"
+    chapter = irm(title, title + b" " + id_.encode())
+    assert id_ not in chapter[0].text and id_.encode() in chapter[1]
+    docs = [chapter if d is DOCS[2] else d for d in DOCS]
+    there = made(tmp_path / "a", docs)
+    gone = made(tmp_path / "b", [d for d in docs if d is not FR2])
+    a, b = view_rows(there, "user:globex-0"), view_rows(gone, "user:globex-0")
+    assert chapter[0].doc_id in ids_of(a) and FR2[0].doc_id not in ids_of(a)
+    assert any(id_ in r["heading_path"] for r in a["units"])
+    assert a == b
+    for path in (there, gone):
+        assert len(list(full_rows(path, None)["identity"]())) == 1
+
+
 def ids_of(rows: Rows) -> set[str]:
     return {r["doc_id"] for r in rows["documents"]}
 

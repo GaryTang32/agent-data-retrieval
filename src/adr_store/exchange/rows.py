@@ -81,8 +81,7 @@ Rows = Callable[[], Iterator[Row]]
 _DOC = re.compile(r"(?=([0-9a-f]{64}))")            # also inside a longer run of digits
 _UNIT_END = re.compile(r"/[0-9a-f]{12}/([0-9a-f]{16})(?![0-9a-f])")
 _HASH = re.compile(r"[0-9a-f]{64}")
-# Columns of the typed tables with the id of an entity: the hash of a name, in the same form as the
-# id of a document. No text of a document gets into them.
+# see `no_foreign_ids`; a test holds them to the contracts of the typed tables
 _ENTITY_IDS = frozenset({"entity_id", "agency_id", "author_id", "cfr_part_id", "docket_id",
                          "licence_id", "venue_id"})
 
@@ -123,12 +122,16 @@ def _texts(value: Any) -> Iterator[str]:
             yield from _texts(v)
 
 
-def no_foreign_ids(t: Table, row: Row, said: Callable[[str], str]) -> None:
+def no_foreign_ids(t: Table, row: Row, says: Callable[[str, str], bool]) -> None:
     """ExchangeError when a JSON column of `row` holds what has the form of the id of a document or
-    unit, alone or inside a longer text, and is neither the row's own nor stands in the text or
-    the address of a document of the row (`said`, in small letters; it is asked only when an id
-    was found). Whether the store has what the id names is no part of the question: a view would
-    tell it by a refusal."""
+    unit, alone or inside a longer text, and is neither the row's own nor said by a document of the
+    row (`says(doc_id, id)`, asked only when an id was found). Whether the store has what the id
+    names is no part of the question: a view would tell it by a refusal.
+
+    The id of an entity is the hash of a name and has the form of a document's id. It may stand in
+    `data` of `table_rows`, as the whole value of the columns `entity_id`, `agency_id`,
+    `author_id`, `cfr_part_id`, `docket_id`, `licence_id` and `venue_id`; no text of a document
+    gets into them."""
     for c in t.columns:
         text = row[c.name] if c.type == "json" else None
         if text is None or not (_DOC.search(text) or _UNIT_END.search(text)):
@@ -139,7 +142,7 @@ def no_foreign_ids(t: Table, row: Row, said: Callable[[str], str]) -> None:
                      or not isinstance(v, str) or not _HASH.fullmatch(v)}
         docs = [row[d] for d in t.docs]
         for found in _ids(value, docs, row.get("unit_id")):
-            if not any(found in said(d) for d in docs):
+            if not any(says(d, found) for d in docs):
                 what = ", ".join(f"{k} {str(row[k])[:80]!r}" for k in (
                     "table", "row_id", "unit_id", "node_id", "element_id", "doc_id") if row.get(k))
                 raise ExchangeError(
@@ -192,13 +195,16 @@ class _Reader:
     def docs(self) -> frozenset[str]:
         return frozenset(self.p.store.doc_ids())
 
-    def said(self, doc_id: str) -> str:
-        """The text and the address of a document in small letters, as some builders write what they
-        take from it. The last is kept: its rows follow each other."""
+    def says(self, doc_id: str, id_: str) -> bool:
+        """Whether the id stands in the document: in its text, its address or, last, its bytes,
+        which have what the text leaves out (the headings of an HTML page). In small letters, as
+        some builders write what they take from it. The last text is kept: the rows of a document
+        follow each other."""
         if self._said is None or self._said[0] != doc_id:
             store = self.p.store
             self._said = (doc_id, f"{store.text(doc_id)}\n{store.source(doc_id).uri}".lower())
-        return self._said[1]
+        return id_ in self._said[1] or id_.encode() in (
+            self.p.path / document_files(doc_id)[0]).read_bytes().lower()
 
     def has(self, doc_id: str) -> bool:
         """Whether the document's records become rows."""
@@ -673,7 +679,7 @@ def rows_of(p: Parts, access: AccessFiles | None, settings: str | None,
             if cut is not None:
                 rows = filter(partial(cut.keep, table), rows)
             yield from seen.watch(table, rows if table.rule == "owner" else _without_ids(
-                table, rows, t.r.said))
+                table, rows, t.r.says))
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError) as e:
             raise ExchangeError(f"{name}: the store holds a record that the exchange format cannot "
                                 f"hold ({type(e).__name__}: {str(e)[:200]})") from e
@@ -694,7 +700,8 @@ def rows_of(p: Parts, access: AccessFiles | None, settings: str | None,
     return out | {"identity": identity}
 
 
-def _without_ids(t: Table, rows: Iterable[Row], said: Callable[[str], str]) -> Iterator[Row]:
+def _without_ids(t: Table, rows: Iterable[Row], says: Callable[[str, str], bool]
+                 ) -> Iterator[Row]:
     for row in rows:
-        no_foreign_ids(t, row, said)
+        no_foreign_ids(t, row, says)
         yield row
