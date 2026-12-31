@@ -1,8 +1,8 @@
 # Phase 6B: Export and Import — Design
 
 Date: 2026-12-31
-Status: **draft for the user's approval; nothing is built.** Written by the assistant after the user
-said "dive in your plan". Every choice the user did not make is a ruling in section 14, with its
+Status: approved by the user on 2026-12-31, with full copies to unprotected files (section 7) as
+written. Nothing is built yet. Written by the assistant after the user said "dive in your plan". Every choice the user did not make is a ruling in section 14, with its
 reason and what it costs if it is wrong. P12–P21 follow a builder check of the same day against the
 code and the stores, and are reflected in the sections they touch.
 Sources: the Phase 6 design (`2026-12-28-phase6-design.md`, section 16), the Phase 6 row of
@@ -123,8 +123,8 @@ back into a store. Each system has a small writer and reader for rows and nothin
 | `node_parts` | node and document that mentions it | `node_id`, `doc_id`, labels, attributes |
 | `edges` | dated relation | ids, predicate, valid and recorded intervals |
 | `edge_sources`, `node_sources` | quoted span | id, `doc_id`, start, end |
-| `pages` | claim on a page of the graph | page, position, text, `doc_id`, start, end |
-| `names`, `duplicates` | name in the graph's lexicon, near-duplicate passage | full exports only |
+| `pages`, `names`, `duplicates` | claim on a page of the graph, name in its lexicon, near-duplicate passage | full exports only |
+| `positions`, `unit_private` | place in a stored order; values of a unit that name the whole store | full exports only |
 | `proposals` | repair ever proposed | id, kind, target, change, evidence, reason, whether it is in force; full exports only |
 | `decision_log` | decision | proposal, action, steward, note, time; full exports only |
 | `base_…` | as the table of that name, for the build before repairs | full exports only |
@@ -199,7 +199,7 @@ default, and a call without one is refused.
 
 - **`--as USER`, a view export.** Only what this user may see now, by the same code that answers their
   tool calls. Access rows show only principals the user holds, so names of other groups stay hidden. No
-  members, repairs, names, duplicates, base tables or store files. A link to something hidden is left
+  members, repairs, pages, names, duplicates, base tables or store files. A link to something hidden is left
   out, as the tools leave it out. Ids of the whole store are blanked wherever a record holds them: 662
   gov units name the tables build, and their `meta` hash is made with it, so both are empty in a view
   (P18). It is refused when the access list is missing, damaged or stale, like any call. It cannot be
@@ -232,9 +232,14 @@ adr curate list --stuck
 
 - `WHERE` is a new directory for DuckLake and Iceberg, a schema name for PostgreSQL, and a database
   name for Neo4j. A target that exists and holds anything is refused; nothing is ever overwritten.
-- A stopped export must not look finished. DuckLake and Iceberg are written beside the target and
-  renamed. PostgreSQL is one transaction. Neo4j is written in batches and `complete` is set last; the
-  next export there is refused until the owner clears it.
+- A stopped export must not look finished. PostgreSQL is one transaction. The other three are written in
+  place and `complete` is set last. After an error the command removes what it wrote. After a kill the
+  rest stays, can't be imported, and the next export there is refused until the owner clears it.
+- **A moved copy stays importable.** DuckLake and Iceberg note full paths inside their files, so a copy
+  in another place can't be opened the usual way (tried on 2026-12-31, after the approval; the first
+  text here planned a rename, which would have broken them). `adr import` is told where the copy is now
+  and reads it. Another program must be told too: DuckLake has an option for it, Iceberg has none, so
+  an Iceberg export is for use where it was written.
 - While exporting, the store's ids are read once and checked again at the end. If the store moved, the
   export starts over once, then stops with an error.
 - Both commands print the ids, the rows per table and `exchange_id`.
@@ -337,6 +342,5 @@ The others get one review together at the end.
 
 ## 15. For the user to decide
 
-Nothing blocks the build once this design is approved. One thing is worth a look: section 7. If a full
-export to files that anyone can read should not exist at all, say so. Then only PostgreSQL would take
-full exports, and moving a store between machines would need a different way.
+Nothing is open. The one question was whether a full export to files that anyone can read should exist
+(section 7). The user approved it as written on 2026-12-31.
