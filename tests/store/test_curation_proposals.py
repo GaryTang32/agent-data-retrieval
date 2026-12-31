@@ -5,6 +5,7 @@ import hashlib
 import json
 import multiprocessing
 import re
+import shutil
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -1290,7 +1291,7 @@ def test_a_finding_of_a_superseded_document_can_be_waived(path):
     assert propose(path, caller_of(path, ANN), waiver(f)) == cm.proposal_id(waiver(f))
 
 
-# -- repairs that nobody can see any more ----------------------------------------------------------
+# -- stuck repairs ---------------------------------------------------------------------------------
 
 def of_waiver(path: Path, quoted: bool) -> tuple[cm.Finding, list]:
     """Tables in use in which two documents have different values for one draw, or, unless `quoted`,
@@ -1495,16 +1496,70 @@ def test_damage_makes_no_waiver_stuck(damage, store_copy, capsys):
         assert asks(who) == (2, "", f"error: {cv.UNTOLD}\n")
 
 
-def test_a_damaged_text_makes_no_waiver_stuck_and_is_not_named(store_copy, capsys):
+@pytest.fixture
+def damaged_text(store_copy) -> tuple[Path, Path, cm.Proposal]:
+    """(A store with an approved waiver, the same without it, the waiver.) In both the text is
+    damaged that only the check of the waiver reads, of a document that `LIMITED` does not see."""
     path = store_copy("drawbridge")
     f, _ = of_waiver(path, True)
-    p = waiver(f, STEWARD)
+    empty, p = cf.scratch_copy(path, path.with_name("empty")), waiver(f, STEWARD)
     cx.decided(path, cm.DecisionSet(format_version="0.1", proposals=[p]), "approve")
     hidden = next(s.doc_id for s in f.evidence if s.doc_id not in caller_of(path, LIMITED).docs)
-    _spoil(next((path / "text").rglob(f"{hidden}*")))
+    for store_ in (path, empty):
+        _spoil(next((store_ / "text").rglob(f"{hidden}*")))
+    return path, empty, p
+
+
+def lists_of_stuck(capsys, path: Path) -> list[tuple[int, str, str]]:
+    return [curate(capsys, path, "list", "--stuck", *more, "--as", who)
+            for who in (STEWARD, LIMITED) for more in ((), ("--json",))]
+
+
+def test_a_damaged_text_makes_no_waiver_stuck_and_tells_of_none(damaged_text, capsys):
+    path, empty, p = damaged_text
+    assert lists_of_stuck(capsys, path) == lists_of_stuck(capsys, empty) == [
+        (0, "", ""), (0, "[]\n", "")] * 2
+    for who in (STEWARD, LIMITED):
+        refused_as_unknown(path, who, cm.proposal_id(p))
+
+
+def test_a_repair_that_is_stuck_for_certain_does_not_wait_for_another(damaged_text, capsys):
+    """The one that cannot be judged is not listed, always the same way, and not withdrawn."""
+    path, empty, p = damaged_text
+    gone = cx.end_set("0" * 64)
+    pid = cm.proposal_id(gone.proposals[0])
+    for store_ in (path, empty):
+        cx.decided(store_, gone, "approve")
+    assert stuck(path) == [Stuck(pid, "set_end", "document gone")]
+    said = lists_of_stuck(capsys, path)
+    assert said == lists_of_stuck(capsys, empty) and said[0] == (
+        0, f"{pid}  set_end  document gone\n", "")
     refused_as_unknown(path, LIMITED, cm.proposal_id(p))
-    code, out, err = curate(capsys, path, "list", "--stuck", "--as", LIMITED)
-    assert (code, out, err) == (2, "", f"error: {cv.UNTOLD}\n")
+    withdraw(path, pid, LIMITED)
+    assert stuck(path) == [] and statuses(path) == {pid: "withdrawn", cm.proposal_id(p): "approved"}
+
+
+def test_the_help_says_always_that_some_waivers_are_not_listed(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["curate", "list", "--help"])
+    assert "a waiver whose finding cannot be looked up now is not listed" in " ".join(
+        capsys.readouterr().out.split())
+
+
+def test_a_waiver_of_tables_that_are_gone_is_not_listed(gov_store_copy, capsys):
+    """The units were built without tables too, so nothing else misses them."""
+    path = gov_store_copy
+    shutil.rmtree(path / "tables")
+    (path / "units" / "HEAD").unlink()
+    uf.promote_units(path)
+    sync(path)
+    set_stewards(path, STEWARD, LIMITED)
+    without = lists_of_stuck(capsys, path)
+    p = proposal("waive", {"finding_id": "0" * 64, "check": "value_conflict"},
+                 {"reason": "accepted"})
+    cx.decided(path, cm.DecisionSet(format_version="0.1", proposals=[p]), "approve")
+    assert lists_of_stuck(capsys, path) == without and without[0] == (0, "", "")
+    refused_as_unknown(path, STEWARD, cm.proposal_id(p))
 
 
 def test_nothing_is_stuck_until_tables_and_units_are_of_the_snapshot(stuck_waiver):
@@ -1546,19 +1601,20 @@ def test_units_that_stand_in_for_damaged_ones_tell_nothing_stuck(valid, path):
     ("open_ended", {"envelopes": {}}), ("stale_golden", {"golden_missing": True}),
     ("stale_golden", {"golden_error": "gov.jsonl:1: not a golden item"}), ("open_ended", None),
     ("stale_golden", None)])
-def test_a_check_without_what_it_reads_does_not_say_that_a_finding_is_gone(check, lacks, path,
-                                                                           monkeypatch):
+def test_a_check_without_what_it_reads_does_not_say_that_a_finding_is_gone(
+        check, lacks, path, monkeypatch, capsys):
     p = proposal("waive", {"finding_id": "0" * 64, "check": check}, {"reason": "accepted"})
-    cx.decided(path, cm.DecisionSet(format_version="0.1", proposals=[p]), "approve")
     real = cv.load_audit_ctx
     sound = {"golden_missing": False, "golden_error": None}
     monkeypatch.setattr(cv, "load_audit_ctx", lambda *a, **kw: replace(
         real(*a, **kw), **sound | (lacks or {})))
+    set_stewards(path, STEWARD, LIMITED)
+    without = lists_of_stuck(capsys, path)
+    cx.decided(path, cm.DecisionSet(format_version="0.1", proposals=[p]), "approve")
     if lacks is None:
         assert stuck(path) == [Stuck(cm.proposal_id(p), "waive", "finding gone")]
         return
-    with pytest.raises(StoreError, match="cannot be told now"):
-        stuck(path)
+    assert lists_of_stuck(capsys, path) == without and without[0] == (0, "", "")
     refused_as_unknown(path, STEWARD, cm.proposal_id(p))
 
 

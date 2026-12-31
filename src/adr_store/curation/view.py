@@ -11,10 +11,12 @@ proposal is visible to who sees its target and all its evidence. What it says st
 - A waiver may be about a document that it does not quote; `waivers.py` says who then sees it. One
   of a check of `STEWARD_ONLY` is visible to stewards only.
 
-**An approved proposal can come to be visible to nobody** but the operator, who does not decide: its
-document left the store, or the finding is gone while which it was shown. `stuck` finds these, by
-one rule whoever asks, so that a steward can withdraw them (`decide`). It tells no more of them than
-an id, a kind and a reason, and nothing at all when the store does not say for certain."""
+**An approved proposal can come to be stuck**: a steward who may see every document would not see
+it, since its document left the store, or the finding is gone while which it was shown. `stuck`
+finds these, by one rule whoever asks, so that a steward can withdraw them (`decide`). It tells no
+more of them than an id, a kind and a reason, and only of those that are stuck for certain. Nearly
+all are visible to nobody but the operator, who does not decide. The exception is a waiver without a
+quote of a `stale_golden` finding that is there only for who lacks a document: they still see it."""
 
 from __future__ import annotations
 
@@ -194,11 +196,11 @@ class View:
         return "finding gone" if found is None else None
 
 
-# -- what nobody can see any more ------------------------------------------------------------------
+# -- approved, and not visible with every document -----------------------------------------------
 
 @dataclass(frozen=True)
 class Stuck:
-    """An approved proposal that no steward can see, whatever documents they may see."""
+    """An approved proposal that a steward who may see every document would not see."""
 
     pid: str
     kind: Kind
@@ -209,19 +211,24 @@ def stuck(store_path: Path) -> list[Stuck]:
     """The approved proposals that would not be shown even to a steward who may see every document
     of the store, by id. It does not depend on who asks, who must be a steward.
 
-    StoreError when the store does not say for certain (`_Whole`). The message is `UNTOLD` whatever
-    the fault, since the fault can name a document that the asker does not see; `__cause__` has
-    it."""
+    StoreError when what is read for every proposal (`_Whole`, the log, the files) is damaged,
+    whatever is approved. The message is `UNTOLD` whatever the fault, since the fault can name a
+    document that the asker does not see; `__cause__` has it. A waiver whose own finding cannot be
+    looked up is not known to be stuck. It is left out without a word: a refusal would tell that
+    there is one, and keep those that are stuck for certain from being withdrawn."""
     from adr_store.curation.proposals import all_entries  # it imports this module
 
     try:
         view = _Whole(Path(store_path))
-        found = [(e, view.gone(e.proposal)) for e in all_entries(view.path)
-                 if e.status == "approved"]
+        approved = [e for e in all_entries(view.path) if e.status == "approved"]
     except DAMAGED as e:
         raise StoreError(UNTOLD) from e
-    return sorted((Stuck(e.pid, e.proposal.kind, why) for e, why in found if why is not None),
-                  key=lambda s: s.pid)
+    out = []
+    for e in approved:
+        with suppress(*DAMAGED):
+            if (why := view.gone(e.proposal)) is not None:
+                out.append(Stuck(e.pid, e.proposal.kind, why))
+    return sorted(out, key=lambda s: s.pid)
 
 
 class _Whole(View):

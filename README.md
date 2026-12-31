@@ -430,16 +430,19 @@ adr curate withdraw --store <store> --as user:maria <id> --note "<why>"
 adr curate apply --store <store> --as user:maria <gold>
 ```
 
-A repair can be **stuck**: it is approved, and no steward sees it any more, since its document left
-the store or the finding that it waived is gone. This lists the full id, the kind and the reason of
-each, and nothing else; `withdraw` takes such a repair by its full id only:
+A repair can be **stuck**: it is approved, and a steward who may see every document would not see
+it, since its document left the store or the finding that it waived is gone. This lists the full id,
+the kind and the reason of each, and nothing else; `withdraw` takes such a repair by its full id
+only:
 
 ```bash
 adr curate list --store <store> --as user:maria --stuck
 ```
 
 The list is refused while units or tables are missing, damaged or from before the last ingest, since
-a finding can then only look gone. `adr audit` says what to repair first.
+a finding can then only look gone. `adr audit` says what to repair first. A waiver whose finding
+cannot be looked up now, for example because a text or the golden file cannot be read, is not
+listed, and the list never says that there is one.
 
 A decision to reject or withdraw is final for that proposal: to change your mind, propose the
 repair again. If a command says that a move is pending, the next `adr curate apply` finishes it.

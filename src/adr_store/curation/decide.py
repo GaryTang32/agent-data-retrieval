@@ -11,8 +11,9 @@ takes too. It is not the lock of `state.move`: a decision moves no HEAD, and an 
 units, so a joint move would wait for it, and a decision for an apply that held the other lock.
 
 A steward decides on what they see: the role widens no access (§9). One thing they can do unseen:
-withdraw, by its full id, an approved proposal that no steward can see any more (`view.stuck`). For
-any other proposal that they do not see, the words are those for an id that does not exist."""
+withdraw, by its full id, an approved proposal that a steward who may see every document would not
+see (`view.stuck`). For any other proposal that they do not see, the words are those for an id that
+does not exist."""
 
 from __future__ import annotations
 

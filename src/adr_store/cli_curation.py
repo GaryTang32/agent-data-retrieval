@@ -204,10 +204,11 @@ def _register_curate(subparsers) -> None:
     which = p.add_mutually_exclusive_group()
     which.add_argument("--status", default=None, choices=get_args(Status), help="only these")
     which.add_argument("--stuck", action="store_true",
-                       help="list instead, for a steward, the approved proposals that no steward "
-                            "can see any more, since their document left the store or their "
-                            "finding is gone: the full id, by which `adr curate withdraw` takes "
-                            "them, the kind and the reason, and nothing else")
+                       help="list instead, for a steward, the approved proposals that a steward "
+                            "who may see every document would not see, since their document left "
+                            "the store or their finding is gone: the full id, by which `adr "
+                            "curate withdraw` takes them, the kind and the reason, and nothing "
+                            "else; a waiver whose finding cannot be looked up now is not listed")
     p.add_argument("--json", action="store_true", help="print them as JSON")
     p = command("show", _show, "show a proposal: what it changes, its quotes and its decisions")
     p.description += (". Long lines are broken to fit the terminal: `adr curate list --json` gives "
