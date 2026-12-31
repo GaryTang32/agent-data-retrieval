@@ -16,7 +16,11 @@ the id of a document or unit that is not the row's own (plan ruling M5). A row r
 part of a column, so such a reference needs a table. Tables that only the owner reads are left out.
 
 The `identity` row holds the id of all the other rows. Its function reads the tables that were not
-read to their end before it, so a writer gives it last."""
+read to their end before it, so a writer gives it last.
+
+**A view** (`scope.py`) is read with a `Cut`. No record of a document that it leaves out is made
+into rows, so what such a record holds cannot stop the view; damage of a file that it shares with
+others can. That each file comes back is not asked of a view, which has no way back."""
 
 from __future__ import annotations
 
@@ -28,10 +32,11 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from functools import cached_property, partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel
 
+from adr_store.acl import AclSnapshot
 from adr_store.applicability import Applicability
 from adr_store.curation.gaps import _records as read_gaps
 from adr_store.curation.gaps import gaps_path
@@ -57,6 +62,7 @@ from adr_store.exchange.model import (
     Digests,
     ExchangeError,
     Row,
+    Table,
     canon,
     id_of,
     row_digest,
@@ -84,6 +90,20 @@ class AccessFiles:
 
     directory: bytes
     policy: bytes
+
+
+class Cut(Protocol):
+    """What a view leaves out (`scope.py` has the rules)."""
+
+    @property
+    def docs(self) -> frozenset[str]:
+        """The documents whose records are read into rows."""
+
+    def graph(self, g: Graph) -> Graph:
+        """The graph with what the view has of it."""
+
+    def keep(self, t: Table, row: Row) -> bool:
+        """Whether the view has the row."""
 
 
 # -- the check of M5 -------------------------------------------------------------------------------
@@ -153,15 +173,20 @@ class _Units:
 class _Reader:
     """The records of a store, with the last units build and the last graph kept."""
 
-    def __init__(self, p: Parts):
-        self.p = p
+    def __init__(self, p: Parts, cut: Cut | None):
+        self.p, self.cut = p, cut
         self._units: tuple[str, _Units] | None = None
         self._unit_docs: dict[str, Mapping[str, str]] = {}      # by base; small, so both are kept
         self._graph: tuple[str, Graph] | None = None
 
     @cached_property
     def docs(self) -> frozenset[str]:
+        """Every document of the store: ids are looked for among them, hidden or not."""
         return frozenset(self.p.store.doc_ids())
+
+    def has(self, doc_id: str) -> bool:
+        """Whether the document's records become rows."""
+        return self.cut is None or doc_id in self.cut.docs
 
     @cached_property
     def _by16(self) -> dict[str, list[str]]:
@@ -217,6 +242,9 @@ class _Reader:
         def joined(records: list[dict], type_: str) -> Iterator[bytes]:
             for n, u in enumerate(records):
                 records[n] = None       # the rows take its place in memory
+                if not self.has(u["doc_id"]):
+                    yield line(u)
+                    continue
                 x, data = _split_unit(type_, u, doc_of)
                 split.append(x)
                 yield data
@@ -247,7 +275,8 @@ class _Reader:
             return None
         if self._graph is None or self._graph[0] != id_:
             self._graph = None
-            self._graph = (id_, load_graph(self.p.path, id_, history=True))
+            g = load_graph(self.p.path, id_, history=True)
+            self._graph = (id_, g if self.cut is None else self.cut.graph(g))
         return self._graph[1]
 
 
@@ -282,13 +311,18 @@ def _same_bytes(what: str, joined: Iterable[bytes], stored: str) -> None:
 class _Tables:
     """A generator per table; `base` is `base_` for the build before the decisions."""
 
-    def __init__(self, p: Parts, access: AccessFiles | None, settings: str | None):
-        self.p, self.r, self.files, self.settings = p, _Reader(p), access, settings
+    def __init__(self, p: Parts, access: AccessFiles | None, settings: str | None,
+                 cut: Cut | None):
+        self.p, self.r, self.files, self.settings = p, _Reader(p, cut), access, settings
+        self.cut = cut
 
     # -- documents
 
+    def _doc_ids(self) -> list[str]:
+        return [d for d in self.p.store.doc_ids() if self.r.has(d)]
+
     def documents(self) -> Iterator[Row]:
-        for doc_id in self.p.store.doc_ids():
+        for doc_id in self._doc_ids():
             blob, text, _ = (self.p.path / f for f in document_files(doc_id))
             raw = blob.read_bytes()
             if sha256(raw) != doc_id:
@@ -306,7 +340,7 @@ class _Tables:
         return json.loads((self.p.path / document_files(doc_id)[2]).read_bytes())
 
     def elements(self) -> Iterator[Row]:
-        for doc_id in self.p.store.doc_ids():
+        for doc_id in self._doc_ids():
             data = (self.p.path / document_files(doc_id)[2]).read_bytes()
             record = self._record(doc_id)
             elements = [codec.split_element(e) for e in record["elements"]]
@@ -322,8 +356,9 @@ class _Tables:
 
     def validity(self, base: str = "") -> Iterator[Row]:
         o: Applicability | None = self.p.base_overlay if base else self.p.overlay
-        for _, e in sorted(o.records.items()) if o is not None else ():
-            yield codec.split_envelope(e.model_dump(mode="json"))
+        for doc_id, e in sorted(o.records.items()) if o is not None else ():
+            if self.r.has(doc_id):
+                yield codec.split_envelope(e.model_dump(mode="json"))
 
     # -- access
 
@@ -341,7 +376,9 @@ class _Tables:
         """(table, place, record) of every row of the typed tables."""
         for t in self.p.tables.tables if self.p.tables is not None else ():
             for n, x in enumerate(_read_table(self.p.path, self.p.snapshot, t).splitlines()):
-                yield t.table, n, json.loads(x)
+                record = json.loads(x)
+                if self.r.has(record["doc_id"]):
+                    yield t.table, n, record
 
     def _split_rows(self, check: bool = False) -> Iterator[tuple[int, Row, list[Row]]]:
         """`check`: that each row comes back; once is enough, and `table_rows` asks it."""
@@ -391,7 +428,8 @@ class _Tables:
 
     def nodes(self, base: str = "") -> Iterator[Row]:
         if (g := self.r.graph(base)) is not None:
-            self._check_graph(g, base)
+            if self.cut is None:
+                self._check_graph(g, base)
             yield from ({"node_id": i, "kind": n.kind} for i, n in sorted(g.nodes.items()))
 
     def _split_nodes(self, base: str) -> Iterator[tuple[Row, list[Row]]]:
@@ -532,12 +570,16 @@ class _Tables:
 
     def export(self) -> Iterator[Row]:
         """The backend that writes it says whether it enforces access, and that it is complete."""
-        yield {"format_version": EXCHANGE_VERSION, "scope": "full", "corpus": self.p.corpus,
+        yield {"format_version": EXCHANGE_VERSION,
+               "scope": "full" if self.cut is None else "view", "corpus": self.p.corpus,
                "acl_synced_at": self.p.acl.model_dump(mode="json")["synced_at"],
                "access_enforced": False, "complete": False}
 
     def identity(self) -> Row:
-        """The row without what is made from all rows."""
+        """The row without what is made from all rows. A view has nothing else: each of the others
+        names a state of the whole store."""
+        if self.cut is not None:
+            return dict.fromkeys(c.name for c in TABLES["identity"].columns)
         p = self.p
         base = p.base
         return {
@@ -575,16 +617,26 @@ def full_rows(store_path: Path, access: AccessFiles | None) -> dict[str, Rows]:
     return rows_of(parts(store_path), access, search_settings(store_path))
 
 
+def check_access(files: AccessFiles, access: AclSnapshot,
+                 names: tuple[str, str] = ("directory", "policy")) -> None:
+    """ExchangeError unless the access list was made from these files. `names` are for the
+    message."""
+    for name, data, want in ((names[0], files.directory, access.directory_sha256),
+                             (names[1], files.policy, access.policy_sha256)):
+        if sha256(data) != want:
+            raise ExchangeError(f"the access {name} given is not the file that the access list in "
+                                f"use was made from")
+
+
 def rows_of(p: Parts, access: AccessFiles | None, settings: str | None,
-            seen: Digests | None = None) -> dict[str, Rows]:
-    """`full_rows` of a store whose parts are known. `seen` gets the digests of the rows read."""
+            seen: Digests | None = None, cut: Cut | None = None) -> dict[str, Rows]:
+    """`full_rows` of a store whose parts are known. `seen` gets the digests of the rows read. With
+    `cut` the rows of a view, without the tables that only the owner reads but `identity`."""
     if access is not None:
-        for what, data, want in (("directory", access.directory, p.acl.directory_sha256),
-                                 ("policy", access.policy, p.acl.policy_sha256)):
-            if sha256(data) != want:
-                raise ExchangeError(f"the access {what} given is not the file that the access list "
-                                    f"in use was made from")
-    t, seen = _Tables(p, access, settings), seen or Digests()
+        check_access(access, p.acl)
+    t, seen = _Tables(p, access, settings, cut), seen or Digests()
+    names = [n for n, table in TABLES.items()
+             if n != "identity" and (cut is None or table.rule != "owner")]
 
     def checked(name: str) -> Iterator[Row]:
         table = TABLES[name]
@@ -592,23 +644,25 @@ def rows_of(p: Parts, access: AccessFiles | None, settings: str | None,
         make = getattr(t, name.removeprefix(BASE))
         try:
             rows = make(base) if base else make()
+            if cut is not None:
+                rows = filter(partial(cut.keep, table), rows)
             yield from seen.watch(table, rows if table.rule == "owner" else _without_ids(t, rows))
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError) as e:
             raise ExchangeError(f"{name}: the store holds a record that the exchange format cannot "
                                 f"hold ({type(e).__name__}: {str(e)[:200]})") from e
 
-    out: dict[str, Rows] = {name: partial(checked, name) for name in TABLES if name != "identity"}
+    out: dict[str, Rows] = {name: partial(checked, name) for name in names}
 
     def identity() -> Iterator[Row]:
-        for name in TABLES:
-            if name != "identity" and name not in seen.done:
+        for name in names:
+            if name not in seen.done:
                 for _ in out[name]():
                     pass
         table, row = TABLES["identity"], t.identity()
         # its digest leaves out the two values that are made from the digests
         tables = table_digests(seen.done | {"identity": [row_digest(table, row)]})
         yield from seen.watch(table, [row | {
-            "exchange_id": id_of(tables), "tables": canon(tables)}])
+            "exchange_id": id_of(tables), "tables": canon(tables) if cut is None else None}])
 
     return out | {"identity": identity}
 
