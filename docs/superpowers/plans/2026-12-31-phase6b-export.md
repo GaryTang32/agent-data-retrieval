@@ -97,7 +97,7 @@ visible); `edge` (all its source documents and both end nodes are visible); `own
 | `units` | `unit_id` | doc |
 | `unit_sources` | `unit_id`, `item` | doc |
 | `unit_links` | `link_id` (SHA-256 of from, relation, ref, to, span, count of equal ones before it) | docs (`from_doc`, `to_doc`) |
-| `unit_private` | `unit_id` | owner |
+| `unit_private`, `validity_private` | `unit_id`; `doc_id` | owner |
 | `nodes` | `node_id` | node |
 | `node_parts`, `node_sources` | `node_id`, `doc_id`(, `item`) | doc |
 | `edges` | `edge_id`, `recorded_from` | edge |
