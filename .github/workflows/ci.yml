@@ -20,6 +20,9 @@ jobs:
       - run: pip install -e '.[dev,mcp,graph,export]'
       # the tests load DuckLake's extension and never download it
       - run: python -c "import duckdb; duckdb.connect().execute('INSTALL ducklake')"
+      # the PostgreSQL export tests (D1, A2) run their own private server on a socket; they only
+      # need the binaries at /usr/lib/postgresql/16/bin, not the system cluster
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-16
       - run: ruff check .
       - run: pytest -q -W error
         env:
