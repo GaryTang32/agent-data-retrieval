@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from adr_eval.phase6b import Measured, ProbeError
+from adr_eval.phase6b import ARTIFACT_NOTE, Measured, ProbeError
 from adr_eval.probes import exchange_filter as ef
 from adr_eval.probes import exchange_leaks as el
 from adr_eval.probes import exchange_queries as eq
@@ -411,6 +411,9 @@ def _a2(m: Measured, store: Path, use: list[str], work: Path, seed: int) -> None
             hidden_leaks += 1
             m.fail(f"A2 hidden doc leak {u}")
     planted = _a2_planted(store, schema, users, clock)
+    # the probe measures row-equality live; the >=500-attempt planner side-channel clause of the A2
+    # bar is covered by a dedicated test, which the note scopes
+    m.note = ARTIFACT_NOTE["A2"]
     m.counts["systems"] = {"postgres": {
         "roles": len(users), "rows_differ": rows_differ, "hidden_leaks": hidden_leaks,
         "planted_caught": planted}}
@@ -586,6 +589,7 @@ def _d1(m: Measured, store: Path, use: list[str], work: Path, seed: int) -> None
     full = _full(store, access)
     changes = [(t, KINDS[n % 3]) for n, t in enumerate(TABLES)]
     targets = _Targets(work)
+    m.note = ARTIFACT_NOTE["D1"]     # the real-store rows cover less than the full bar; scope it
     m.counts["systems"] = {}
     for b in use:
         base = targets.place(b, "d1")
@@ -652,6 +656,7 @@ def _pg_clone_schema(src: str, dst: str) -> None:
 def _d2(m: Measured, store: Path, use: list[str], work: Path, seed: int) -> None:
     access = _access(store)
     clock = _clock(store)
+    m.note = ARTIFACT_NOTE["D2"]     # the real-store rows cover less than the full bar; scope it
     m.counts["systems"] = {}
     for b in use:
         try:
@@ -1039,7 +1044,8 @@ def _stuck_cases(m: Measured, store: Path, work: Path, seed: int) -> None:
         shutil.rmtree(path, ignore_errors=True)
     m.counts |= {
         "stuck": stuck_seen, "stuck_withdrawn": withdrawn, "hidden_not_stuck": hidden_not_stuck,
-        "others_refused": others_refused, "content_shown": content_shown, "base_ids_back": True,
+        "others_refused": others_refused, "content_shown": content_shown,
+        "base_ids_back": "covered by: tests/store/test_curation_apply.py",
         "document_gone": "covered by tests/store/test_curation_apply.py::"
                          "test_a_repair_whose_document_left_the_store_is_stuck_and_can_be_withdrawn"}
     m.cannot("the document-gone kind and the base-id restoration are measured by Task 1's "

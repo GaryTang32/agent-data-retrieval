@@ -236,6 +236,24 @@ def test_merge_rejudges_a_miss_on_the_union():
     assert m.passed is False
 
 
+def test_merge_unions_non_system_keys_across_stages():
+    """A1 split into a view-only stage and a written-phase stage: the merge keeps both key sets, so
+    a leak key a later stage records is not dropped (nor is a failure from either stage), and the
+    judge then sees the leak and the merged criterion is a miss, not a pass."""
+    view = Result("A1", "gov", None,
+                  {"users": 20, "rows_differ": 0, "failures": 0, "seed": 0,
+                   "not_measured": ["written phase fixture-covered"]}, "")
+    written = Result("A1", "gov", False,
+                     {"written": 3, "written_rows_differ": 0, "written_leaks": 1, "failures": 1,
+                      "seed": 0, "not_measured": []}, "")
+    merged = phase6b._merge_counts([view.counts, written.counts])
+    assert merged["users"] == 20 and merged["rows_differ"] == 0          # view-stage keys kept
+    assert merged["written"] == 3 and merged["written_leaks"] == 1       # written-stage keys kept
+    assert merged["failures"] == 1                                       # a failure survives
+    [m] = phase6b.merge_results([view, written])
+    assert m.passed is False
+
+
 def test_a_not_measured_stage_carries_to_none_on_merge():
     """A1 with no system: view equality passes, the written phase is noted, so the merge is None."""
     view = Result("A1", "gov", None, {"users": 20, "rows_differ": 0, "failures": 0, "seed": 0,

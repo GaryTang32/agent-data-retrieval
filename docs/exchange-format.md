@@ -62,7 +62,7 @@ Key: `format_version`. Rule: `all`.
 | `scope` | text | `full`, or `view` (what one user may see) |
 | `corpus` | text, or null | the corpus name that the units, tables or graph build states; null when the store has none of them |
 | `acl_synced_at` | text | when the access list that the export has was made |
-| `access_enforced` | bool | `true` for an export to PostgreSQL, `false` for the other three systems. It states the system, not the export: a PostgreSQL view has no row rules (see "Who can read what") |
+| `access_enforced` | bool | `true` only for a full export to PostgreSQL; `false` for a view (a view has no row rules to enforce) and for the other three systems (see "Who can read what") |
 | `complete` | bool | set last; an export without `true` here cannot be imported |
 
 ### Documents, validity and access
@@ -490,7 +490,7 @@ Key: `exchange_id`. Rule: `owner`. One row. A view has `exchange_id` only; its o
 | Iceberg | Nothing. Whoever can open the directory reads all of it |
 | Neo4j | Nothing. Whoever can query the database reads all of it |
 
-A view (`--as USER`) holds only what that user may see at the time of the export. Nothing in DuckLake, Iceberg or Neo4j limits who reads the view itself. A view in PostgreSQL has no row rules and grants nothing: the role that made it reads it, and whoever is granted it reads all of it. Its `export.access_enforced` is nevertheless `true`.
+A view (`--as USER`) holds only what that user may see at the time of the export. Nothing in DuckLake, Iceberg or Neo4j limits who reads the view itself. A view in PostgreSQL has no row rules and grants nothing: the role that made it reads it, and whoever is granted it reads all of it. Its `export.access_enforced` is therefore `false` — a view holds no row rules to enforce.
 
 **An export keeps the access list of its moment.** A permission that is withdrawn later is not withdrawn in it. `export.acl_synced_at` gives the time of the list. Delete the export and make a new one.
 

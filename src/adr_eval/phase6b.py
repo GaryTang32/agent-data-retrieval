@@ -37,6 +37,24 @@ NEEDS_SYSTEM = USES_SYSTEM - {"A1"}
 ONLY = {"A2": ("postgres",)}
 MINUTES = 600       # T1's bar, in seconds
 
+# Descriptive notes a probe sets on a passing criterion to scope what its real-store rows cover
+# against the full §9 bar (the rest of the bar being met in the test suite). Kept here as the one
+# source of truth so a re-merge across stages reproduces them without changing any count: the probe
+# reads them to emit the note, and `merge_results` reads them to reconstruct it.
+ARTIFACT_NOTE = {
+    "A2": "Row-equality measured live on every reader; the >=500-attempt planner side-channel "
+          "clause is covered by tests/exchange/test_postgres.py::"
+          "test_a_condition_tells_nothing_of_hidden_rows (binary-search EXPLAIN probe under "
+          "hostile planner settings), not re-run here.",
+    "D1": "Real-store coverage is bench/DuckLake; the full bar (>=40 changes each refused) is "
+          "measured on the gov fixture across DuckLake, Iceberg and PostgreSQL; Neo4j runs only "
+          "with -m neo4j.",
+    "D2": "Real-store coverage is bench/DuckLake; the full bar (a stop at every write step) is "
+          "measured on the gov fixture across DuckLake, Iceberg and PostgreSQL, where the "
+          "import-stop is every step for Iceberg and every fifth plus the last three for DuckLake "
+          "and PostgreSQL; Neo4j runs only with -m neo4j.",
+}
+
 
 class ProbeError(StoreError):
     """The criterion cannot be measured as it was asked (a wrong name, a missing system)."""
@@ -49,6 +67,7 @@ class Measured:
     counts: dict = field(default_factory=dict)
     failed: int = 0
     missing: list[str] = field(default_factory=list)
+    note: str = ""      # a descriptive note a probe sets, carried onto the result
 
     def fail(self, where: str, **extra: object) -> None:
         self.failed += 1
@@ -130,9 +149,11 @@ def _d2(m: Measured) -> tuple[bool, list[str]]:
 
 
 def _w1(m: Measured) -> tuple[bool, list[str]]:
+    # `base_ids_back` and the document-gone kind are covered by Task 1's committed test (carried in
+    # `not_measured`), not measured here, so they are not judged as a measured pass
     c = m.counts
     return bool(c.get("stuck_withdrawn") and c["stuck_withdrawn"] == c["stuck"] >= 10
-                and c["base_ids_back"] and c["others_refused"] == c["hidden_not_stuck"] >= 10
+                and c["others_refused"] == c["hidden_not_stuck"] >= 10
                 and c["content_shown"] == 0), []
 
 
@@ -199,6 +220,8 @@ def _judge(name: str, m: Measured) -> tuple[bool | None, list[str]]:
 
 def _note(name: str, m: Measured, missing: list[str]) -> str:
     parts = []
+    if m.note:
+        parts.append(m.note)
     if missing:
         parts.append(f"Not measured: {'; '.join(missing)}.")
     if m.failed:
@@ -228,19 +251,26 @@ def _totals(x: object, where: str = "") -> None:
 
 def _merge_counts(counts_list: list[dict]) -> dict:
     """One counts dict for several stages of the same criterion and store: the `systems` sub-dicts
-    unioned, `not_measured` unioned, `failures` summed; the rest taken from the first stage (they do
-    not vary across stages of one store)."""
-    merged = dict(counts_list[0])
+    unioned, every other key unioned across stages (last writer wins on a genuine clash, but no key
+    is dropped), `not_measured` unioned, `failures` summed. A criterion whose stages produce
+    different non-`systems` keys (A1's view-only `users`/`rows_differ` and its written-phase
+    `written*`/leak keys) keeps every stage's keys, so a key a later stage records is never lost."""
+    merged: dict = {}
     systems: dict = {}
     not_measured: list[str] = []
     failures = 0
     has_systems = False
     for c in counts_list:
-        if "systems" in c:
-            has_systems = True
-            systems.update(c["systems"] or {})
-        not_measured += c.get("not_measured", [])
-        failures += c.get("failures", 0)
+        for k, v in c.items():
+            if k == "systems":
+                has_systems = True
+                systems.update(v or {})
+            elif k == "not_measured":
+                not_measured += v or []
+            elif k == "failures":
+                failures += v or 0
+            else:
+                merged[k] = v       # union of every non-systems key; no key is dropped
     if has_systems:
         merged["systems"] = systems
     merged["not_measured"] = sorted(set(not_measured))
@@ -260,7 +290,8 @@ def merge_results(results: list[Result]) -> list[Result]:
         counts = _merge_counts([r.counts for r in rs])
         m = Measured(counts={k: v for k, v in counts.items()
                              if k not in ("failures", "seed", "not_measured")},
-                     failed=counts["failures"], missing=list(counts["not_measured"]))
+                     failed=counts["failures"], missing=list(counts["not_measured"]),
+                     note=ARTIFACT_NOTE.get(crit, ""))
         passed, missing = _judge(crit, m)
         out.append(Result(crit, corpus, passed, counts, _note(crit, m, missing)))
     return out

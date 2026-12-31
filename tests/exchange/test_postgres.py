@@ -851,6 +851,18 @@ def test_a_view_export_is_for_the_owner_alone(pg, stores):
         con.execute('SELECT 1 FROM "one view".documents')
 
 
+def test_a_full_export_is_access_enforced_a_view_is_not(pg, stores):
+    """A full PostgreSQL export carries row rules per role, so its export row says access is
+    enforced; a view has no row rules, so it says access is not enforced."""
+    exported(stores("gov"), "enforce full")
+    exported(stores("gov"), "enforce view", READER)
+    with pg.connect() as con:
+        [full] = rows_as(con, "enforce full", "export")
+        [view] = rows_as(con, "enforce view", "export")
+    assert (full["scope"], full["access_enforced"]) == ("full", True)
+    assert (view["scope"], view["access_enforced"]) == ("view", False)
+
+
 # -- values ----------------------------------------------------------------------------------------
 
 def test_replaced_characters_keep_every_position(pg, stores):

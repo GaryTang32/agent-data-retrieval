@@ -140,7 +140,10 @@ def _export(store: Path, state: tuple[str | None, ...], b: Backend, target: str,
             raise _Moved("the store changed while it was exported")
         notes = _notes(store, s, b, target, scope, access, counts, clock)
         with _told("the export could not be finished"):
-            writer.finish(export | {"access_enforced": b.enforces_access, "complete": True})
+            # a view has no row rules to enforce, so it is never access-enforced whatever the
+            # system; a full export is enforced only where the system enforces access (PostgreSQL)
+            access_enforced = export["scope"] == "full" and b.enforces_access
+            writer.finish(export | {"access_enforced": access_enforced, "complete": True})
     except BaseException as e:
         try:
             writer.abort()

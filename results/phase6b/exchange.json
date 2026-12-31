@@ -62,7 +62,7 @@
         }
       },
       "criterion": "A2",
-      "note": "",
+      "note": "Row-equality measured live on every reader; the >=500-attempt planner side-channel clause is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows (binary-search EXPLAIN probe under hostile planner settings), not re-run here.",
       "passed": true
     },
     {
@@ -81,7 +81,7 @@
         }
       },
       "criterion": "A2",
-      "note": "",
+      "note": "Row-equality measured live on every reader; the >=500-attempt planner side-channel clause is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows (binary-search EXPLAIN probe under hostile planner settings), not re-run here.",
       "passed": true
     },
     {
@@ -100,7 +100,7 @@
         }
       },
       "criterion": "A2",
-      "note": "",
+      "note": "Row-equality measured live on every reader; the >=500-attempt planner side-channel clause is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows (binary-search EXPLAIN probe under hostile planner settings), not re-run here.",
       "passed": true
     },
     {
@@ -190,7 +190,7 @@
         }
       },
       "criterion": "D1",
-      "note": "",
+      "note": "Real-store coverage is bench/DuckLake; the full bar (>=40 changes each refused) is measured on the gov fixture across DuckLake, Iceberg and PostgreSQL; Neo4j runs only with -m neo4j.",
       "passed": true
     },
     {
@@ -208,7 +208,7 @@
         }
       },
       "criterion": "D2",
-      "note": "",
+      "note": "Real-store coverage is bench/DuckLake; the full bar (a stop at every write step) is measured on the gov fixture across DuckLake, Iceberg and PostgreSQL, where the import-stop is every step for Iceberg and every fifth plus the last three for DuckLake and PostgreSQL; Neo4j runs only with -m neo4j.",
       "passed": true
     },
     {
@@ -724,7 +724,7 @@
     {
       "corpus": "gov",
       "counts": {
-        "base_ids_back": true,
+        "base_ids_back": "covered by: tests/store/test_curation_apply.py",
         "content_shown": 0,
         "document_gone": "covered by tests/store/test_curation_apply.py::test_a_repair_whose_document_left_the_store_is_stuck_and_can_be_withdrawn",
         "failures": 0,
