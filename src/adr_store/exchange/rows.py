@@ -196,8 +196,13 @@ class _Reader:
         five are made of the units."""
         records, docs = {}, {}
         for f in m.units:
-            records[f.type] = [json.loads(x) for x in _read_unit_file(
-                self.p.path, self.p.snapshot, f).splitlines()]
+            records[f.type] = []
+            for n, x in enumerate(_read_unit_file(self.p.path, self.p.snapshot, f).splitlines(), 1):
+                try:
+                    records[f.type].append(json.loads(x))
+                except (ValueError, RecursionError) as e:
+                    raise ExchangeError(f"units: line {n} of {f.file} cannot be read "
+                                        f"({type(e).__name__}: {str(e)[:200]})") from e
             for u in records[f.type]:
                 if u["type"] != f.type or u["doc_id"] not in self.docs or u["unit_id"] != unit_id(
                         u["type"], u["canonical_ref"], u["version"], u["doc_id"]):
@@ -212,14 +217,7 @@ class _Reader:
         def joined(records: list[dict], type_: str) -> Iterator[bytes]:
             for n, u in enumerate(records):
                 records[n] = None       # the rows take its place in memory
-                name, data = u["unit_id"], line(u)
-                x = _split_unit(type_, u, doc_of)
-                place = {q["id"]: q["position"] for q in x.positions}
-                if codec.stored(Unit, codec.join_unit(x.unit, x.sources, [
-                        (k, place.get(k["link_id"])) for k in x.links], x.private),
-                        "units") != data:
-                    raise ExchangeError(f"units: {name!r} would not come back from its rows as it "
-                                        f"is stored")
+                x, data = _split_unit(type_, u, doc_of)
                 split.append(x)
                 yield data
         for f in m.units:
@@ -253,13 +251,20 @@ class _Reader:
         return self._graph[1]
 
 
-def _split_unit(type_: str, u: dict, doc_of: Callable[[str], str]) -> SplitUnit:
+def _split_unit(type_: str, u: dict, doc_of: Callable[[str], str]) -> tuple[SplitUnit, bytes]:
+    """The rows of a unit, which is taken apart, and its line, which the rows give again."""
     name = u["unit_id"]
     try:
-        return SplitUnit(u, doc_of)
-    except (KeyError, TypeError, AttributeError, IndexError) as e:
+        data, x = line(u), SplitUnit(u, doc_of)
+        place = {q["id"]: q["position"] for q in x.positions}
+        joined = codec.stored(Unit, codec.join_unit(x.unit, x.sources, [
+            (k, place.get(k["link_id"])) for k in x.links], x.private), "units")
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError) as e:
         raise ExchangeError(f"units: {name!r} is not in the form of a {type_} that the exchange "
-                            f"format knows ({type(e).__name__}: {e})") from e
+                            f"format knows ({type(e).__name__}: {str(e)[:200]})") from e
+    if joined != data:
+        raise ExchangeError(f"units: {name!r} would not come back from its rows as it is stored")
+    return x, data
 
 
 def _same_bytes(what: str, joined: Iterable[bytes], stored: str) -> None:

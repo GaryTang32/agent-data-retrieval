@@ -12,6 +12,7 @@ import pytest
 from adr_store import acl
 from adr_store.curation.state import read_state
 from adr_store.exchange import layout
+from adr_store.exchange import rows as rows_module
 from adr_store.exchange.codec import SplitUnit
 from adr_store.exchange.layout import full_files, is_store_file, refuse_unsupported, store_state
 from adr_store.exchange.model import BASE, BASED, TABLES, ExchangeError, canon, check_row
@@ -20,7 +21,7 @@ from adr_store.graph.overlay import load_graph
 from adr_store.records import canonical_json
 from adr_store.store import Store, StoreError, snapshot_bytes
 from adr_store.tables.overlay import load_manifest, load_rows
-from adr_store.units.overlay import load_units, load_units_manifest
+from adr_store.units.overlay import _read_unit_file, load_units, load_units_manifest
 from tests.exchange import fixtures as fx
 
 stores, copied, STORES = fx.stores, fx.copied, fx.STORES
@@ -404,6 +405,24 @@ def test_a_value_nested_too_deep_is_refused_at_the_export(depth, copied, monkeyp
                                     edit=lambda b: b.replace(b'"DEEP"', deep)) + "\n")
     with pytest.raises(ExchangeError, match="^table_rows: "):
         list(full_rows(m.path, m.access)["identity"]())
+
+
+@pytest.mark.parametrize("depth, what", [(400, "{id!r} "), (100_000, "line 1 of {file} ")])
+def test_a_unit_that_cannot_be_read_is_named(depth, what, stores, monkeypatch):
+    """The units are read for the first table that is asked, whichever it is."""
+    named = []
+
+    def deep(path, snapshot, f):
+        data = _read_unit_file(path, snapshot, f)
+        if named or not data:
+            return data
+        named.append(what.format(id=json.loads(data.split(b"\n")[0])["unit_id"], file=f.file))
+        return data.replace(b'"body":{', b'"body":{"x":' + b"[" * depth + b"]" * depth + b",", 1)
+    monkeypatch.setattr(rows_module, "_read_unit_file", deep)
+    m = stores("gov_plain")
+    with pytest.raises(ExchangeError) as e:
+        list(full_rows(m.path, m.access)["export"]())
+    assert str(e.value).startswith(f"units: {named[0]}")
 
 
 def _split_chain(m) -> str:

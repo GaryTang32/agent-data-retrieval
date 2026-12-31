@@ -4,10 +4,14 @@ as the store's own loaders give it.
 The way back cannot show this. `codec.py` takes a record apart and puts it together with one map
 of columns, so a wrong map is wrong both ways and the files still come out right; and what no file
 is made from (`curated`, `in_force`) is worked out by the same code when the import checks it. So
-the pairs of column and value are written out here once more, and nothing of its maps is used."""
+the pairs of column and value are written out here once more, and nothing of its maps is used.
 
+Each test says with `compares` which tables it compares; together they must be all of `TABLES`."""
+
+import functools
 import hashlib
 import json
+import re
 from collections import Counter
 from itertools import combinations
 
@@ -58,8 +62,36 @@ def file_id(path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+COMPARED: set[str] = set()      # by the tests of this file, whichever of them run
+_now: set[str] = set()          # by the test that runs
+
+
+def compares(*tables: str):
+    """The test compares all rows of these tables, in each store. It is held to that, so the names
+    can be counted without running it."""
+    COMPARED.update(tables)
+
+    def of(test):
+        @functools.wraps(test)
+        def run(*args, **kwargs):
+            _now.clear()
+            test(*args, **kwargs)
+            assert _now == set(tables)
+        return run
+    return of
+
+
+def based(*tables: str) -> tuple[str, ...]:
+    return (*tables, *(BASE + t for t in tables))
+
+
+def test_every_table_is_compared():
+    assert COMPARED == TABLES.keys()
+
+
 def same(got: list[dict], want: list[dict], table: str) -> None:
     """The same rows in any order; a row that differs is shown beside what it should be."""
+    _now.add(table)
     key = TABLES[table].key
 
     def by_key(rs):
@@ -73,12 +105,13 @@ def same(got: list[dict], want: list[dict], table: str) -> None:
 def builds(path) -> list[tuple[str, str | None, str | None]]:
     """(prefix, units id, graph id) of the build in use and of the one before the decisions."""
     now, base = read_state(path)
-    return [("", now.units, now.graph)] + ([] if base is None else [(BASE, base.units, base.graph)])
+    return [("", now.units, now.graph), (BASE, base and base.units, base and base.graph)]
 
 
 # -- documents and access --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("name", STORES)
+@compares("documents", "elements", "access", "members")
 def test_documents_elements_and_access(name, stores, rows):
     path, got = stores(name).path, rows(name)
     store = Store.open(path)
@@ -119,6 +152,7 @@ def validity(path, id_: str | None, curation: str | None) -> list[dict]:
 
 
 @pytest.mark.parametrize("name", STORES)
+@compares(*based("validity"))
 def test_validity_is_that_of_the_build_in_use(name, stores, rows):
     path, got = stores(name).path, rows(name)
     now, base = read_state(path)
@@ -130,6 +164,7 @@ def test_validity_is_that_of_the_build_in_use(name, stores, rows):
 # -- typed tables ----------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("name", STORES)
+@compares("table_rows", "value_sources", "positions")
 def test_typed_tables(name, stores, rows):
     path, got = stores(name).path, rows(name)
     table_rows, sources, places = [], [], []
@@ -183,20 +218,37 @@ def rest_of(u) -> dict:
     return b
 
 
-def links_of(u, docs: dict[str, str]) -> list[tuple[dict, int | None]]:
-    """Each link that the unit's record gives, with its place in the list that holds it."""
-    def link(relation, to, *, ref=None, doc=None, span=(None, None)):
-        return {"from_unit": u.unit_id, "from_doc": u.doc_id, "relation": relation, "ref": ref,
-                "to_unit": to, "to_doc": doc or docs[to], "start": span[0], "end": span[1]}
+def links_of(u, docs: dict[str, str]) -> tuple[list[dict], list[dict]]:
+    """The rows of the links that the unit's record gives, and of the place of each in the list that
+    holds it."""
+    links, places, before = [], [], Counter()
+
+    def add(relation, to, place=None, *, ref=None, doc=None, span=(None, None)):
+        to_doc, (start, end) = doc or docs[to], span
+        # equal links differ by how many came before; the place itself is for the owner only
+        what = canon([u.unit_id, relation, ref, to, to_doc, start, end])
+        id_ = hashlib.sha256(canon([what, before[what]]).encode()).hexdigest()
+        before[what] += 1
+        links.append({"link_id": id_, "from_unit": u.unit_id, "from_doc": u.doc_id,
+                      "relation": relation, "ref": ref, "to_unit": to, "to_doc": to_doc,
+                      "start": start, "end": end})
+        if place is not None:
+            places.append({"list": "unit_links", "id": id_, "position": place})
+
     a, b = u.applicability, u.body
-    out = [(link(r, to), None) for r, to in (("supersedes", a.supersedes),
-                                             ("superseded_by", a.superseded_by)) if to]
-    out += [(link(f"closure:{c['relation']}", c["unit_id"], ref=c["ref"], doc=c["doc_id"],
-                  span=c["span"]), n) for n, c in enumerate(b.get("closure", ()))]
-    out += [(link("cross_ref", x["target_unit"]), n)
-            for n, x in enumerate(b.get("cross_refs", ())) if x["target_unit"]]
-    return out + [(link(r, to), n) for name, r in LISTS.items()
-                  for n, to in enumerate(b.get(name, ()))]
+    for relation, to in (("supersedes", a.supersedes), ("superseded_by", a.superseded_by)):
+        if to:
+            add(relation, to)
+    for n, c in enumerate(b.get("closure", ())):
+        add(f"closure:{c['relation']}", c["unit_id"], n, ref=c["ref"], doc=c["doc_id"],
+            span=c["span"])
+    for n, x in enumerate(b.get("cross_refs", ())):
+        if x["target_unit"]:
+            add("cross_ref", x["target_unit"], n)
+    for name, relation in LISTS.items():
+        for n, to in enumerate(b.get(name, ())):
+            add(relation, to, n)
+    return links, places
 
 
 def unit_row(u) -> dict:
@@ -246,28 +298,40 @@ def test_a_unit_with_a_value_in_each_field(type_):
     assert (split.private["pointer_tables_id"] is not None) == pointer
 
 
+def test_links_that_are_equal_have_an_id_each():
+    """A card may cite one unit twice. No fixture store has such a card."""
+    body, to = uf.rule_body(), uf.sample_unit().unit_id
+    ref = body["cross_refs"][0] | {"target_unit": to}
+    u = uf.sample_unit(body=body | {"cross_refs": [ref, ref | {"target_unit": None}, ref]})
+    split = SplitUnit(u.model_dump(mode="json"), lambda to: uf.D1)
+    links, places = links_of(u, {to: uf.D1})
+    assert (split.links, split.positions) == (links, places)
+    assert [p["position"] for p in places[-2:]] == [0, 2] and len({
+        x["link_id"] for x in links}) == len(links)
+    assert links[-1] == links[-2] | {"link_id": links[-1]["link_id"]}
+
+
 @pytest.mark.parametrize("name", STORES)
+@compares(*based("units", "unit_sources", "unit_private", "unit_links", "positions"))
 def test_units(name, stores, rows):
     path, got = stores(name).path, rows(name)
     for prefix, id_, _ in builds(path):
         found = load_units(path, load_units_manifest(path, id_)) if id_ else []
         docs = {u.unit_id: u.doc_id for u in found}
-        units, sources, private, links = [], [], [], []
+        want = {t: [] for t in ("units", "unit_sources", "unit_private", "unit_links",
+                                "positions")}
         for u in found:
-            units.append(unit_row(u))
-            private.append(private_row(u))
-            sources += [{"unit_id": u.unit_id, "item": n, "doc_id": s.doc_id, "start": s.start,
-                         "end": s.end, "spec_id": s.spec_id} for n, s in enumerate(u.source_refs)]
-            links += links_of(u, docs)
-        same(got[f"{prefix}units"], units, "units")
-        same(got[f"{prefix}unit_sources"], sources, "unit_sources")
-        same(got[f"{prefix}unit_private"], private, "unit_private")
-        places = {p["id"]: p["position"] for p in got[f"{prefix}positions"]
-                  if p["list"] == "unit_links"}
-        assert Counter(canon([{k: v for k, v in x.items() if k != "link_id"},
-                              places.pop(x["link_id"], None)])
-                       for x in got[f"{prefix}unit_links"]) == Counter(
-            canon(list(x)) for x in links) and not places
+            want["units"].append(unit_row(u))
+            want["unit_private"].append(private_row(u))
+            want["unit_sources"] += [{
+                "unit_id": u.unit_id, "item": n, "doc_id": s.doc_id, "start": s.start,
+                "end": s.end, "spec_id": s.spec_id} for n, s in enumerate(u.source_refs)]
+            links, places = links_of(u, docs)
+            want["unit_links"] += links
+            want["positions"] += places
+        for table, w in want.items():       # `test_typed_tables` has the other lists
+            same([r for r in got[prefix + table] if prefix or table != "positions"
+                  or r["list"] == "unit_links"], w, prefix + table)
 
 
 # -- the graph -------------------------------------------------------------------------------------
@@ -278,6 +342,8 @@ def spans(key: dict, evidence) -> list[dict]:
 
 
 @pytest.mark.parametrize("name", STORES)
+@compares(*based("nodes", "node_parts", "node_sources", "edges", "edge_sources", "pages",
+                 "names"))
 def test_graph(name, stores, rows):
     path, got = stores(name).path, rows(name)
     for prefix, _, id_ in builds(path):
@@ -312,12 +378,13 @@ def test_graph(name, stores, rows):
         want["names"] = [{"name": k, "node_ids": canon(list(v))}
                          for k, v in (g.lexicon.items() if g else ())]
         for table, w in want.items():
-            same(got[prefix + table], w, table)
+            same(got[prefix + table], w, prefix + table)
 
 
 # -- what only the owner reads ---------------------------------------------------------------------
 
 @pytest.mark.parametrize("name", STORES)
+@compares("duplicates")
 def test_duplicates(name, stores, rows):
     want = []
     for file in (stores(name).path / "dedup").glob("*/*.json"):
@@ -331,6 +398,7 @@ def test_duplicates(name, stores, rows):
 
 
 @pytest.mark.parametrize("name", STORES)
+@compares("proposals", "decision_log", "gaps")
 def test_decisions_and_gaps(name, stores, rows):
     path, got = stores(name).path, rows(name)
     sets = {f.stem: {proposal_id(p) for p in load_set(path, f.stem).proposals}
@@ -362,11 +430,13 @@ def test_decisions_and_gaps(name, stores, rows):
 @pytest.mark.parametrize("name, corpus", [
     ("gov", "gov"), ("gov_plain", "gov"), ("research", "research"), ("bench", "bench"),
     ("folder", None), ("awkward", "gov")])
+@compares("export", "identity")
 def test_export_and_identity(name, corpus, stores, rows):
     path, got = stores(name).path, rows(name)
-    assert got["export"] == [{
+    same(got["export"], [{
         "format_version": "1.0", "scope": "full", "corpus": corpus,
-        "acl_synced_at": "2026-11-16T12:00:00Z", "access_enforced": False, "complete": False}]
+        "acl_synced_at": "2026-11-16T12:00:00Z", "access_enforced": False, "complete": False}],
+        "export")
     snapshot = head(path, ".")
     dates = path / "applicability" / snapshot
     derived = file_id(dates / "envelope-1.json") if dates.exists() else None
@@ -376,9 +446,9 @@ def test_export_and_identity(name, corpus, stores, rows):
     one, = got["identity"]
     settings = path / "index" / "active.json"
     active = json.loads(settings.read_text()) if settings.exists() else None
-    counts = json.loads(one.pop("tables"))
-    exchange = one.pop("exchange_id")
-    assert one == {
+    counts = json.loads(one["tables"])
+    same([one], [{
+        "tables": canon(counts), "exchange_id": hashlib.sha256(canon(counts).encode()).hexdigest(),
         "snapshot": snapshot, "acl_snapshot": head(path, "acl"),
         "applicability": curated[0] if curated else derived,
         "duplicates": canon([file_id(f) for f in sorted((path / "dedup").glob("*/*.json"))]),
@@ -387,28 +457,42 @@ def test_export_and_identity(name, corpus, stores, rows):
         "decision_sets": canon(sorted(f.stem for f in (path / "curation").glob("sets/*.json"))),
         "base_applicability": derived if before else None,
         "base_units_id": before and before["units"], "base_graph_id": before and before["graph"],
-        "search_settings": active and canon({k: v for k, v in active.items() if k != "path"})}
-    one |= {"tables": canon(counts), "exchange_id": exchange}
+        "search_settings": active and canon({k: v for k, v in active.items() if k != "path"})}],
+        "identity")
     assert {t: c["rows"] for t, c in counts.items()} == {
         t: len(rs) for t, rs in got.items() if rs}
-    assert exchange == hashlib.sha256(canon(counts).encode()).hexdigest()
+
+
+# what other tables carry, what can be built again, and what is of one machine: logs and locks
+NOT_A_FILE = re.compile(
+    r"(blobs|text|docs|index|units-index|log)/.*|(tables|units)/.*\.jsonl|acl/sync\.jsonl|(.*/)?lock"
+    r"|.*\.lock|curation/(proposals|sets)/.*|curation/(decisions|gaps)\.jsonl"
+    r"|graph/builds/[^/]*/(?!manifest\.json).*")
+IN_PART = re.compile(
+    r"acl/snapshots/.*|dedup/.*|applicability/[^/]*/(envelope-1|curated-[^.]*)\.json")
 
 
 @pytest.mark.parametrize("name", STORES)
+@compares("store_files")
 def test_store_files(name, stores, rows):
+    """Every file of the store that is of no other kind: a new kind is not left out in silence."""
     m = stores(name)
-    access = {"access/directory.json": m.access.directory, "access/policy.json": m.access.policy}
-    for r in rows(name)["store_files"]:
-        if not r["path"].endswith("#header"):
-            assert r["bytes"] == (access.get(r["path"]) or (m.path / r["path"]).read_bytes())
+    want = [{"path": "access/directory.json", "bytes": m.access.directory},
+            {"path": "access/policy.json", "bytes": m.access.policy}]
+    id_ = head(m.path, "tables")
+    tables = {f"tables-{id_[:16]}.json", *(t.file.replace(".jsonl", ".report.json") for t in
+                                           load_manifest(m.path, id_).tables)} if id_ else set()
+    for file, data in fx.files_under(m.path).items():
+        if NOT_A_FILE.fullmatch(file) or (      # an older build of the tables, which nothing uses
+                re.match("tables/.*/", file) and file.rpartition("/")[2] not in tables):
             continue
-        whole = json.loads((m.path / r["path"].removesuffix("#header")).read_bytes())
-        header = json.loads(r["bytes"])
-        for part in ("records", "clusters"):
-            whole.pop(part, None)
-        for part in ("docs", "directory") if r["path"].startswith("acl/") else ():
-            whole[part] = {k: v for k, v in whole[part].items() if not v}
-        assert header == whole
+        if IN_PART.fullmatch(file):
+            whole = {k: v for k, v in json.loads(data).items() if k not in ("records", "clusters")}
+            for part in ("docs", "directory") if file.startswith("acl/") else ():
+                whole[part] = {k: v for k, v in whole[part].items() if not v}
+            file, data = f"{file}#header", (canon(whole) + "\n").encode()
+        want.append({"path": file, "bytes": data})
+    same(rows(name)["store_files"], want, "store_files")
 
 
 # -- the fixtures ----------------------------------------------------------------------------------
@@ -422,6 +506,7 @@ def test_the_fixtures_tell_the_columns_of_a_table_apart(rows):
     """Else the tests above could pass with two columns swapped: each two of one type differ in some
     row, and a yes or no column has both."""
     every = {t: [r for name in STORES for r in rows(name)[t]] for t in TABLES}
+    assert [t for t in TABLES if not every[t]] == []
     odd = []
     for t in TABLES.values():
         if t.name in {"export", "identity", *(BASE + b for b in BASED)}:
