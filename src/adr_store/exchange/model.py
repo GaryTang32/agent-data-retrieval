@@ -97,6 +97,7 @@ _MAIN = (
         doc_id:text chain_id:text? version_label:text status:text valid_from:date? valid_to:date?
         validity_basis:text supersedes:text? superseded_by:text? jurisdiction:text? issuer:text?
         authority_tier:int? provenance:json"""),
+    _table("validity_private", "doc_id", "owner", "doc_id:text curated_by:text"),
     _table("access", "doc_id principal", "held", "doc_id:text principal:text"),
     _table("members", "user principal", "owner", "user:text principal:text"),
     _table("table_rows", "table row_id", "doc", "table:text row_id:text doc_id:text data:json"),

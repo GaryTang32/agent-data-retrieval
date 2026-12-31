@@ -147,18 +147,26 @@ def validity(path, id_: str | None, curation: str | None) -> list[dict]:
         "validity_basis": e.validity_basis, "supersedes": e.supersedes,
         "superseded_by": e.superseded_by, "jurisdiction": e.jurisdiction, "issuer": e.issuer,
         "authority_tier": e.authority_tier,
-        "provenance": canon([p.model_dump(mode="json") for p in e.provenance])}
+        "provenance": canon([p.model_dump(mode="json") | (
+            {"source": "curation"} if p.source.startswith("curation:") else {})
+            for p in e.provenance])}
         for d, e in o.records.items()]
 
 
 @pytest.mark.parametrize("name", STORES)
-@compares(*based("validity"))
+@compares(*based("validity"), "validity_private")
 def test_validity_is_that_of_the_build_in_use(name, stores, rows):
     path, got = stores(name).path, rows(name)
     now, base = read_state(path)
     served = load_units_manifest(path, now.units).applicability if now.curation else None
     same(got["validity"], validity(path, served, now.curation), "validity")
     same(got["base_validity"], validity(path, None, None) if base else [], "base_validity")
+    # the ends that the decisions in force gave to a document
+    ends = {} if now.curation is None else {
+        p.target["doc_id"]: proposal_id(p) for p in load_set(path, now.curation).proposals
+        if p.kind == "set_end"}
+    same(got["validity_private"], [{"doc_id": d, "curated_by": p} for d, p in ends.items()],
+         "validity_private")
 
 
 # -- typed tables ----------------------------------------------------------------------------------

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
@@ -120,16 +121,43 @@ def join_element(row: Row) -> dict:
 _ENVELOPE = _same(("doc_id", "chain_id", "version_label", "status", "valid_from", "valid_to",
                    "validity_basis", "supersedes", "superseded_by", "jurisdiction", "issuer",
                    "authority_tier"))
+_DECIDED = "curation"      # `Provenance.source` is this, a colon and the proposal's id
+_PROPOSAL_ID = re.compile("[0-9a-f]{64}")
 
 
-def split_envelope(e: dict) -> Row:
+def _decided(provenance: list[dict]) -> list[dict]:
+    """The entries that say a decision gave the value, with or without its proposal."""
+    return [p for p in provenance if p["source"].partition(":")[0] == _DECIDED]
+
+
+def split_envelope(e: dict) -> tuple[Row, Row | None]:
+    """The row of a document's dates, and the owner's row for an end that a decision gave: the
+    first says so, the second says which proposal, as `units.curated` and `unit_private` do."""
+    doc_id, private = e["doc_id"], None
+    if found := _decided(e["provenance"]):
+        source, _, proposal = found[0]["source"].partition(":")
+        if len(found) > 1 or not _PROPOSAL_ID.fullmatch(proposal):
+            raise ExchangeError(f"validity: the dates of {doc_id[:12]} name a decision in a form "
+                                f"that the exchange format does not know")
+        found[0]["source"] = source
+        private = {"doc_id": doc_id, "curated_by": proposal}
     row = _take(e, _ENVELOPE) | {"provenance": canon(e.pop("provenance"))}
-    _empty(e, f"validity of {row['doc_id'][:12]}")
-    return row
+    _empty(e, f"validity of {doc_id[:12]}")
+    return row, private
 
 
-def join_envelope(row: Row) -> dict:
-    return _give({"provenance": json.loads(row["provenance"])}, _ENVELOPE, row)
+def join_envelope(row: Row, private: Row | None, table: str) -> dict:
+    """ExchangeError, which names `table`, when the two rows do not say the same."""
+    provenance = json.loads(row["provenance"])
+    found = _decided(provenance)
+    if [p["source"] for p in found] != ([] if private is None else [_DECIDED]) or (
+            private is not None and not _PROPOSAL_ID.fullmatch(private["curated_by"])):
+        raise ExchangeError(f"{table}: the dates of {row['doc_id'][:12]} do not come back: an end "
+                            f"that a decision gave needs its proposal in validity_private, and no "
+                            f"other may have one")
+    if private is not None:
+        found[0]["source"] = f"{_DECIDED}:{private['curated_by']}"
+    return _give({"provenance": provenance}, _ENVELOPE, row)
 
 
 # -- typed tables --------------------------------------------------------------------------------

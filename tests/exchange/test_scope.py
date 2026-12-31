@@ -176,6 +176,9 @@ def test_a_view_has_no_owner_table_and_no_whole_store_id(full, view):
                                "cache_key_sha256") if r[c]}
     proposals = {r["proposal_id"] for r in every["proposals"]}
     assert len(ids) > 50 and proposals
+    ids |= proposals
+    repaired = {r["doc_id"] for r in every["validity_private"]}
+    assert any(repaired & visible_docs(every, u) for u in USERS)
     for user in USERS:
         got = view("gov", user)
         assert got.keys() == VIEW
@@ -183,11 +186,6 @@ def test_a_view_has_no_owner_table_and_no_whole_store_id(full, view):
         assert {c for c, v in identity.items() if v is not None} == {"exchange_id"}
         assert not [i for i in ids if i in text or i[:16] in text]
         assert [r["scope"] for r in got["export"]] == ["view"]
-        # `provenance` says whence the dates of a visible document are: for a repaired end that is
-        # the id of its proposal, and nothing else of it
-        for v in got["validity"]:
-            text = text.replace(v["provenance"], "")
-        assert not [i for i in proposals if i in text or i[:16] in text]
 
 
 def test_an_edge_needs_all_its_documents_and_a_node_one(full, view):
@@ -375,8 +373,8 @@ def built_again(tmp_path_factory):
             for n, before in (("a", [EARLY]), ("b", [EARLY, hidden, EARLY]))]
 
 
-@pytest.mark.xfail(strict=True, reason="edges.recorded_from and recorded_to are numbers of builds "
-                   "of the whole graph, as the tools show them")
+@pytest.mark.xfail(strict=True, reason="a user can notice from the build numbers of an edge that "
+                   "the graph was built in between, as the graph tools show the same numbers")
 def test_a_build_for_a_hidden_document_leaves_the_view_the_same(built_again):
     a, b = built_again
     assert a == b
@@ -417,8 +415,10 @@ def catalogue(rows: list[bytes]):
     return gf._doc(raw, "csv", "sha256:other", "file://papers/manifest.csv")
 
 
-SHARED_KEY = "a typed table keeps one row for each key, whichever document it is from"
-CITED = "a citation quotes every catalogue that lists the paper, so it is hidden with any of them"
+SHARED_KEY = ("a user can miss rows of a catalogue they may read when a hidden one has the same "
+              "keys, as the table tools miss them too")
+CITED = ("a user can miss a citation from a catalogue they may read when a hidden one lists the "
+         "paper too, as the graph tools leave it out too")
 SAME_ROWS = MANIFEST_BYTES.rstrip(b"\n").split(b"\n")[1:]
 OTHER_PAPERS = [b"n,,,,Paper %d,,,,,,,,,,," % k for k in range(20)]
 ONE_PAPER = [*OTHER_PAPERS, b"n,,,,A Survey of Things,,,,,,2501.00001,,,,,"]

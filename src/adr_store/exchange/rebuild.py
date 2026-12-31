@@ -337,8 +337,10 @@ class _Rebuild:
         folder = f"applicability/{self.id['snapshot']}"
         for base in ("", BASE):
             rows, id_ = self.rows(f"{base}validity"), self.id[f"{base}applicability"]
+            private = {} if base else {r["doc_id"]: r for r in self.rows("validity_private")}
             if id_ is None:
                 self.none_left({r["doc_id"]: r for r in rows}, f"{base}validity", "document")
+                self.none_left(private, "validity_private", "document")
                 continue
             curated = f"{folder}/curated-{(self.id['curation'] or '')[:16]}-{id_[:16]}.json"
             path = curated if not base and curated in self.headers else (
@@ -347,7 +349,11 @@ class _Rebuild:
             header = dict(self.headers[path]) if not base and path != curated and (
                 self.id["base_applicability"] is not None) and path in self.headers else (
                 self.header(path, f"{base}validity"))
-            record = header | {"records": {r["doc_id"]: codec.join_envelope(r) for r in rows}}
+            record = header | {"records": {
+                r["doc_id"]: codec.join_envelope(r, private.pop(r["doc_id"], None),
+                                                 "base_validity" if base else "validity_private")
+                for r in rows}}
+            self.none_left(private, "validity_private", "document")
             self.write(path, stored(ap.ApplicabilityOverlay, record, f"{base}validity"), id_,
                        f"{base}validity")
 

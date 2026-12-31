@@ -2664,6 +2664,34 @@
       "x-rule": "doc",
       "x-unhashed": []
     },
+    "validity_private": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "curated_by": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "doc_id",
+          "curated_by"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "doc_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
     "value_sources": {
       "description": "Who sees a row: who may see the document `doc_id`.",
       "items": {

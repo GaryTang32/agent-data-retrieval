@@ -181,6 +181,33 @@ def test_damage_is_found_when_the_export_says_that_it_fits(table, gov, tmp_path)
             refused(signed(damaged(gov, table, damage)), tmp_path, ".")
 
 
+HALVES = {
+    "no row": lambda v, p: (v, []),
+    "a row for a document with a derived end": lambda v, p: (v, [*p, p[0] | {
+        "doc_id": next(r["doc_id"] for r in v if r["doc_id"] != p[0]["doc_id"])}]),
+    "a row for no document": lambda v, p: (v, [*p, p[0] | {"doc_id": "0" * 64}]),
+    "no source": lambda v, p: ([r | {"provenance": r["provenance"].replace(
+        '"source":"curation"', '"source":"fr.dates"')} for r in v], p),
+    "the id in the source": lambda v, p: ([r | {"provenance": r["provenance"].replace(
+        '"source":"curation"', f'"source":"curation:{p[0]["curated_by"]}"')} for r in v], []),
+    "no id": lambda v, p: (v, [r | {"curated_by": "x"} for r in p])}
+
+
+@pytest.mark.parametrize("change", HALVES)
+def test_a_repaired_end_and_its_proposal_must_match(change, gov, tmp_path):
+    """The reader's row says that a decision gave the end, the owner's row says which."""
+    v, p = HALVES[change](gov["validity"], gov["validity_private"])
+    assert (v, p) != (gov["validity"], gov["validity_private"])
+    refused(signed(gov | {"validity": v, "validity_private": p}), tmp_path, "^validity_private: ")
+
+
+def test_the_dates_before_the_decisions_come_from_no_decision(gov, tmp_path):
+    bad = [r | {"provenance": canon([{"field": "valid_to", "source": "curation",
+                                     "char_start": None, "char_end": None}])}
+           for r in gov["base_validity"]]
+    refused(signed(gov | {"base_validity": bad}), tmp_path, "^base_validity: .*decision")
+
+
 def test_a_row_given_twice_is_refused(gov, tmp_path):
     for table in ("documents", "units", "edges", "store_files", "export", "identity"):
         refused(signed(gov | {table: [*gov[table], gov[table][0]]}), tmp_path, f"^{table}: ")

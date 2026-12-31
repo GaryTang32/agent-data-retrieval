@@ -6,15 +6,23 @@ import json
 import os
 import re
 import shutil
+from dataclasses import replace
 
 import pytest
 
 from adr_store import acl
+from adr_store.applicability import Applicability, Provenance
 from adr_store.curation.state import read_state
 from adr_store.exchange import layout
 from adr_store.exchange import rows as rows_module
 from adr_store.exchange.codec import SplitUnit
-from adr_store.exchange.layout import full_files, is_store_file, refuse_unsupported, store_state
+from adr_store.exchange.layout import (
+    full_files,
+    is_store_file,
+    parts,
+    refuse_unsupported,
+    store_state,
+)
 from adr_store.exchange.model import BASE, BASED, TABLES, ExchangeError, canon, check_row
 from adr_store.exchange.rows import AccessFiles, full_rows, no_foreign_ids
 from adr_store.graph.overlay import load_graph
@@ -515,3 +523,34 @@ def test_the_state_tells_that_a_store_moved(copied):
     os.remove(m.path / "curation" / "MOVE")
     seen.add(store_state(m.path))
     assert len(seen) == 15
+
+
+# -- the ends that a decision gave -----------------------------------------------------------------
+
+def test_a_repaired_end_does_not_name_its_proposal(rows):
+    got = rows("gov")
+    named = {r["doc_id"] for r in got["validity"] if '"source":"curation"' in r["provenance"]}
+    assert named and named == {r["doc_id"] for r in got["validity_private"]}
+    every = {r["proposal_id"] for r in got["proposals"]}
+    assert {r["curated_by"] for r in got["validity_private"]} <= every
+    assert not [i for i in every for r in got["validity"] if i in str(r)]
+
+
+def test_derived_dates_that_name_a_decision_stop_the_export(stores):
+    p = parts(stores("gov").path)
+    made = rows_module.rows_of(replace(p, base_overlay=p.overlay), None, None)
+    with pytest.raises(ExchangeError, match="^base_validity: .*decision"):
+        list(made["base_validity"]())
+
+
+@pytest.mark.parametrize("sources", [["curation"], ["curation:"], ["curation:" + "a" * 63],
+                                     ["curation:" + "a" * 64, "curation:" + "b" * 64]])
+def test_a_source_that_would_not_come_back_stops_the_export(sources, stores):
+    p = parts(stores("gov").path)
+    doc, e = next(iter(sorted(p.overlay.records.items())))
+    bad = e.model_copy(update={"provenance": [Provenance(field="valid_to", source=s)
+                                              for s in sources]})
+    o = Applicability(p.overlay.overlay_id, p.overlay.snapshot, p.overlay.records | {doc: bad})
+    for table in ("validity", "validity_private"):
+        with pytest.raises(ExchangeError, match=f"^validity: .*{doc[:12]}"):
+            list(rows_module.rows_of(replace(p, overlay=o), None, None)[table]())

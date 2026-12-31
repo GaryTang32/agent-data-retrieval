@@ -23,7 +23,7 @@ from adr_store.exchange.model import (
 
 SEED6B = 20261231
 # the schema of 1.0; a change of the format needs a new version, and so a new line here
-SCHEMAS = {"1.0": "f8e56b2cf98d2e248a653275bb8badf6360194a0256bce63c0ed8adb121c66cc"}
+SCHEMAS = {"1.0": "b0c9f7b01eaa449a5fc06f039d1aeacb181742074ca168e9ec52c6176488edf1"}
 DOC, OTHER = "a" * 64, "b" * 64
 ACCESS = TABLES["access"]
 VALUE = {"table": "t", "row_id": "r", "column": "c", "item": 0, "doc_id": DOC, "start": 1, "end": 2,

@@ -354,11 +354,21 @@ class _Tables:
                                     f"another document")
             yield from elements
 
-    def validity(self, base: str = "") -> Iterator[Row]:
+    def _split_dates(self, base: str = "") -> Iterator[tuple[Row, Row | None]]:
         o: Applicability | None = self.p.base_overlay if base else self.p.overlay
         for doc_id, e in sorted(o.records.items()) if o is not None else ():
             if self.r.has(doc_id):
                 yield codec.split_envelope(e.model_dump(mode="json"))
+
+    def validity(self, base: str = "") -> Iterator[Row]:
+        for row, private in self._split_dates(base):
+            if base and private is not None:
+                raise ExchangeError(f"{base}validity: the dates of {row['doc_id'][:12]} before the "
+                                    f"decisions name a decision, which has no place here")
+            yield row
+
+    def validity_private(self) -> Iterator[Row]:
+        yield from (private for _, private in self._split_dates() if private is not None)
 
     # -- access
 
