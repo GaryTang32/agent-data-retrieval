@@ -37,6 +37,10 @@ analysis = ["z3-solver==5.3.3.0"]
 # lazy community detection (Phase 5 spec §8, P17): only adr_store.graph.communities imports
 # networkx, inside its functions; CI installs .[dev,mcp,graph]
 graph = ["networkx==3.5"]
+# `adr export` and `adr import` (Phase 6B spec §8): only the target's module in adr_store.exchange
+# imports its library; the core install and `adr mcp` never do
+export = ["duckdb==2.0.1", "pyiceberg[sql-sqlite]==0.12.0", "psycopg[binary]==3.3.11",
+          "neo4j==6.4.1"]
 
 [project.scripts]
 adr-eval = "adr_eval.cli:main"

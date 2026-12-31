@@ -1,0 +1,592 @@
+"""A store as the rows of the exchange tables (Phase 6B spec §6).
+
+`full_rows` gives a function per table; each call reads the store again and yields the table's rows.
+Rows are made while they are read: of the documents one is in memory at a time, of the builds one
+units build and one graph.
+
+**Nothing leaves that would not come back.** What a file's records were split into is joined again
+and must give the bytes of the file, by its hash; a store that holds something else is refused with
+the record's name. So a value that this code would lose stops the export, not the import.
+
+**No hidden reference.** `no_foreign_ids` refuses a row whose `rest`, or other JSON column, holds
+the id of a document or unit that is not the row's own (plan ruling M5). A row rule cannot hide a
+part of a column, so such a reference needs a table. Tables that only the owner reads are left out.
+
+The `identity` row holds the id of all the other rows. Its function reads the tables that were not
+read to their end before it, so a writer gives it last."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass
+from functools import cached_property, partial
+from pathlib import Path
+from typing import Any
+
+from adr_store.applicability import Applicability
+from adr_store.curation.gaps import _records as read_gaps
+from adr_store.curation.gaps import gaps_path
+from adr_store.curation.model import proposal_id
+from adr_store.curation.proposals import all_entries, log_path, read_log
+from adr_store.curation.state import CURATION_DIR, load_set
+from adr_store.dedup import DedupOverlay
+from adr_store.exchange import codec
+from adr_store.exchange.codec import SplitUnit, line, sha256
+from adr_store.exchange.layout import (
+    ACCESS_FILES,
+    HEADER,
+    Parts,
+    document_files,
+    mixed_files,
+    parts,
+    small_files,
+)
+from adr_store.exchange.model import (
+    BASE,
+    EXCHANGE_VERSION,
+    TABLES,
+    Digests,
+    ExchangeError,
+    Row,
+    canon,
+    id_of,
+    table_digests,
+)
+from adr_store.graph.overlay import Graph, _json, load_graph
+from adr_store.graph.pages import page_row
+from adr_store.records import canonical_json
+from adr_store.tables.overlay import _read_table
+from adr_store.units.envelope import unit_id
+from adr_store.units.overlay import UnitsManifest, _read_unit_file
+
+Rows = Callable[[], Iterator[Row]]
+_JSON_COLUMNS = frozenset(c.name for t in TABLES.values() if t.rule != "owner"
+                          for c in t.columns if c.type == "json")
+_DOC = re.compile(r"(?=([0-9a-f]{64}))")            # also inside a longer run of digits
+_UNIT_END = re.compile(r"/[0-9a-f]{12}/([0-9a-f]{16})(?![0-9a-f])")
+
+
+@dataclass(frozen=True)
+class AccessFiles:
+    """The owner's directory and policy, of which a store keeps only the hashes."""
+
+    directory: bytes
+    policy: bytes
+
+
+# -- the check of M5 -------------------------------------------------------------------------------
+
+def _texts(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield k
+            yield from _texts(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _texts(v)
+
+
+def no_foreign_ids(row: Row, docs: AbstractSet[str], units: AbstractSet[str]) -> None:
+    """ExchangeError when a JSON column of `row` holds the id of one of `docs` or `units` that is
+    not the row's own `doc_id` or `unit_id`, alone or inside a longer text. The end of a unit's id
+    names its document, so the id of a unit of another build is found too."""
+    own_doc, own_unit = row.get("doc_id"), row.get("unit_id")
+    for name in _JSON_COLUMNS & row.keys():
+        if (text := row[name]) is None:
+            continue
+        found = next((m[1] for m in _DOC.finditer(text) if m[1] != own_doc and m[1] in docs), None)
+        if found is None and (units or "/" in text):
+            found = next((s for s in _texts(json.loads(text))
+                          if s != own_unit and (s in units or _names_a_unit(s, own_unit, docs))),
+                         None)
+        if found is not None:
+            what = ", ".join(f"{k} {str(row[k])[:80]!r}" for k in (
+                "table", "row_id", "unit_id", "node_id", "element_id", "doc_id") if row.get(k))
+            raise ExchangeError(f"{name} of the row with {what} holds the id {found[:80]!r} of "
+                                f"another document or unit: the exchange format needs a table for "
+                                f"such a reference, so that it can be hidden with what it names")
+
+
+def _names_a_unit(s: str, own: str | None, docs: AbstractSet[str]) -> bool:
+    return any((own is None or not s[:m.end()].endswith(own)) and _known(m[1], docs)
+               for m in _UNIT_END.finditer(s))
+
+
+def _known(doc16: str, docs: AbstractSet[str]) -> bool:
+    return any(d.startswith(doc16) for d in docs)
+
+
+# -- reading ---------------------------------------------------------------------------------------
+
+def _whole(what: str, data: bytes) -> list[bytes]:
+    """The lines of a log. A last line without its newline is what a stop left of a line that was
+    never reported as made: it could not come back, so it is refused, not dropped."""
+    *lines, torn = data.split(b"\n")
+    if torn:
+        raise ExchangeError(f"{what} ends in a line that was never finished; it says nothing: cut "
+                            f"it off to export the store")
+    return lines
+
+
+@dataclass(frozen=True)
+class _Units:
+    """One units build: its records and the document of each unit."""
+
+    records: dict[str, list[dict]]      # by type
+    docs: Mapping[str, str]
+
+
+class _Reader:
+    """The records of a store, with the last units build and the last graph kept."""
+
+    def __init__(self, p: Parts):
+        self.p = p
+        self._units: tuple[str, _Units] | None = None
+        self._graph: tuple[str, Graph] | None = None
+
+    @cached_property
+    def docs(self) -> frozenset[str]:
+        return frozenset(self.p.store.doc_ids())
+
+    @cached_property
+    def _by16(self) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for d in self.docs:
+            out.setdefault(d[:16], []).append(d)
+        return out
+
+    def _build(self, base: str) -> tuple[str | None, UnitsManifest | None, str | None]:
+        """The units id, the units manifest and the graph id of the main or the base build."""
+        p = self.p
+        if not base:
+            return p.ids.units, p.units, p.ids.graph
+        return (None, None, None) if p.base is None else (p.base.units, p.base_units, p.base.graph)
+
+    def units(self, base: str = "") -> _Units:
+        id_, m, _ = self._build(base)
+        if m is None:
+            return _Units({}, {})
+        if self._units is None or self._units[0] != id_:
+            self._units = None      # before the next is read: two do not fit beside each other
+            self._units = (id_, self._read_units(m))
+        return self._units[1]
+
+    def _read_units(self, m: UnitsManifest) -> _Units:
+        records, docs = {}, {}
+        for f in m.units:
+            records[f.type] = [json.loads(x) for x in _read_unit_file(
+                self.p.path, self.p.snapshot, f).splitlines()]
+            for u in records[f.type]:
+                if u["type"] != f.type or u["doc_id"] not in self.docs or u["unit_id"] != unit_id(
+                        u["type"], u["canonical_ref"], u["version"], u["doc_id"]):
+                    raise ExchangeError(f"units: {u['unit_id']!r} is not the id of a {f.type} of a "
+                                        f"document of the store")
+                docs[u["unit_id"]] = u["doc_id"]
+        return _Units(records, docs)
+
+    def doc_of(self, base: str) -> Callable[[str], str]:
+        """The document of a unit: of one that the build has not, the one whose id begins with the
+        end of the unit's id."""
+        known = self.units(base).docs
+
+        def doc_of(unit: str) -> str:
+            if (doc := known.get(unit)) is not None:
+                return doc
+            m = re.search(_UNIT_END.pattern + r"\Z", unit)
+            found = self._by16.get(m[1], []) if m else []
+            if len(found) != 1:
+                raise ExchangeError(f"the reference to {unit[:120]!r} names no unit of a document "
+                                    f"of the store, so no rule could hide it")
+            return found[0]
+        return doc_of
+
+    def graph(self, base: str) -> Graph | None:
+        id_ = self._build(base)[2]
+        if id_ is None:
+            return None
+        if self._graph is None or self._graph[0] != id_:
+            self._graph = None
+            self._graph = (id_, load_graph(self.p.path, id_, history=True))
+        return self._graph[1]
+
+
+def _same_bytes(what: str, joined: Iterable[bytes], stored: str) -> None:
+    """Refuse a file whose records, split and joined, are not its bytes."""
+    h = hashlib.sha256()
+    for data in joined:
+        h.update(data)
+    if h.hexdigest() != stored:
+        raise ExchangeError(f"{what} would not come back from its rows as it is stored: it is not "
+                            f"in the form that this version writes")
+
+
+# -- the tables ------------------------------------------------------------------------------------
+
+class _Tables:
+    """A generator per table; `base` is `base_` for the build before the decisions."""
+
+    def __init__(self, p: Parts, access: AccessFiles | None, settings: str | None):
+        self.p, self.r, self.files, self.settings = p, _Reader(p), access, settings
+
+    # -- documents
+
+    def documents(self) -> Iterator[Row]:
+        for doc_id in self.p.store.doc_ids():
+            blob, text, _ = (self.p.path / f for f in document_files(doc_id))
+            raw = blob.read_bytes()
+            if sha256(raw) != doc_id:
+                raise ExchangeError(f"documents: the bytes of {doc_id[:12]} in {blob} are not "
+                                    f"those of its id")
+            record = self._record(doc_id)
+            row = codec.split_document(record, self.p.store.text(doc_id), raw)
+            if (row["byte_length"], row["text_length"]) != (len(raw), len(row["text"])):
+                raise ExchangeError(f"documents: {doc_id[:12]} has another length than its record "
+                                    f"says ({text})")
+            yield row
+
+    def _record(self, doc_id: str) -> dict:
+        self.p.store.source(doc_id)         # checks the file against the snapshot
+        return json.loads((self.p.path / document_files(doc_id)[2]).read_bytes())
+
+    def elements(self) -> Iterator[Row]:
+        for doc_id in self.p.store.doc_ids():
+            data = (self.p.path / document_files(doc_id)[2]).read_bytes()
+            record = self._record(doc_id)
+            elements = [codec.split_element(e) for e in record["elements"]]
+            source = codec.split_document(record, "", b"")
+            joined = [codec.join_element(e) for e in sorted(elements, key=lambda e: e["order"])]
+            _same_bytes(f"elements: the record of {doc_id[:12]}",
+                        [line(codec.join_document(source, joined))], sha256(data))
+            if any(e["doc_id"] != doc_id for e in elements):
+                raise ExchangeError(f"elements: the record of {doc_id[:12]} holds an element of "
+                                    f"another document")
+            yield from elements
+
+    def validity(self, base: str = "") -> Iterator[Row]:
+        o: Applicability | None = self.p.base_overlay if base else self.p.overlay
+        for _, e in sorted(o.records.items()) if o is not None else ():
+            yield codec.split_envelope(e.model_dump(mode="json"))
+
+    # -- access
+
+    def access(self) -> Iterator[Row]:
+        for doc_id, principals in sorted(self.p.acl.docs.items()):
+            yield from ({"doc_id": doc_id, "principal": x} for x in principals)
+
+    def members(self) -> Iterator[Row]:
+        for user, principals in sorted(self.p.acl.directory.items()):
+            yield from ({"user": user, "principal": x} for x in principals)
+
+    # -- typed tables
+
+    def _table_rows(self) -> Iterator[tuple[str, int, dict]]:
+        """(table, place, record) of every row of the typed tables."""
+        for t in self.p.tables.tables if self.p.tables is not None else ():
+            for n, x in enumerate(_read_table(self.p.path, self.p.snapshot, t).splitlines()):
+                yield t.table, n, json.loads(x)
+
+    def _split_rows(self) -> Iterator[tuple[int, Row, list[Row]]]:
+        for table, n, record in self._table_rows():
+            stored = line(record)
+            row, sources = codec.split_table_row(table, record)
+            if line(codec.join_table_row(row, sources)) != stored:
+                raise ExchangeError(f"table_rows: row {n + 1} of {table} would not come back from "
+                                    f"its rows as it is stored")
+            yield n, row, sources
+
+    def table_rows(self) -> Iterator[Row]:
+        yield from (row for _, row, _ in self._split_rows())
+
+    def value_sources(self) -> Iterator[Row]:
+        for _, _, sources in self._split_rows():
+            yield from sources
+
+    # -- units
+
+    def _split_units(self, base: str) -> Iterator[SplitUnit]:
+        doc_of, build = self.r.doc_of(base), self.r.units(base)
+        for type_, records in build.records.items():
+            for u in records:
+                yield self._split_unit(type_, u, doc_of)
+
+    def _split_unit(self, type_: str, u: dict, doc_of: Callable[[str], str]) -> SplitUnit:
+        name = u["unit_id"]
+        try:
+            return SplitUnit(json.loads(json.dumps(u)), doc_of)
+        except (KeyError, TypeError, AttributeError, IndexError) as e:
+            raise ExchangeError(f"units: {name!r} is not in the form of a {type_} that the "
+                                f"exchange format knows ({type(e).__name__}: {e})") from e
+
+    def _check_units(self, base: str) -> None:
+        """Every unit file of the build comes back from its rows."""
+        m = self.r._build(base)[1]
+        doc_of, build = self.r.doc_of(base), self.r.units(base)
+        for f in m.units if m is not None else ():
+            def joined(records: list[dict], type_: str) -> Iterator[bytes]:
+                for u in records:
+                    x = self._split_unit(type_, u, doc_of)
+                    place = {q["id"]: q["position"] for q in x.positions}
+                    data = line(codec.join_unit(x.unit, x.sources, [
+                        (k, place.get(k["link_id"])) for k in x.links], x.private))
+                    if data != line(u):
+                        raise ExchangeError(f"units: {u['unit_id']!r} would not come back from its "
+                                            f"rows as it is stored")
+                    yield data
+            records = build.records[f.type]
+            if [u["unit_id"] for u in records] != sorted({u["unit_id"] for u in records}):
+                raise ExchangeError(f"units: {f.file} is not sorted by unit id")
+            _same_bytes(f"units: {f.file}", joined(records, f.type), f.sha256)
+
+    def units(self, base: str = "") -> Iterator[Row]:
+        self._check_units(base)
+        yield from (x.unit for x in self._split_units(base))
+
+    def unit_sources(self, base: str = "") -> Iterator[Row]:
+        for x in self._split_units(base):
+            yield from x.sources
+
+    def unit_links(self, base: str = "") -> Iterator[Row]:
+        for x in self._split_units(base):
+            yield from x.links
+
+    def unit_private(self, base: str = "") -> Iterator[Row]:
+        yield from (x.private for x in self._split_units(base))
+
+    def positions(self, base: str = "") -> Iterator[Row]:
+        if not base:
+            for n, row, _ in self._split_rows():
+                yield {"list": codec.rows_list(row["table"]), "id": row["row_id"], "position": n}
+        for x in self._split_units(base):
+            yield from x.positions
+
+    # -- the graph
+
+    def nodes(self, base: str = "") -> Iterator[Row]:
+        if (g := self.r.graph(base)) is not None:
+            self._check_graph(g, base)
+            yield from ({"node_id": i, "kind": n.kind} for i, n in sorted(g.nodes.items()))
+
+    def _split_nodes(self, base: str) -> Iterator[tuple[Row, list[Row]]]:
+        if (g := self.r.graph(base)) is None:
+            return
+        doc_of = self.r.doc_of(base)
+        for _, contributions in sorted(g.contributions.items()):
+            for doc_id, n in contributions:
+                yield codec.split_node(doc_id, n.model_dump(mode="json"), doc_of)
+
+    def _split_edges(self, base: str) -> Iterator[tuple[Row, list[Row]]]:
+        g = self.r.graph(base)
+        for e in g.edges if g is not None else ():
+            yield codec.split_edge(e.model_dump(mode="json"))
+
+    def _check_graph(self, g: Graph, base: str) -> None:
+        """Every file of the build but its header comes back from its rows."""
+        files = codec.graph_files(
+            ((part["doc_id"], codec.join_node(g.nodes[part["node_id"]].kind, part, sources))
+             for part, sources in self._split_nodes(base)),
+            (codec.join_edge(row, sources) for row, sources in self._split_edges(base)))
+        m = g.manifest
+        listed = [*m.shards.values(), *m.cross.values(), *([m.history] if m.history else [])]
+        if files.keys() - {f.path for f in listed}:
+            raise ExchangeError(f"edges: graph {g.graph_id[:12]} holds an edge in another file "
+                                f"than its sources say")
+        for f in listed:
+            _same_bytes(f"graph {g.graph_id[:12]}: {f.path}", [files.get(f.path, b"")], f.sha256)
+        if m.pages is not None:
+            _same_bytes(f"pages: {m.pages.path} of graph {g.graph_id[:12]}", (
+                line(codec.join_page(codec.split_page(page_row(p))))
+                for p in sorted(g.pages, key=lambda p: p.page_id)),
+                m.pages.sha256)
+        _same_bytes(f"names: {m.lexicon.path} of graph {g.graph_id[:12]}",
+                    [_json({k: list(v) for k, v in g.lexicon.items()})], m.lexicon.sha256)
+
+    def node_parts(self, base: str = "") -> Iterator[Row]:
+        yield from (part for part, _ in self._split_nodes(base))
+
+    def node_sources(self, base: str = "") -> Iterator[Row]:
+        for _, sources in self._split_nodes(base):
+            yield from sources
+
+    def edges(self, base: str = "") -> Iterator[Row]:
+        yield from (row for row, _ in self._split_edges(base))
+
+    def edge_sources(self, base: str = "") -> Iterator[Row]:
+        for _, sources in self._split_edges(base):
+            yield from sources
+
+    def pages(self, base: str = "") -> Iterator[Row]:
+        g = self.r.graph(base)
+        for p in g.pages if g is not None else ():
+            yield from codec.split_page(page_row(p))
+
+    def names(self, base: str = "") -> Iterator[Row]:
+        g = self.r.graph(base)
+        for name, ids in sorted(g.lexicon.items()) if g is not None else ():
+            yield {"name": name, "node_ids": canon(list(ids))}
+
+    # -- what only the owner reads
+
+    def duplicates(self) -> Iterator[Row]:
+        for path in self.p.duplicates:
+            data = path.read_bytes()
+            DedupOverlay.model_validate_json(data)
+            overlay = json.loads(data)
+            rows = [codec.split_cluster(path.stem, c) for c in overlay.pop("clusters")]
+            _same_bytes(f"duplicates: {path.name}", [line(overlay | {
+                "clusters": [codec.join_cluster(r) for r in rows]})], sha256(data))
+            for r in rows:
+                yield from r
+
+    def proposals(self) -> Iterator[Row]:
+        held: dict[str, list[str]] = {}
+        for id_ in self.decision_sets:
+            s = load_set(self.p.path, id_)
+            for p in s.proposals:
+                held.setdefault(proposal_id(p), []).append(id_)
+        entries = sorted(all_entries(self.p.path), key=lambda e: e.pid)
+        if missing := held.keys() - {e.pid for e in entries}:
+            raise ExchangeError(f"proposals: the file of {min(missing)[:12]}, which a decision set "
+                                f"holds, is missing")
+        for e in entries:
+            yield codec.split_proposal(e.pid, e.proposal.model_dump(mode="json"),
+                                       held.get(e.pid, []), self.p.ids.curation)
+
+    @cached_property
+    def decision_sets(self) -> list[str]:
+        return sorted(f.stem for f in (self.p.path / CURATION_DIR / "sets").glob("*.json"))
+
+    def decision_log(self) -> Iterator[Row]:
+        path = log_path(self.p.path)
+        if path.exists():
+            _whole(str(path), path.read_bytes())
+            for n, d in enumerate(read_log(self.p.path), 1):
+                yield codec.split_decision(n, d.model_dump(mode="json"))
+
+    def gaps(self) -> Iterator[Row]:
+        path = gaps_path(self.p.path)
+        if path.exists():
+            _whole(str(path), path.read_bytes())
+            for n, g in enumerate(read_gaps(self.p.path), 1):
+                yield codec.split_gap(n, g.model_dump(mode="json"))
+
+    def store_files(self) -> Iterator[Row]:
+        for f in small_files(self.p):
+            yield {"path": f, "bytes": (self.p.path / f).read_bytes()}
+        for f in mixed_files(self.p):
+            yield {"path": f + HEADER, "bytes": self._header(f)}
+        if self.files is not None:
+            for f, data in zip(ACCESS_FILES, (self.files.directory, self.files.policy),
+                               strict=True):
+                yield {"path": f, "bytes": data}
+
+    def _header(self, file: str) -> bytes:
+        """The file without its rows. An access list without a principal has no row, so the header
+        keeps it, empty."""
+        data = (self.p.path / file).read_bytes()
+        header = json.loads(data)
+        if file.startswith("acl/"):
+            if canonical_json(self.p.acl) != data or any(
+                    x != sorted(set(x)) for part in ("docs", "directory")
+                    for x in header[part].values()):
+                raise ExchangeError(f"access: {file} is not in the form that `adr acl sync` writes")
+            for part in ("docs", "directory"):
+                header[part] = {k: [] for k, v in header[part].items() if not v}
+        else:
+            del header["clusters" if file.startswith("dedup/") else "records"]
+        return line(header)
+
+    # -- the export itself
+
+    def export(self) -> Iterator[Row]:
+        """The backend that writes it says whether it enforces access, and that it is complete."""
+        yield {"format_version": EXCHANGE_VERSION, "scope": "full", "corpus": self.p.corpus,
+               "acl_synced_at": self.p.acl.model_dump(mode="json")["synced_at"],
+               "access_enforced": False, "complete": False}
+
+    def identity(self) -> Row:
+        """The row without what is made from all rows."""
+        p = self.p
+        base = p.base
+        return {
+            "exchange_id": None, "tables": None, "snapshot": p.snapshot, "acl_snapshot": p.acl_id,
+            "applicability": None if p.overlay is None else p.overlay.overlay_id,
+            "duplicates": canon([sha256(d.read_bytes()) for d in p.duplicates]),
+            "tables_id": p.tables_id, "units_id": p.ids.units, "graph_id": p.ids.graph,
+            "curation": p.ids.curation, "decision_sets": canon(self.decision_sets),
+            "base_applicability": None if p.base_overlay is None else p.base_overlay.overlay_id,
+            "base_units_id": None if base is None else base.units,
+            "base_graph_id": None if base is None else base.graph,
+            "search_settings": self.settings}
+
+
+def search_settings(store_path: Path) -> str | None:
+    """The settings of the active index, as `identity.search_settings` has them; None without one.
+    Its path on this machine is left out."""
+    path = Path(store_path) / "index" / "active.json"
+    try:
+        settings = json.loads(path.read_bytes())
+        del settings["path"]
+        return canon(settings)
+    except FileNotFoundError:
+        return None
+    except (ValueError, KeyError, TypeError) as e:
+        raise ExchangeError(f"{path} is damaged, so the search settings are not known; run `adr "
+                            f"index` again") from e
+
+
+def full_rows(store_path: Path, access: AccessFiles | None) -> dict[str, Rows]:
+    """For each table of the format, a function that yields its rows for a full export of the store.
+    `access` are the owner's access files, checked against the hashes in the access list in use;
+    None leaves them out. StoreError for a store that is damaged, or holds what the format has no
+    place for; some of it only while the rows are read."""
+    return rows_of(parts(store_path), access, search_settings(store_path))
+
+
+def rows_of(p: Parts, access: AccessFiles | None, settings: str | None) -> dict[str, Rows]:
+    if access is not None:
+        for what, data, want in (("directory", access.directory, p.acl.directory_sha256),
+                                 ("policy", access.policy, p.acl.policy_sha256)):
+            if sha256(data) != want:
+                raise ExchangeError(f"the access {what} given is not the file that the access list "
+                                    f"in use was made from")
+    t, seen = _Tables(p, access, settings), Digests()
+
+    def checked(name: str) -> Iterator[Row]:
+        table = TABLES[name]
+        base = BASE if name.startswith(BASE) else ""
+        make = getattr(t, name.removeprefix(BASE))
+        try:
+            rows = make(base) if base else make()
+            yield from seen.watch(table, rows if table.rule == "owner" else _without_ids(t, rows))
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+            raise ExchangeError(f"{name}: the store holds a record that the exchange format cannot "
+                                f"hold ({type(e).__name__}: {str(e)[:200]})") from e
+
+    out: dict[str, Rows] = {name: partial(checked, name) for name in TABLES if name != "identity"}
+
+    def identity() -> Iterator[Row]:
+        for name in TABLES:
+            if name != "identity" and name not in seen.done:
+                for _ in out[name]():
+                    pass
+        row = t.identity()
+        for _ in seen.watch(TABLES["identity"], [row]):
+            pass
+        tables = table_digests(seen.done)
+        yield row | {"exchange_id": id_of(tables), "tables": canon(tables)}
+
+    return out | {"identity": identity}
+
+
+def _without_ids(t: _Tables, rows: Iterable[Row]) -> Iterator[Row]:
+    units = t.r.units().docs.keys()
+    for row in rows:
+        no_foreign_ids(row, t.r.docs, units)
+        yield row
+
