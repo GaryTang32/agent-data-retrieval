@@ -12,9 +12,15 @@ from adr_store import acl
 from adr_store.exchange.backend import SYSTEMS
 from adr_store.exchange.model import ExchangeError
 
-WHERE = "a new directory, or an empty one (for ducklake and iceberg)"
+WHERE = ("a new directory, or an empty one (for ducklake and iceberg); the name of a new schema "
+         "(for postgres), in the database that the PG* variables of the environment name")
 NO_PROTECTION = ("An export leaves the access check of the store behind. Nothing in ducklake or "
-                 "iceberg protects it. Whoever can open it reads all of it. ")
+                 "iceberg protects it. Whoever can open it reads all of it. In postgres a full "
+                 "export has row rules: a login role reads only what the user may see to whom the "
+                 "owner maps it. They do not hold for superusers, for the role that made the "
+                 "export, for roles with BYPASSRLS, REPLICATION or access to the server's files, "
+                 "or for members of such roles. A view in postgres is readable for the role that "
+                 "made it, and whoever is granted it reads all of it. ")
 
 
 def register(subparsers) -> None:
@@ -57,7 +63,8 @@ def register(subparsers) -> None:
                     "The commands that are left to do are printed. Exit 0, or 2 when refused.")
     p.add_argument("--from", dest="from_", required=True, choices=SYSTEMS,
                    help="the system that holds the export")
-    p.add_argument("--target", required=True, metavar="WHERE", help="where the export is now")
+    p.add_argument("--target", required=True, metavar="WHERE",
+                   help="where the export is now: a directory, or for postgres a schema")
     p.add_argument("--store", type=Path, required=True, metavar="NEW",
                    help="the new store directory")
     p.set_defaults(fn=_import)

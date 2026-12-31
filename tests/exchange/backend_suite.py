@@ -283,6 +283,7 @@ class BackendSuite:
             print(json.dumps({
                 "backend": cls.name, "store": str(m.path),
                 "access": [str(tmp / "directory.json"), str(tmp / "policy.json")],
+                "now": now().isoformat(),
                 # all that an export has loaded here by now, so that no child loads it again
                 "modules": sorted(m for m, x in sys.modules.items() if x is not None and
                                   m.partition(".")[0] in ("adr_store", *cls.libraries))}),
@@ -403,7 +404,8 @@ class BackendSuite:
 
 
 def finished() -> Row:
-    return {"format_version": "1.0", "scope": "full", "corpus": None, "acl_synced_at": "x",
+    """For an export of a few tables only, which a full one cannot be."""
+    return {"format_version": "1.0", "scope": "view", "corpus": None, "acl_synced_at": "x",
             "access_enforced": False, "complete": True}
 
 

@@ -24,7 +24,7 @@ from typing import Protocol
 from adr_store.exchange.model import ExchangeError, Row, Table
 
 # each is a module of this package
-SYSTEMS = ("ducklake", "iceberg")
+SYSTEMS = ("ducklake", "iceberg", "postgres")
 INSTALL = "install it with: pip install 'adr-eval[export]'"
 OVERWRITES = "nothing that exists is overwritten"
 # what is in memory at once, beside a single row that is larger

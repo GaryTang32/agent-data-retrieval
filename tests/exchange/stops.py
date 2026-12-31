@@ -13,6 +13,7 @@ import importlib
 import json
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from adr_store.exchange import backend as frame
@@ -43,7 +44,8 @@ def _child(work: dict, job: dict) -> tuple[int, str]:
     try:
         if job["what"] == "export":
             access = AccessFiles(*(Path(p).read_bytes() for p in work["access"]))
-            export_store(Path(work["store"]), work["backend"], job["place"], Scope(None), access)
+            export_store(Path(work["store"]), work["backend"], job["place"], Scope(None), access,
+                         clock=lambda: datetime.fromisoformat(work["now"]))
         else:
             import_store(work["backend"], job["place"], Path(job["new"]))
     except Exception as e:

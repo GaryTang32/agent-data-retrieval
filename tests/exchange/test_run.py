@@ -88,11 +88,12 @@ def test_a_refused_view_says_nothing_of_the_cause(copied, tmp_path, capsys):
 
 @pytest.mark.parametrize("name", ["", "sqlite", "../run", "ducklake "])
 def test_an_unknown_system_is_refused(name):
-    with pytest.raises(ExchangeError, match="ducklake, iceberg"):
+    with pytest.raises(ExchangeError, match="ducklake, iceberg, postgres"):
         frame.backend(name)
 
 
-@pytest.mark.parametrize("name, library", [("ducklake", "duckdb"), ("iceberg", "pyiceberg")])
+@pytest.mark.parametrize("name, library", [("ducklake", "duckdb"), ("iceberg", "pyiceberg"),
+                                           ("postgres", "psycopg")])
 def test_a_missing_library_is_named(name, library, stores, tmp_path, monkeypatch):
     for module in [x for x in sys.modules if x.partition(".")[0] == library]:
         monkeypatch.setitem(sys.modules, module, None)
@@ -163,6 +164,7 @@ def test_help_states_the_two_warnings(capsys):
     assert code == 0
     assert "Whoever can open it reads all of it" in out
     assert "keeps the access list of its moment" in out
+    assert "They do not hold for superusers, for the role that made the export" in out
 
 
 def _moving(monkeypatch, m: fx.Made, times: int) -> list[int]:
