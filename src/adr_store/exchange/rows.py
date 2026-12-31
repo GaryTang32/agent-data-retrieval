@@ -589,4 +589,3 @@ def _without_ids(t: _Tables, rows: Iterable[Row]) -> Iterator[Row]:
     for row in rows:
         no_foreign_ids(row, t.r.docs, units)
         yield row
-
