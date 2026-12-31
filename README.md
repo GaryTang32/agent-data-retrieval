@@ -7,7 +7,8 @@
 > database (merged, #8): 13 of its 15 exit criteria pass, and two (Q2 and E1) fail. Phase 4,
 > knowledge units: Part 4A is measured (the procedure criterion R2 passes, the rule criterion R1
 > fails), and Part 4B waits for approval to run; Phase 5's Part 5A is measured and keeps no layer; Phase 6's
-> Part 6A, audit and repair, is measured and merged (#10), and Parts 6B and 6C are not designed yet. Interfaces, file formats and
+> Part 6A, audit and repair, is measured and merged (#10), Part 6B, store export and import, is built and
+> measured (23 result rows pass, 7 are not measured), and Part 6C is not designed yet. Interfaces, file formats and
 > results may change without notice.
 
 An all-in-one toolkit that turns unstructured documents and tools into a data lake that AI
@@ -58,7 +59,7 @@ flowchart LR
     P3["Phase 3<br/>Typed database<br/>✅ merged<br/>13 of 15 criteria pass"]
     P4["Phase 4<br/>Knowledge units<br/>🟡 4A measured<br/>4B awaits approval"]
     P5["Phase 5<br/>Graph and<br/>navigation<br/>🟡 5A measured<br/>no layer kept"]
-    P6["Phase 6<br/>Closed loop and<br/>governance<br/>🟡 6A measured<br/>6B, 6C not designed"]
+    P6["Phase 6<br/>Closed loop and<br/>governance<br/>🟡 6A, 6B measured<br/>6C not designed"]
     P0 --> P1 --> P2
     P2 --> P3 --> P5
     P2 --> P4 --> P5
@@ -77,7 +78,7 @@ flowchart LR
 | 3. Typed database | Grounded extraction into typed tables, guarded SQL, identical rebuilds | ✅ Merged (#8, [results](results/phase3/README.md)): 13 of 15 criteria pass; Q2 and E1 fail | 12 of 12 | `██████████` |
 | 4. Knowledge units | Rules, procedures and concepts as searchable records with citations | 🟡 Part 4A measured ([results](results/phase4/README.md)): R2 passes, R1 fails, and U2 is below its bar. Part 4B (rule bindings, the gate and the simulation) has not run and waits for approval | 21 of 23 | `█████████░` |
 | 5. Graph and navigation | Statement graph and navigation tree, kept only if they beat Phases 1–4 | 🟡 Part 5A measured ([results](results/phase5/README.md)): the builds pass their checks, but K2 fails and all five layers are dropped (off by default). Part 5B not run | 16 of 16 | `██████████` |
-| 6. Closed loop and governance | Audits, gap mining, exporters, a public harness | 🟡 Part 6A, audit and repair, merged (#10, [results](results/phase6/README.md)): 11 of 12 criteria pass; A4 passes on gov and is not measured on the other two stores. The 26 errors found in the gov store are [decided and applied](results/phase6/gov-decisions/README.md). 6B (exporters) and 6C (public harness) are not designed | 13 of 13 (6A) | `███░░░░░░░` |
+| 6. Closed loop and governance | Audits, gap mining, exporters, a public harness | 🟡 Part 6A, audit and repair, merged (#10, [results](results/phase6/README.md)): 11 of 12 criteria pass; A4 passes on gov and is not measured on the other two stores. The 26 errors found in the gov store are [decided and applied](results/phase6/gov-decisions/README.md). Part 6B, store export and import, is built and measured ([results](results/phase6b/README.md)): 23 result rows pass, 7 are not measured (E3, A1 and W1), 0 fail. 6C (public harness) is not designed | 13 of 13 (6A), 8 of 8 (6B) | `███████░░░` |
 
 Phases 3 and 4 can run in parallel. "Steps" are the steps in each phase's implementation plan,
 so a bar shows work done, not quality reached: a phase counts as done only when its exit
@@ -156,7 +157,7 @@ design targets taken from the research, not results.
 | **3. Typed deterministic database** | Schema contracts, grounded extraction with span checks, entity resolution, a semantic layer with guarded SQL, zero-call rebuilds with identical checksums. | **Merged (#8).** 13 of 15 exit criteria pass; Q2 (accuracy on new drawbridge questions) and E1 (grounding of two columns) fail ([results](results/phase3/README.md)) |
 | **4. Knowledge units and enforcement** | Concepts, rule cards with citations, procedure records, FAQ and table records, executable rule bindings behind review and tests. | **Part 4A measured.** Procedures (R2) pass; rules (R1) fail ([results](results/phase4/README.md)). Part 4B, the rule bindings, has not run |
 | **5. Graph and navigation layers** | Bitemporal statement graph with typed graph tools, markdown navigation tree, facet taxonomy. Each layer is kept only if it beats the earlier phases on accuracy or tokens. | **Part 5A measured; no layer kept.** The graph agent answers 0.420 of the held-out graph questions exactly, against a 0.90 bar and 0.739 for the earlier tools ([results](results/phase5/README.md)). Part 5B not run |
-| **6. Closed loop, interoperability and governance** | Gap mining and audits, spec v1.0, exporters to external catalogs and graph stores, a public neutral harness. | **Part 6A merged (#10)** (gap mining and audits, with repairs that a person approves): 11 of 12 criteria pass and one is measured on one store only ([results](results/phase6/README.md)). The rest is not designed |
+| **6. Closed loop, interoperability and governance** | Gap mining and audits, spec v1.0, exporters to external catalogs and graph stores, a public neutral harness. | **Part 6A merged (#10)** (gap mining and audits, with repairs that a person approves): 11 of 12 criteria pass and one is measured on one store only ([results](results/phase6/README.md)). **Part 6B** (export to DuckLake, Iceberg, PostgreSQL and Neo4j, and import; exchange format 1.0): 23 result rows pass, 7 are not measured, 0 fail ([results](results/phase6b/README.md)). Catalog exporters and 6C are not built |
 
 The full roadmap with exit criteria is in
 [`reports/Agent data retrieval research summary.md`](reports/Agent%20data%20retrieval%20research%20summary.md).
@@ -248,7 +249,7 @@ for access; the write-up lists every limit.
 | `config/` | Run settings, model profiles and price table; the synthetic ACL directory and policy (`config/acl/`); the table contracts and the extraction specs (`config/tables/`). No API keys are stored here. |
 | `corpora/` | Pinned manifests (SHA-256 per file) and notes for the three corpora and the ToolRet tool catalog (`corpora/tools/`). Corpus files download into `data/`, which is not committed. |
 | `golden/` | Golden question sets: `gov` and `gov-tables` (Phase 3's drawbridge questions) committed; `research` and `bench` items local only, with READMEs that pin their hashes and counts. |
-| `results/` | Recorded baseline runs and their summary; Phase 1 results in `results/phase1/`, Phase 2 results in `results/phase2/`, Phase 3 results in `results/phase3/`. |
+| `results/` | Recorded baseline runs and their summary; Phase 1 results in `results/phase1/`, Phase 2 results in `results/phase2/`, Phase 3 results in `results/phase3/`, Phase 6B results in `results/phase6b/`. |
 
 ## Evaluation harness
 
@@ -446,6 +447,34 @@ listed, and the list never says that there is one.
 
 A decision to reject or withdraw is final for that proposal: to change your mind, propose the
 repair again. If a command says that a move is pending, the next `adr curate apply` finishes it.
+
+### Export and import
+
+`adr export` writes a store to DuckLake, Apache Iceberg, PostgreSQL or Neo4j, with where each value
+came from and who may read it; `adr import` makes the same store again from a full export. They
+need the `[export]` extra:
+
+```bash
+pip install -e ".[export]"
+```
+
+```bash
+adr export --store <store> --to ducklake --target <new dir> --full
+adr export --store <store> --to postgres --target <new schema> --as user:acme-0
+adr import --from ducklake --target <dir> --store <new store>
+```
+
+There is no default scope: `--full` writes everything, for the owner, and `--as USER` writes what
+that user may see now, which cannot be imported. Two warnings:
+
+- **A full copy in DuckLake, Iceberg or Neo4j protects nothing.** Whoever can open it reads all of
+  it. Only a full export to PostgreSQL has row rules.
+- **An export keeps the access list of its moment.** A permission that is withdrawn later is not
+  withdrawn in it: delete the export and make a new one.
+
+The tables, the version rule, how to open each target and what PostgreSQL enforces are in
+[`docs/exchange-format.md`](docs/exchange-format.md); what was measured, and what was not, is in
+[`results/phase6b/README.md`](results/phase6b/README.md).
 
 ## License
 

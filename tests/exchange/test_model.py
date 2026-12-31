@@ -3,6 +3,8 @@
 import hashlib
 import json
 import random
+import re
+from pathlib import Path
 
 import pytest
 
@@ -167,3 +169,25 @@ def test_schema_file_is_current_and_named_by_the_version():
     assert set(schema()["properties"]) == set(TABLES)
     assert hashlib.sha256(json.dumps(schema(), sort_keys=True).encode()).hexdigest() == SCHEMAS[
         EXCHANGE_VERSION], "the format changed: give it a new version (docs/exchange-format.md)"
+
+
+def documented_tables() -> list[tuple[str, list[str]]]:
+    """(table, columns) as docs/exchange-format.md lists them under "## Tables": a `#### `name``
+    heading with a row per column, and one row per table of the build before repairs."""
+    doc = Path(__file__).parents[2] / "docs" / "exchange-format.md"
+    part = doc.read_text(encoding="utf-8").split("\n## Tables\n")[1].split("\n## ")[0]
+    out: list[tuple[str, list[str]]] = []
+    for line in part.splitlines():
+        if m := re.match(r"#### `(\w+)`$", line):
+            out.append((m[1], []))
+        elif m := re.match(r"\| `(base_\w+)` \| `\w+` \| (.*) \|$", line):
+            out.append((m[1], re.findall(r"`(\w+)`", m[2])))
+        elif m := re.match(r"\| `(\w+)` \|", line):
+            out[-1][1].append(m[1])
+    return out
+
+
+def test_the_format_page_lists_every_table_and_column_and_no_other():
+    documented = documented_tables()
+    assert sorted(t for t, _ in documented) == sorted(TABLES)     # each once
+    assert dict(documented) == {t.name: [c.name for c in t.columns] for t in TABLES.values()}

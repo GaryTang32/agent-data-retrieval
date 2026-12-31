@@ -2,7 +2,9 @@
 
 Date: 2026-12-31
 Status: approved by the user on 2026-12-31, with full copies to unprotected files (section 7) as
-written. Nothing is built yet. Written by the assistant after the user said "dive in your plan". Every choice the user did not make is a ruling in section 14, with its
+written. Built and measured on 2026-12-31: 23 result rows pass, 7 are not measured and 0 fail;
+some passing rows cover less than their bar, and one part of A1 is not met in four known cases
+([results](../../../results/phase6b/README.md)). Written by the assistant after the user said "dive in your plan". Every choice the user did not make is a ruling in section 14, with its
 reason and what it costs if it is wrong. P12–P21 follow a builder check of the same day against the
 code and the stores, and are reflected in the sections they touch.
 Sources: the Phase 6 design (`2026-12-28-phase6-design.md`, section 16), the Phase 6 row of
@@ -124,7 +126,7 @@ back into a store. Each system has a small writer and reader for rows and nothin
 | `edges` | dated relation | ids, predicate, valid and recorded intervals |
 | `edge_sources`, `node_sources` | quoted span | id, `doc_id`, start, end |
 | `pages`, `names`, `duplicates` | claim on a page of the graph, name in its lexicon, near-duplicate passage | full exports only |
-| `positions`, `unit_private` | place in a stored order; values of a unit that name the whole store | full exports only |
+| `positions`, `unit_private`, `validity_private` | place in a stored order; values of a unit that name the whole store; the proposal that gave an end date | full exports only |
 | `proposals` | repair ever proposed | id, kind, target, change, evidence, reason, whether it is in force; full exports only |
 | `decision_log` | decision | proposal, action, steward, note, time; full exports only |
 | `base_…` | as the table of that name, for the build before repairs | full exports only |
