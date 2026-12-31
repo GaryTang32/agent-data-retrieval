@@ -70,7 +70,7 @@ Measured on scratch curation stores (test fixtures, although the row is filed un
 - hidden but not stuck: 10 of 10 refused in the words for an unknown id;
 - 0 content shown to a steward who may not see it.
 
-The second kind of stuck repair, its document gone, and the return to the base ids after a withdrawal were not measured by the probe. They rest on one committed test, `test_a_repair_whose_document_left_the_store_is_stuck_and_can_be_withdrawn` in [`tests/store/test_curation_apply.py`](../../tests/store/test_curation_apply.py), which covers one case, not the ten that the bar asks for. The `base_ids_back: true` in the row's counts is set by the probe and is not a measurement of it.
+The second kind of stuck repair, its document gone, and the return to the base ids after a withdrawal were not measured by the probe. They rest on one committed test, `test_a_repair_whose_document_left_the_store_is_stuck_and_can_be_withdrawn` in [`tests/store/test_curation_apply.py`](../../tests/store/test_curation_apply.py), which covers one case, not the ten that the bar asks for. The `base_ids_back` entry in the row's counts is a pointer to that test, not a measurement of it.
 
 ## Limits
 

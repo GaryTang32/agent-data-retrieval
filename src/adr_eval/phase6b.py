@@ -42,17 +42,19 @@ MINUTES = 600       # T1's bar, in seconds
 # source of truth so a re-merge across stages reproduces them without changing any count: the probe
 # reads them to emit the note, and `merge_results` reads them to reconstruct it.
 ARTIFACT_NOTE = {
-    "A2": "Row-equality measured live on every reader; the >=500-attempt planner side-channel "
-          "clause is covered by tests/exchange/test_postgres.py::"
-          "test_a_condition_tells_nothing_of_hidden_rows (binary-search EXPLAIN probe under "
-          "hostile planner settings), not re-run here.",
+    "A2": "Row-equality measured live on every reader of all three real stores; the spec's "
+          "'0 leaks in at least 500 attempts' clause (the EXPLAIN planner side-channel) is "
+          "covered by tests/exchange/test_postgres.py::"
+          "test_a_condition_tells_nothing_of_hidden_rows on a fixture store, not re-run here.",
     "D1": "Real-store coverage is bench/DuckLake; the full bar (>=40 changes each refused) is "
           "measured on the gov fixture across DuckLake, Iceberg and PostgreSQL; Neo4j runs only "
           "with -m neo4j.",
-    "D2": "Real-store coverage is bench/DuckLake; the full bar (a stop at every write step) is "
-          "measured on the gov fixture across DuckLake, Iceberg and PostgreSQL, where the "
-          "import-stop is every step for Iceberg and every fifth plus the last three for DuckLake "
-          "and PostgreSQL; Neo4j runs only with -m neo4j.",
+    "D2": "Real-store coverage is bench/DuckLake, export stops only (the import is not stopped "
+          "here). On a small fixture of loose files the export is killed before every write step "
+          "for DuckLake, Iceberg and PostgreSQL; the import is killed before every step for "
+          "Iceberg only, and every fifth plus the last three for DuckLake and PostgreSQL, so the "
+          "import half of the bar was not run in full for those two. Neo4j (one database) runs "
+          "only with -m neo4j.",
 }
 
 
@@ -214,7 +216,9 @@ def run_criterion(name: str, store: Path, backends: list[str], scratch: Path,
 def _judge(name: str, m: Measured) -> tuple[bool | None, list[str]]:
     good, missing = globals()[f"_{name.lower()}"](m)
     missing = [*m.missing, *missing]
-    passed = False if not good else None if missing else True
+    # a recorded failure (a leak or a mismatch) is always a miss: it can never read as pass or
+    # as not-measured, whatever a stage merge did to the other counts
+    passed = False if (not good or m.failed) else None if missing else True
     return passed, missing
 
 

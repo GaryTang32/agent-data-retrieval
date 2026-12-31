@@ -254,6 +254,23 @@ def test_merge_unions_non_system_keys_across_stages():
     assert m.passed is False
 
 
+def test_a_recorded_leak_stays_a_miss_even_if_a_later_stage_clobbers_its_count():
+    """The clash the union cannot avoid: a clean stage after a leaking one overwrites
+    `written_leaks` to 0 (last writer wins). The summed `failures` still carries the leak, and the
+    judge treats any recorded failure as a miss, so the criterion never reads as a pass."""
+    leaking = Result("A1", "gov", False,
+                     {"written": 3, "written_leaks": 1, "failures": 1, "seed": 0,
+                      "not_measured": []}, "")
+    clean = Result("A1", "gov", True,
+                   {"written": 3, "written_leaks": 0, "failures": 0, "seed": 0,
+                    "not_measured": []}, "")
+    merged = phase6b._merge_counts([leaking.counts, clean.counts])
+    assert merged["written_leaks"] == 0          # count clobbered by the clean later stage
+    assert merged["failures"] == 1               # but the failure survives the sum
+    [m] = phase6b.merge_results([leaking, clean])
+    assert m.passed is False
+
+
 def test_a_not_measured_stage_carries_to_none_on_merge():
     """A1 with no system: view equality passes, the written phase is noted, so the merge is None."""
     view = Result("A1", "gov", None, {"users": 20, "rows_differ": 0, "failures": 0, "seed": 0,

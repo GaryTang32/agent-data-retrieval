@@ -62,7 +62,7 @@
         }
       },
       "criterion": "A2",
-      "note": "Row-equality measured live on every reader; the >=500-attempt planner side-channel clause is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows (binary-search EXPLAIN probe under hostile planner settings), not re-run here.",
+      "note": "Row-equality measured live on every reader of all three real stores; the spec's '0 leaks in at least 500 attempts' clause (the EXPLAIN planner side-channel) is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows on a fixture store, not re-run here.",
       "passed": true
     },
     {
@@ -81,7 +81,7 @@
         }
       },
       "criterion": "A2",
-      "note": "Row-equality measured live on every reader; the >=500-attempt planner side-channel clause is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows (binary-search EXPLAIN probe under hostile planner settings), not re-run here.",
+      "note": "Row-equality measured live on every reader of all three real stores; the spec's '0 leaks in at least 500 attempts' clause (the EXPLAIN planner side-channel) is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows on a fixture store, not re-run here.",
       "passed": true
     },
     {
@@ -100,7 +100,7 @@
         }
       },
       "criterion": "A2",
-      "note": "Row-equality measured live on every reader; the >=500-attempt planner side-channel clause is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows (binary-search EXPLAIN probe under hostile planner settings), not re-run here.",
+      "note": "Row-equality measured live on every reader of all three real stores; the spec's '0 leaks in at least 500 attempts' clause (the EXPLAIN planner side-channel) is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows on a fixture store, not re-run here.",
       "passed": true
     },
     {
@@ -208,7 +208,7 @@
         }
       },
       "criterion": "D2",
-      "note": "Real-store coverage is bench/DuckLake; the full bar (a stop at every write step) is measured on the gov fixture across DuckLake, Iceberg and PostgreSQL, where the import-stop is every step for Iceberg and every fifth plus the last three for DuckLake and PostgreSQL; Neo4j runs only with -m neo4j.",
+      "note": "Real-store coverage is bench/DuckLake, export stops only (the import is not stopped here). On a small fixture of loose files the export is killed before every write step for DuckLake, Iceberg and PostgreSQL; the import is killed before every step for Iceberg only, and every fifth plus the last three for DuckLake and PostgreSQL, so the import half of the bar was not run in full for those two. Neo4j (one database) runs only with -m neo4j.",
       "passed": true
     },
     {
