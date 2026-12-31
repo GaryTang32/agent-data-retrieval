@@ -10,7 +10,9 @@ The check of a decision and its line are one step under `curation/decisions.lock
 takes too. It is not the lock of `state.move`: a decision moves no HEAD, and an approval reads the
 units, so a joint move would wait for it, and a decision for an apply that held the other lock.
 
-A steward decides on what they see: the role widens no access (§9)."""
+A steward decides on what they see: the role widens no access (§9). One thing they can do unseen:
+withdraw, by its full id, an approved proposal that no steward can see any more (`view.stuck`). For
+any other proposal that they do not see, the words are those for an id that does not exist."""
 
 from __future__ import annotations
 
@@ -47,9 +49,9 @@ from adr_store.curation.proposals import (
     timestamp,
 )
 from adr_store.curation.rules import check, conflict
-from adr_store.curation.shape import CurationError
+from adr_store.curation.shape import CurationError, is_id
 from adr_store.curation.state import load_set, read_bytes, start, sync_path, writing
-from adr_store.curation.view import View, open_store, reading
+from adr_store.curation.view import View, open_store, reading, stuck
 from adr_store.store import Store, StoreError
 
 
@@ -66,11 +68,12 @@ def decide(store_path: Path, caller: Caller, pid: str,
     if not is_text(note):
         raise CurationError("the note is not a text")
     with reading(caller):
-        find(entries(path, caller), pid)    # an unknown id writes nothing, not even the lock
+        # an unknown id writes nothing, not even the lock
+        _find(path, entries(path, caller), pid, action)
         with writing(path, LOCK):
             rules = require_steward(path, caller)     # as it is now, after waiting for the lock
             visible = entries(path, caller)
-            e = find(visible, pid)
+            e = _find(path, visible, pid, action)
             if (e.status, action) not in NEXT:
                 raise CurationError(f"proposal {e.pid} is {e.status}: {action} is not possible")
             own = action == "approve" and e.proposal.proposer == caller.name
@@ -87,6 +90,24 @@ def decide(store_path: Path, caller: Caller, pid: str,
                          decided_at=timestamp(now), self_approved=own)
             append_line(log_path(path), canonical(d), "the decision")
     return d
+
+
+def _find(path: Path, visible: list[Entry], pid: str, action: str) -> Entry:
+    """`find`, and for a withdrawal also a stuck proposal whose full id is `pid`. A damaged store,
+    which does not say what is stuck, is no reason for other words: the steward gets those for an
+    unknown id."""
+    try:
+        return find(visible, pid)
+    except CurationError:
+        if action != "withdraw" or not is_id(pid):
+            raise
+        try:
+            known = any(s.pid == pid for s in stuck(path))
+        except StoreError:
+            known = False
+        if not known:
+            raise
+    return find(all_entries(path), pid)
 
 
 def require_steward(store_path: Path, caller: Caller) -> Stewards:

@@ -42,7 +42,7 @@ from adr_store.curation.shape import one_line
 from adr_store.curation.state import Ids
 from adr_store.curation.suggest import Around, suggest
 from adr_store.curation.transform import Orphan
-from adr_store.curation.view import reading
+from adr_store.curation.view import reading, stuck
 from adr_store.units.contracts import UNIT_TYPES
 
 FILTERED = "in the store, but not for the date or part asked for"
@@ -59,6 +59,7 @@ BLANKS = 8      # so many spaces are printed as they are; a longer run is counte
 _BLANK = str.maketrans({c: f"\\u{ord(c):04x}" for c in "\u115f\u1160\u2800\u3164\uffa0"})
 STEWARD_HELP = "; `adr curate --help` says how one becomes a steward"
 ID_HELP = "the id of the proposal, or the first 8 or more characters of it"
+WITHDRAW_HELP = "; the full id for one of `adr curate list --stuck`"
 # with spaces in it (`units.envelope.unit_id`)
 _UNIT_ID = re.compile(rf"((?:{'|'.join(UNIT_TYPES)})/.{{1,300}}?/[0-9a-f]{{12}}/[0-9a-f]{{16}})")
 
@@ -174,7 +175,8 @@ def _register_curate(subparsers) -> None:
                        ("reject", "reject an open proposal"),
                        ("withdraw", "withdraw the approval of a proposal")):
         p = command(name, _decide, f"{what}, as a steward of the store{STEWARD_HELP}")
-        p.add_argument("id", metavar="ID", help=ID_HELP)
+        p.add_argument("id", metavar="ID",
+                       help=ID_HELP + (WITHDRAW_HELP if name == "withdraw" else ""))
         p.add_argument("--note", required=True, metavar="TEXT", help="why")
     p = command("apply", _apply, "put the approved proposals in force, as a steward: build the "
                                  "units and the graph with them, compare both with those from "
@@ -199,7 +201,13 @@ def _register_curate(subparsers) -> None:
                    help="build and compare, and move nothing")
     p.add_argument("--json", action="store_true", help="print the result as JSON")
     p = command("list", _list, "list the proposals the caller can see")
-    p.add_argument("--status", default=None, choices=get_args(Status), help="only these")
+    which = p.add_mutually_exclusive_group()
+    which.add_argument("--status", default=None, choices=get_args(Status), help="only these")
+    which.add_argument("--stuck", action="store_true",
+                       help="list instead, for a steward, the approved proposals that no steward "
+                            "can see any more, since their document left the store or their "
+                            "finding is gone: the full id, by which `adr curate withdraw` takes "
+                            "them, the kind and the reason, and nothing else")
     p.add_argument("--json", action="store_true", help="print them as JSON")
     p = command("show", _show, "show a proposal: what it changes, its quotes and its decisions")
     p.description += (". Long lines are broken to fit the terminal: `adr curate list --json` gives "
@@ -371,8 +379,10 @@ def _print_apply(r: ApplyResult, shown: list[Orphan], dry_run: bool) -> None:
 
 
 def _list(a: argparse.Namespace) -> int:
-    found = [e for e in proposals.entries(a.store, audit_mod.caller_of(a.store, a.as_user))
-             if a.status in (None, e.status)]
+    caller = audit_mod.caller_of(a.store, a.as_user)
+    if a.stuck:
+        return _list_stuck(a, caller)
+    found = [e for e in proposals.entries(a.store, caller) if a.status in (None, e.status)]
     if a.json:
         # ASCII: a terminal obeys some characters that JSON may hold as they are
         print(json.dumps([{"id": e.pid, "status": e.status,
@@ -384,6 +394,18 @@ def _list(a: argparse.Namespace) -> int:
         p = e.proposal
         print_text(f"{e.pid[:12]}  {e.status}  {p.kind}  by {p.proposer} on {p.proposed_at}")
         _print_block(_pairs(p.target | p.change))
+    return 0
+
+
+def _list_stuck(a: argparse.Namespace, caller: Caller) -> int:
+    require_steward(a.store, caller)
+    found = stuck(a.store)
+    if a.json:
+        print(json.dumps([{"id": s.pid, "kind": s.kind, "reason": s.reason} for s in found],
+                         indent=2 if found else None))
+        return 0
+    for s in found:
+        print(f"{s.pid}  {s.kind}  {s.reason}")
     return 0
 
 

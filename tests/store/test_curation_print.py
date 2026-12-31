@@ -110,7 +110,8 @@ def _show(text, p, monkeypatch):
 def _list(text, p, monkeypatch):
     monkeypatch.setattr(cli_curation.audit_mod, "caller_of", lambda *a: None)
     monkeypatch.setattr(cli_curation.proposals, "entries", lambda *a: [entry(text, p)])
-    cli_curation._list(Namespace(store=None, as_user=None, status=None, json=False))
+    cli_curation._list(Namespace(store=None, as_user=None, status=None, stuck=False,
+                                 json=False))
 
 
 def _gaps(text, p, monkeypatch):

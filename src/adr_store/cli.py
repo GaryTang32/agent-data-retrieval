@@ -79,12 +79,12 @@ it writes nothing without `--save` and exits 0 whatever it finds), `adr gaps --s
 the gaps that callers reported; it writes nothing), `adr gaps request GAP --store S --as USER
 --note TEXT` (a steward's note that a document is missing) and `adr curate propose KIND
 --target JSON [--change JSON] [--evidence DOC:START:END ...] [--answers ID] [--reason TEXT]`,
-`adr curate approve|reject|withdraw ID --note TEXT`, `adr curate list [--status S] [--json]` and
-`adr curate show ID`, each with `--store S [--as USER]` (spec §7: proposals of repairs and the
-decisions of the store's stewards; both need `--as`, and neither changes a build), and `adr curate
-suggest --store S [--dry-run] [--json]` (the operator's: proposals that code can work out). `adr`
-is not a security boundary (Phase 2 spec §7.1): whoever can run it
-can read the store directory.
+`adr curate approve|reject|withdraw ID --note TEXT`, `adr curate list [--status S | --stuck]
+[--json]` and `adr curate show ID`, each with `--store S [--as USER]` (spec §7: proposals of
+repairs and the decisions of the store's stewards; both need `--as`, and neither changes a build),
+and `adr curate suggest --store S [--dry-run] [--json]` (the operator's: proposals that code can
+work out). `adr` is not a security boundary (Phase 2 spec §7.1): whoever can run it can read the
+store directory.
 
 The tools take the store as `--store <dir>` or `--corpus <name>` (the store
 `.cache/store/<name>`); `adr index` takes a corpus name or a store directory as its argument.
