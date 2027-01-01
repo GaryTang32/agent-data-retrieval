@@ -32,11 +32,15 @@ dev = ["pytest==9.2.0", "ruff==0.17.4"]
 # the MCP server (`adr mcp`, Phase 2 spec §9.1): pinned exactly; the core install does not need it
 mcp = ["mcp==2.3.0"]
 # build-time binding analysis (Phase 4 spec §12.4, P11): only adr_store.bindings.analysis imports z3,
-# the gate never does; CI installs .[dev,mcp,graph] (no z3) and every z3 test is skipped there
+# the gate never does; CI installs .[dev,mcp,graph,export] (no z3) and every z3 test is skipped there
 analysis = ["z3-solver==5.3.3.0"]
 # lazy community detection (Phase 5 spec §8, P17): only adr_store.graph.communities imports
-# networkx, inside its functions; CI installs .[dev,mcp,graph]
+# networkx, inside its functions; CI installs .[dev,mcp,graph,export]
 graph = ["networkx==3.5"]
+# `adr export` and `adr import` (Phase 6B spec §8): only the target's module in adr_store.exchange
+# imports its library; the core install and `adr mcp` never do
+export = ["duckdb==2.0.1", "pyiceberg[sql-sqlite]==0.12.0", "psycopg[binary]==3.3.11",
+          "neo4j==6.4.1"]
 
 [project.scripts]
 adr-eval = "adr_eval.cli:main"
@@ -48,11 +52,13 @@ packages = ["src/adr_eval", "src/adr_store"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-# realdata tests are opt-in: `pytest -m realdata` runs them (a later -m replaces this one)
-addopts = "-m 'not realdata'"
+# realdata and neo4j tests are opt-in: `pytest -m realdata` or `-m neo4j` runs them (a later -m
+# replaces this one)
+addopts = "-m 'not realdata and not neo4j'"
 markers = [
     "slow: downloads the embedding model",
     "realdata: reads the scratch stores under .cache/store-p2 (skipped when absent)",
+    "neo4j: needs a Neo4j server; run with -m neo4j",
 ]
 
 [tool.ruff]

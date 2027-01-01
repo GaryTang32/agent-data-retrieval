@@ -1,0 +1,2812 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "access": {
+      "description": "Who sees a row: who may see the document `doc_id` and holds `principal`; to others the row would tell who else may see the document.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "principal": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "doc_id",
+          "principal"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [
+        "doc_id"
+      ],
+      "x-key": [
+        "doc_id",
+        "principal"
+      ],
+      "x-rule": "held",
+      "x-unhashed": []
+    },
+    "base_edge_sources": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "edge_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "item": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "recorded_from": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          }
+        },
+        "required": [
+          "edge_id",
+          "recorded_from",
+          "item",
+          "doc_id",
+          "start",
+          "end"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "edge_id",
+        "recorded_from",
+        "item"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_edges": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "dst": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "edge_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "predicate": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "recorded_from": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "recorded_to": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "src": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "valid_from": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "valid_reason": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "valid_to": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          }
+        },
+        "required": [
+          "edge_id",
+          "recorded_from",
+          "recorded_to",
+          "predicate",
+          "src",
+          "dst",
+          "valid_from",
+          "valid_to",
+          "valid_reason"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "edge_id",
+        "recorded_from"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_names": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "node_ids": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          }
+        },
+        "required": [
+          "name",
+          "node_ids"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "name"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_node_parts": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "labels": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "names_doc": {
+            "type": "boolean",
+            "x-type": "bool"
+          },
+          "node_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "rest": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "unit_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "node_id",
+          "doc_id",
+          "labels",
+          "unit_id",
+          "names_doc",
+          "rest"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "node_id",
+        "doc_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_node_sources": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "item": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "node_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          }
+        },
+        "required": [
+          "node_id",
+          "doc_id",
+          "item",
+          "start",
+          "end"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "node_id",
+        "doc_id",
+        "item"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_nodes": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "node_id": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "node_id",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "node_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_pages": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "cite": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "concept_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "item": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "keys": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "kind": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "other": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "page_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "text": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "title": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "via": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "page_id",
+          "item",
+          "concept_id",
+          "title",
+          "kind",
+          "text",
+          "doc_id",
+          "start",
+          "end",
+          "via",
+          "cite",
+          "other",
+          "keys"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "page_id",
+        "item"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_positions": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "list": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "position": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          }
+        },
+        "required": [
+          "list",
+          "id",
+          "position"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "list",
+        "id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_unit_links": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "from_doc": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "from_unit": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "link_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "relation": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "to_doc": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "to_unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "link_id",
+          "from_unit",
+          "from_doc",
+          "relation",
+          "ref",
+          "to_unit",
+          "to_doc",
+          "start",
+          "end"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "link_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_unit_private": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "aids": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "cache_key_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "curated_by": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "meta_sha256": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "pointer_tables_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "resolutions": {
+            "contentMediaType": "application/json",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "json"
+          },
+          "tables_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "unit_id": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "unit_id",
+          "tables_id",
+          "pointer_tables_id",
+          "meta_sha256",
+          "cache_key_sha256",
+          "curated_by",
+          "aids",
+          "resolutions"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "unit_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_unit_sources": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "item": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "spec_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "unit_id": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "unit_id",
+          "item",
+          "doc_id",
+          "start",
+          "end",
+          "spec_id"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "unit_id",
+        "item"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_units": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_tier": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "canonical_ref": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "chain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "compiler": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "contract": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "curated": {
+            "type": "boolean",
+            "x-type": "bool"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "effective_from": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "effective_to": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "heading_path": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "jurisdiction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "last_verified_at": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "pointer_in_doc": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-type": "bool"
+          },
+          "prompt_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "rest": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "review_due": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "served_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "status": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "text_sha256": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "title": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "type": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "unit_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "verifier": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "version": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "unit_id",
+          "type",
+          "doc_id",
+          "title",
+          "canonical_ref",
+          "text",
+          "status",
+          "effective_from",
+          "effective_to",
+          "chain",
+          "jurisdiction",
+          "owner",
+          "verifier",
+          "authority_tier",
+          "review_due",
+          "last_verified_at",
+          "curated",
+          "version",
+          "contract",
+          "text_sha256",
+          "compiler",
+          "prompt_version",
+          "served_model",
+          "pointer_in_doc",
+          "heading_path",
+          "rest"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "unit_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "base_validity": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_tier": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "chain_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "jurisdiction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "provenance": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "status": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "superseded_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "valid_from": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "valid_to": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "validity_basis": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "version_label": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "doc_id",
+          "chain_id",
+          "version_label",
+          "status",
+          "valid_from",
+          "valid_to",
+          "validity_basis",
+          "supersedes",
+          "superseded_by",
+          "jurisdiction",
+          "issuer",
+          "authority_tier",
+          "provenance"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "doc_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "decision_log": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "decided_at": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "line": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "note": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "proposal_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "self_approved": {
+            "type": "boolean",
+            "x-type": "bool"
+          },
+          "steward": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "line",
+          "proposal_id",
+          "action",
+          "steward",
+          "note",
+          "decided_at",
+          "self_approved"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "line"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "documents": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "byte_length": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "extractor": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "format": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "license": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "parser": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "raw": {
+            "contentEncoding": "base64",
+            "type": "string",
+            "x-type": "bytes"
+          },
+          "source_version": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "text": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "text_length": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "text_sha256": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "uri": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "doc_id",
+          "uri",
+          "format",
+          "source_version",
+          "license",
+          "text",
+          "raw",
+          "text_length",
+          "byte_length",
+          "text_sha256",
+          "extractor",
+          "parser"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [
+        "doc_id"
+      ],
+      "x-key": [
+        "doc_id"
+      ],
+      "x-rule": "doc",
+      "x-unhashed": []
+    },
+    "duplicates": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "chunk_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "cluster_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "edges": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "kind": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "min_jaccard": {
+            "type": "number",
+            "x-type": "float"
+          },
+          "overlay": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "overlay",
+          "chunk_id",
+          "cluster_id",
+          "kind",
+          "min_jaccard",
+          "edges"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "overlay",
+        "chunk_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "edge_sources": {
+      "description": "Who sees a row: who may see all documents of the edge in edge_sources and sees both of its nodes.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "edge_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "item": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "recorded_from": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          }
+        },
+        "required": [
+          "edge_id",
+          "recorded_from",
+          "item",
+          "doc_id",
+          "start",
+          "end"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "edge_id",
+        "recorded_from",
+        "item"
+      ],
+      "x-rule": "edge",
+      "x-unhashed": []
+    },
+    "edges": {
+      "description": "Who sees a row: who may see all documents of the edge in edge_sources and sees both of its nodes.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "dst": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "edge_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "predicate": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "recorded_from": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "recorded_to": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "src": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "valid_from": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "valid_reason": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "valid_to": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          }
+        },
+        "required": [
+          "edge_id",
+          "recorded_from",
+          "recorded_to",
+          "predicate",
+          "src",
+          "dst",
+          "valid_from",
+          "valid_to",
+          "valid_reason"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "edge_id",
+        "recorded_from"
+      ],
+      "x-rule": "edge",
+      "x-unhashed": []
+    },
+    "elements": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "confidence": {
+            "type": "number",
+            "x-type": "float"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "element_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "level": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "order": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "page": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "rest": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "text_sha256": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "type": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "element_id",
+          "doc_id",
+          "parent_id",
+          "order",
+          "type",
+          "level",
+          "title",
+          "start",
+          "end",
+          "page",
+          "confidence",
+          "text_sha256",
+          "rest"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [
+        "doc_id"
+      ],
+      "x-key": [
+        "element_id"
+      ],
+      "x-rule": "doc",
+      "x-unhashed": []
+    },
+    "export": {
+      "description": "Who sees a row: everybody.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "access_enforced": {
+            "type": "boolean",
+            "x-type": "bool"
+          },
+          "acl_synced_at": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "complete": {
+            "type": "boolean",
+            "x-type": "bool"
+          },
+          "corpus": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "format_version": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "scope": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "format_version",
+          "scope",
+          "corpus",
+          "acl_synced_at",
+          "access_enforced",
+          "complete"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "format_version"
+      ],
+      "x-rule": "all",
+      "x-unhashed": [
+        "access_enforced",
+        "complete"
+      ]
+    },
+    "gaps": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "kind": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "line": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "rest": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          }
+        },
+        "required": [
+          "line",
+          "kind",
+          "at",
+          "rest"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "line"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "identity": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "acl_snapshot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "applicability": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "base_applicability": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "base_graph_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "base_units_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "curation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "decision_sets": {
+            "contentMediaType": "application/json",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "json"
+          },
+          "duplicates": {
+            "contentMediaType": "application/json",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "json"
+          },
+          "exchange_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "graph_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "search_settings": {
+            "contentMediaType": "application/json",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "json"
+          },
+          "snapshot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "tables": {
+            "contentMediaType": "application/json",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "json"
+          },
+          "tables_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "units_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "exchange_id",
+          "tables",
+          "snapshot",
+          "acl_snapshot",
+          "applicability",
+          "duplicates",
+          "tables_id",
+          "units_id",
+          "graph_id",
+          "curation",
+          "decision_sets",
+          "base_applicability",
+          "base_units_id",
+          "base_graph_id",
+          "search_settings"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "exchange_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": [
+        "exchange_id",
+        "tables"
+      ]
+    },
+    "members": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "principal": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "user": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "user",
+          "principal"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "user",
+        "principal"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "names": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "node_ids": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          }
+        },
+        "required": [
+          "name",
+          "node_ids"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "name"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "node_parts": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "labels": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "names_doc": {
+            "type": "boolean",
+            "x-type": "bool"
+          },
+          "node_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "rest": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "unit_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "node_id",
+          "doc_id",
+          "labels",
+          "unit_id",
+          "names_doc",
+          "rest"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [
+        "doc_id"
+      ],
+      "x-key": [
+        "node_id",
+        "doc_id"
+      ],
+      "x-rule": "doc",
+      "x-unhashed": []
+    },
+    "node_sources": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "item": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "node_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          }
+        },
+        "required": [
+          "node_id",
+          "doc_id",
+          "item",
+          "start",
+          "end"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [
+        "doc_id"
+      ],
+      "x-key": [
+        "node_id",
+        "doc_id",
+        "item"
+      ],
+      "x-rule": "doc",
+      "x-unhashed": []
+    },
+    "nodes": {
+      "description": "Who sees a row: who sees a row of the node in node_parts.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "node_id": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "node_id",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "node_id"
+      ],
+      "x-rule": "node",
+      "x-unhashed": []
+    },
+    "pages": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "cite": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "concept_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "item": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "keys": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "kind": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "other": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "page_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "text": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "title": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "via": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "page_id",
+          "item",
+          "concept_id",
+          "title",
+          "kind",
+          "text",
+          "doc_id",
+          "start",
+          "end",
+          "via",
+          "cite",
+          "other",
+          "keys"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "page_id",
+        "item"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "positions": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "list": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "position": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          }
+        },
+        "required": [
+          "list",
+          "id",
+          "position"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "list",
+        "id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "proposals": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "answers": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "change": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "decision_sets": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "evidence": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "in_force": {
+            "type": "boolean",
+            "x-type": "bool"
+          },
+          "kind": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "proposal_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "proposed_at": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "proposer": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "target": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "via": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "proposal_id",
+          "kind",
+          "target",
+          "change",
+          "evidence",
+          "answers",
+          "proposer",
+          "via",
+          "proposed_at",
+          "reason",
+          "in_force",
+          "decision_sets"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "proposal_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "store_files": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "contentEncoding": "base64",
+            "type": "string",
+            "x-type": "bytes"
+          },
+          "path": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "path",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "path"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "table_rows": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "row_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "table": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "table",
+          "row_id",
+          "doc_id",
+          "data"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [
+        "doc_id"
+      ],
+      "x-key": [
+        "table",
+        "row_id"
+      ],
+      "x-rule": "doc",
+      "x-unhashed": []
+    },
+    "unit_links": {
+      "description": "Who sees a row: who may see both documents, `from_doc` and `to_doc`.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "from_doc": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "from_unit": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "link_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "relation": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "to_doc": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "to_unit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "link_id",
+          "from_unit",
+          "from_doc",
+          "relation",
+          "ref",
+          "to_unit",
+          "to_doc",
+          "start",
+          "end"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [
+        "from_doc",
+        "to_doc"
+      ],
+      "x-key": [
+        "link_id"
+      ],
+      "x-rule": "docs",
+      "x-unhashed": []
+    },
+    "unit_private": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "aids": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "cache_key_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "curated_by": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "meta_sha256": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "pointer_tables_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "resolutions": {
+            "contentMediaType": "application/json",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "json"
+          },
+          "tables_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "unit_id": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "unit_id",
+          "tables_id",
+          "pointer_tables_id",
+          "meta_sha256",
+          "cache_key_sha256",
+          "curated_by",
+          "aids",
+          "resolutions"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "unit_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "unit_sources": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "item": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "spec_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "unit_id": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "unit_id",
+          "item",
+          "doc_id",
+          "start",
+          "end",
+          "spec_id"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [
+        "doc_id"
+      ],
+      "x-key": [
+        "unit_id",
+        "item"
+      ],
+      "x-rule": "doc",
+      "x-unhashed": []
+    },
+    "units": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_tier": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "canonical_ref": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "chain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "compiler": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "contract": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "curated": {
+            "type": "boolean",
+            "x-type": "bool"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "effective_from": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "effective_to": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "heading_path": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "jurisdiction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "last_verified_at": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "pointer_in_doc": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-type": "bool"
+          },
+          "prompt_version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "rest": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "review_due": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "served_model": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "status": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "text_sha256": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "title": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "type": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "unit_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "verifier": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "version": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "unit_id",
+          "type",
+          "doc_id",
+          "title",
+          "canonical_ref",
+          "text",
+          "status",
+          "effective_from",
+          "effective_to",
+          "chain",
+          "jurisdiction",
+          "owner",
+          "verifier",
+          "authority_tier",
+          "review_due",
+          "last_verified_at",
+          "curated",
+          "version",
+          "contract",
+          "text_sha256",
+          "compiler",
+          "prompt_version",
+          "served_model",
+          "pointer_in_doc",
+          "heading_path",
+          "rest"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [
+        "doc_id"
+      ],
+      "x-key": [
+        "unit_id"
+      ],
+      "x-rule": "doc",
+      "x-unhashed": []
+    },
+    "validity": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_tier": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "chain_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "issuer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "jurisdiction": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "provenance": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "status": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "superseded_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "valid_from": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "valid_to": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "date"
+          },
+          "validity_basis": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "version_label": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "doc_id",
+          "chain_id",
+          "version_label",
+          "status",
+          "valid_from",
+          "valid_to",
+          "validity_basis",
+          "supersedes",
+          "superseded_by",
+          "jurisdiction",
+          "issuer",
+          "authority_tier",
+          "provenance"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [
+        "doc_id"
+      ],
+      "x-key": [
+        "doc_id"
+      ],
+      "x-rule": "doc",
+      "x-unhashed": []
+    },
+    "validity_private": {
+      "description": "Who sees a row: only the owner of the store.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "curated_by": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "doc_id",
+          "curated_by"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [],
+      "x-key": [
+        "doc_id"
+      ],
+      "x-rule": "owner",
+      "x-unhashed": []
+    },
+    "value_sources": {
+      "description": "Who sees a row: who may see the document `doc_id`.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "checks_failed": {
+            "contentMediaType": "application/json",
+            "type": "string",
+            "x-type": "json"
+          },
+          "column": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "doc_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "end": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "item": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": "integer",
+            "x-type": "int"
+          },
+          "null_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "quote": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "regex_agrees": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-type": "bool"
+          },
+          "row_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "spec_id": {
+            "type": "string",
+            "x-type": "text"
+          },
+          "start": {
+            "maximum": 9223372036854775807,
+            "minimum": -9223372036854775808,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-type": "int"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-type": "text"
+          },
+          "table": {
+            "type": "string",
+            "x-type": "text"
+          }
+        },
+        "required": [
+          "table",
+          "row_id",
+          "column",
+          "item",
+          "doc_id",
+          "start",
+          "end",
+          "spec_id",
+          "status",
+          "null_reason",
+          "quote",
+          "regex_agrees",
+          "checks_failed"
+        ],
+        "type": "object"
+      },
+      "type": "array",
+      "x-docs": [
+        "doc_id"
+      ],
+      "x-key": [
+        "table",
+        "row_id",
+        "column",
+        "item"
+      ],
+      "x-rule": "doc",
+      "x-unhashed": []
+    }
+  },
+  "title": "Exchange format 1.0",
+  "type": "object",
+  "x-version": "1.0"
+}

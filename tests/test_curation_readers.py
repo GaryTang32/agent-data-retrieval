@@ -89,11 +89,13 @@ def test_a_caller_cannot_leave_out_the_decision_set(store):
         ap.load_overlay(store.path, store.snapshot_id)
 
 
-# what derives the data that a decision set is applied to reads the derived dates
+# what derives the data that a decision set is applied to reads the derived dates; so does a full
+# export, which carries them as the owner's tables of the base beside the dates in force
 DERIVES = {"adr_store/units/build.py", "adr_store/units/procedure_pass.py",
            "adr_store/tables/build.py", "adr_store/tables/gate.py",
            "adr_store/bindings/enrich.py", "adr_store/graph/incremental.py",
-           "adr_store/curation/transform.py", "adr_store/curation/checks/parts.py"}
+           "adr_store/curation/transform.py", "adr_store/curation/checks/parts.py",
+           "adr_store/exchange/layout.py"}
 
 
 def test_only_what_derives_the_base_reads_the_derived_dates():

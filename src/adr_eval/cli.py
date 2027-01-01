@@ -3503,7 +3503,47 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--live", action="store_true", help="make a 1-token call per ready profile")
     p.add_argument("profiles", nargs="*", metavar="PROFILE", help="check only these profiles")
     p.set_defaults(fn=_doctor)
+
+    p = sub.add_parser("export", help="measure one Phase 6B export criterion (E1..T1, spec §9) on "
+                                      "stores, over the target systems, and write the totals")
+    p.add_argument("--criterion", required=True, help="one of E1 E2 E3 E4 A1 A2 A3 D1 D2 W1 R1 T1")
+    p.add_argument("--store", type=Path, action="append", required=True, metavar="DIR",
+                   help="a store to measure; give it more than once for several")
+    p.add_argument("--to", action="append", default=None, metavar="SYSTEM",
+                   help="a target system (ducklake, iceberg, postgres, neo4j); default all four")
+    p.add_argument("--scratch", type=Path, required=True, help="where the probe writes its work")
+    p.add_argument("--out", type=Path, required=True, help="where exchange.json (totals) goes")
+    p.add_argument("--seed", type=int, default=None, help="the probe seed (default SEED6B)")
+    p.set_defaults(fn=_export_criteria)
     return ap
+
+
+def _export_criteria(a: argparse.Namespace) -> int:
+    """Run one Phase 6B criterion over the given stores and systems, and write the totals."""
+    from adr_eval import phase6b
+
+    if a.to is not None:
+        backends = a.to
+    elif a.criterion in phase6b.NEEDS_SYSTEM:
+        backends = list(phase6b.SYSTEMS)        # a system is required, so default to all four
+    else:
+        backends = []       # A1 and the store-level criteria need no system by default
+    seed = a.seed if a.seed is not None else phase6b.SEED6B
+    results = []
+    for store in a.store:
+        try:
+            results += phase6b.run_criterion(a.criterion, store, backends, a.scratch, seed)
+        except phase6b.ProbeError as e:
+            print(f"{a.criterion} {store}: {e}", file=sys.stderr)
+            return 2
+    a.out.mkdir(parents=True, exist_ok=True)
+    path = phase6b.write_results(results, a.out)
+    for r in results:
+        print(f"{r.criterion} {r.corpus}: "
+              f"{'PASS' if r.passed else 'MISS' if r.passed is False else 'partial'}"
+              f"{'  ' + r.note if r.note else ''}")
+    print(f"totals written to {path}")
+    return 0 if all(r.passed is True for r in results) else 1
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -37,6 +37,7 @@ from adr_store.curation.state import (
     read_base,
     serving,
 )
+from adr_store.curation.view import Stuck, stuck
 from adr_store.graph import gate as graph_gate_mod
 from adr_store.graph.gate import GraphGateResult, evaluate_graph, graph_gate
 from adr_store.graph.model import GraphError
@@ -1347,6 +1348,28 @@ def test_new_ingest_serves_derived_data_then_apply_orphans_the_replaced_quote(
     while parent is not None:
         assert parent.curation is None
         parent = parent.parent and load_graph_manifest(path, parent.parent)
+
+
+def test_a_repair_whose_document_left_the_store_is_stuck_and_can_be_withdrawn(
+        gov_graph_store, applied, valid, procedures, capsys, tmp_path):
+    """It stayed in every later set, and kept the store from its base ids."""
+    path = gov_graph_store
+    pid, = approve(path, valid["set_end"])
+    assert applied(path).moved and stuck(path) == []
+    store = Store.open(path)
+    Store(path, None, {d: h for d, h in store._records.items() if d != cx.DOC_OPEN}, None).commit()
+    acl.sync(path)
+    with pytest.raises(StoreError, match="of another snapshot; repair it first"):
+        stuck(path)
+    mend(path, "gov", capsys, tmp_path / "away")
+    base = read_base(path)
+    assert serving(path).curation is not None and base.snapshot == Store.open(path).snapshot_id
+    assert stuck(path) == [Stuck(pid, "set_end", "document gone")]
+    withdraw(path, pid)
+    assert stuck(path) == []
+    r = applied(path, unit_cases=(), graph_cases=(), retrieval=None)
+    assert r.moved and serving(path) == Ids(None, base.units, base.graph)
+    assert stale_parts(path) == []
 
 
 def test_derived_data_is_served_between_an_ingest_and_the_apply(gov_graph_store, applied, valid,

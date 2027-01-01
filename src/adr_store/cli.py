@@ -79,12 +79,15 @@ it writes nothing without `--save` and exits 0 whatever it finds), `adr gaps --s
 the gaps that callers reported; it writes nothing), `adr gaps request GAP --store S --as USER
 --note TEXT` (a steward's note that a document is missing) and `adr curate propose KIND
 --target JSON [--change JSON] [--evidence DOC:START:END ...] [--answers ID] [--reason TEXT]`,
-`adr curate approve|reject|withdraw ID --note TEXT`, `adr curate list [--status S] [--json]` and
-`adr curate show ID`, each with `--store S [--as USER]` (spec §7: proposals of repairs and the
-decisions of the store's stewards; both need `--as`, and neither changes a build), and `adr curate
-suggest --store S [--dry-run] [--json]` (the operator's: proposals that code can work out). `adr`
-is not a security boundary (Phase 2 spec §7.1): whoever can run it
-can read the store directory.
+`adr curate approve|reject|withdraw ID --note TEXT`, `adr curate list [--status S | --stuck]
+[--json]` and `adr curate show ID`, each with `--store S [--as USER]` (spec §7: proposals of
+repairs and the decisions of the store's stewards; both need `--as`, and neither changes a build),
+and `adr curate suggest --store S [--dry-run] [--json]` (the operator's: proposals that code can
+work out); and the exchange commands (Phase 6B spec §8, code in `adr_store.cli_exchange`): `adr
+export --store S --to SYSTEM --target WHERE (--as USER | --full) [--directory FILE --policy FILE |
+--without-access-files]` (the store, or what one user may see, in DuckLake or Iceberg) and `adr
+import --from SYSTEM --target WHERE --store NEW` (the store again, from a full export). `adr` is not
+a security boundary (Phase 2 spec §7.1): whoever can run it can read the store directory.
 
 The tools take the store as `--store <dir>` or `--corpus <name>` (the store
 `.cache/store/<name>`); `adr index` takes a corpus name or a store directory as its argument.
@@ -155,6 +158,7 @@ from adr_store import (
     acl,
     applicability,
     cli_curation,
+    cli_exchange,
     dedup,
     handles,
     mcp_server,
@@ -164,6 +168,7 @@ from adr_store import (
 )
 from adr_store import tools_graph as tg_mod
 from adr_store.curation.shape import CurationError
+from adr_store.exchange.model import ExchangeError
 from adr_store.gate import server as gate_server
 from adr_store.graph import build as graph_build
 from adr_store.graph import overlay as graph_overlay
@@ -2877,6 +2882,7 @@ def _parser() -> argparse.ArgumentParser:
     tx.add_argument("--json", action="store_true", help="print the result as JSON")
     tx.set_defaults(fn=_tools_index)
     cli_curation.register(sub)
+    cli_exchange.register(sub)
     return ap
 
 
@@ -2905,7 +2911,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if code is None else code
     except (RunError, LocalFilesMissing, ExtractionError, StoreError, tools.ToolError,
             acl.AclDenied, _UsageError, ToolRetMissing, HashMismatch) as e:
-        if isinstance(e, CurationError):        # it can quote a proposal
+        if isinstance(e, CurationError | ExchangeError):    # it can quote a proposal, or an export
             cli_curation.print_text(f"error: {e}", file=sys.stderr)
         else:
             print(f"error: {e}", file=sys.stderr)

@@ -111,11 +111,12 @@ def drop_empty(data: dict, key: str) -> dict:
 def schemas() -> dict[str, dict]:
     """File name -> JSON Schema for every record model: Phase 1 records, Phase 2 overlays,
     the ACL directory, policy and snapshot, the tool record and tool snapshot, the table
-    contract, row and manifest, and the unit contract, unit and units manifest (imported here:
-    those modules import this one)."""
+    contract, row and manifest, the unit contract, unit and units manifest, and the exchange
+    format (imported here: those modules import this one)."""
     from adr_store.acl import AclSnapshot, Directory, Policy
     from adr_store.applicability import ApplicabilityOverlay
     from adr_store.dedup import DedupOverlay
+    from adr_store.exchange import model as exchange
     from adr_store.tables.contracts import Contract
     from adr_store.tables.overlay import Manifest
     from adr_store.tables.provenance import RowRecord
@@ -142,6 +143,7 @@ def schemas() -> dict[str, dict]:
         "unit-contract.schema.json": UnitContract.model_json_schema(),
         "unit.schema.json": Unit.model_json_schema(),
         "units-manifest.schema.json": UnitsManifest.model_json_schema(),
+        exchange.SCHEMA_NAME: exchange.schema(),
     }
 
 

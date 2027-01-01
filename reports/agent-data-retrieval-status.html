@@ -435,6 +435,7 @@
         <li><a href="#rs-phase4a"><svg class="ic" aria-hidden="true"><use href="#i-target"/></svg><span><i>2.11</i> Phase 4A: knowledge units measured</span></a></li>
         <li><a href="#rs-phase5a"><svg class="ic" aria-hidden="true"><use href="#i-route"/></svg><span><i>2.12</i> Phase 5A: graph and navigation measured</span></a></li>
         <li><a href="#rs-phase6a"><svg class="ic" aria-hidden="true"><use href="#i-audit"/></svg><span><i>2.13</i> Phase 6A: audit and repair measured</span></a></li>
+        <li><a href="#rs-phase6b"><svg class="ic" aria-hidden="true"><use href="#i-box"/></svg><span><i>2.14</i> Phase 6B: export and import measured</span></a></li>
       </ol>
     </li>
     <li class="sn-part sn-p3" data-name="03 Pending"><a href="#td"><svg class="ic sn-ic" aria-hidden="true"><use href="#i-flag"/></svg><span><b>03</b> Pending</span></a>
@@ -460,7 +461,7 @@
   <!-- =================== HEADER =================== -->
   <header id="top">
     <div class="hero">
-      <p class="eyebrow">Project status · 30 December 2026</p>
+      <p class="eyebrow">Project status · 31 December 2026</p>
       <h1>Agent Data Retrieval Status</h1>
       <p class="dek">What the toolkit is for, how it works from document to answer, how it was tested, what the results support, and how to adopt it.</p>
       <p class="hero-meta"><span>garytang32/agent-data-retrieval</span><span>main at 5864f3d</span><span>Work in progress</span><span>Read Part 0 first; Parts 1 to 4 hold the detail</span></p>
@@ -469,13 +470,13 @@
       <span class="k"><svg class="ic" aria-hidden="true"><use href="#i-brief"/></svg>Key points</span>
       <ul class="plain">
         <li><strong>Purpose:</strong> give an agent the same, best-supported evidence for the same question every time, and show where it came from.</li>
-        <li><strong>State:</strong> Phases 0 to 3 and Phase 6A are finished. Phases 4 and 5 are built, each with one part not run. All of it is on <code>main</code>.</li>
+        <li><strong>State:</strong> Phases 0 to 3 and Phase 6A are finished. Phases 4 and 5 are built, each with one part not run. All of that is on <code>main</code>. Phase 6B, export and import, is built and measured on a branch and not yet merged: 23 result rows pass, 7 are not measured, 0 fail (<a href="#rs-phase6b">section 2.14</a>).</li>
         <li><strong>What holds up:</strong> exact citations, the right version for a date, access limits with no leak found, repeatable results, procedure lookup, and repairs that only a person can approve.</li>
         <li><strong>What doesn’t:</strong> search is no better than a simple baseline, rule lookup and two extracted columns miss their bars, and all five graph and navigation layers lost and are off.</li>
         <li><strong>Adoption:</strong> ready for a trial on your own files (<a href="#rv-adopt">section 0.6</a>), not for production. Access was tested only with made-up users, and there is no sign-in.</li>
-        <li><strong>Left:</strong> four parts (<a href="#rv-left">section 0.7</a>). The next one to build is the exporters, about a third to half the size of Phase 6A.</li>
+        <li><strong>Left:</strong> the open points of Phase 6B and three parts not built (<a href="#rv-left">section 0.7</a>).</li>
       </ul>
-      <p class="rec"><strong>Next:</strong> design Phase 6B, the exporters. Decisions about model calls for Phases 4 and 5 also remain. For Phase 4: First, restore the lost model replies from a backup, or approve about 1,071 calls to redo gov's drawbridge extraction; redone replies would give new ids. Second, approve Phase 4's 4B run (980 calls). Then write up the results (<a href="#td-next">section 3.2</a>).</p>
+      <p class="rec"><strong>Next:</strong> review and merge Phase 6B, and decide what to do about its open points (<a href="#rs-phase6b">section 2.14</a>). Decisions about model calls for Phases 4 and 5 also remain. For Phase 4: First, restore the lost model replies from a backup, or approve about 1,071 calls to redo gov's drawbridge extraction; redone replies would give new ids. Second, approve Phase 4's 4B run (980 calls). Then write up the results (<a href="#td-next">section 3.2</a>).</p>
     </div>
 
     <div class="stats six" aria-label="Project status in numbers">
@@ -532,6 +533,7 @@
           <li><span>2.11</span><a href="#rs-phase4a">Phase 4A: knowledge units measured</a></li>
           <li><span>2.12</span><a href="#rs-phase5a">Phase 5A: graph and navigation measured</a></li>
           <li><span>2.13</span><a href="#rs-phase6a">Phase 6A: audit and repair measured</a></li>
+          <li><span>2.14</span><a href="#rs-phase6b">Phase 6B: export and import measured</a></li>
         </ol>
       </div>
       <div>
@@ -660,7 +662,7 @@
     <p class="lead-in">Every push runs 6,717 tests on Python 3.12 and 3.13, with warnings treated as errors. All pass; 4 are skipped. A run takes about 30 minutes.</p>
     <h4>Tests by area</h4>
     <div style="max-width:640px"><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Audit and repair</span><span style="align-self:center;height:12px;background:var(--part);width:100.0%"></span><span style="font-family:var(--font-mono);font-size:.82rem">2,513</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Rules, procedures, rule checks, gate</span><span style="align-self:center;height:12px;background:var(--part);width:53.1%"></span><span style="font-family:var(--font-mono);font-size:.82rem">1,334</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Access, versions, tools, server</span><span style="align-self:center;height:12px;background:var(--part);width:34.2%"></span><span style="font-family:var(--font-mono);font-size:.82rem">859</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Typed tables</span><span style="align-self:center;height:12px;background:var(--part);width:30.6%"></span><span style="font-family:var(--font-mono);font-size:.82rem">770</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Evaluation harness</span><span style="align-self:center;height:12px;background:var(--part);width:25.5%"></span><span style="font-family:var(--font-mono);font-size:.82rem">642</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Store, parsing, search</span><span style="align-self:center;height:12px;background:var(--part);width:13.5%"></span><span style="font-family:var(--font-mono);font-size:.82rem">339</span></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 3.4rem;gap:2px 10px;margin:0 0 9px"><span style="grid-column:1/-1;font-size:.9rem">Graph and navigation</span><span style="align-self:center;height:12px;background:var(--part);width:12.4%"></span><span style="font-family:var(--font-mono);font-size:.82rem">312</span></div></div>
-    <p class="note">6,769 tests in total, counted from the code. 49 of them read the real stores and run only on request, because those files are not in the repository.</p>
+    <p class="note">6,769 tests in total, counted from the code. 49 of them read the real stores and run only on request, because those files are not in the repository. These counts are of <code>main</code> and do not include the tests of Phase 6B. The Neo4j tests of 6B are not run in CI.</p>
     <h4>What is tested beyond single functions</h4>
     <div class="tbl-wrap">
       <table style="min-width:820px">
@@ -691,6 +693,7 @@
           <tr><th scope="row">4A Rules</th><td>Is the right rule found within 2,000 tokens?</td><td>From 0.926 to 0.938, too small to count. Cross-references resolve 98.55% of the time against a bar of 99%</td><td><span class="str str-none">Fail</span></td></tr>
           <tr><th scope="row">5A Graph, navigation</th><td>Does any of the five layers help?</td><td>None. Exact answers fall from 0.739 to 0.420 with the graph tools</td><td><span class="str str-none">All switched off</span></td></tr>
           <tr><th scope="row">6A Audit and repair</th><td>Are faults found, and repaired safely?</td><td>11 of 12 criteria on every store they apply to. The other passes on the federal store and is not measured on two</td><td><span class="str str-strong">Pass, one part unmeasured</span></td></tr>
+          <tr><th scope="row">6B Export and import</th><td>Can a store leave for four other systems and come back with nothing lost or leaked?</td><td>23 result rows pass, 0 fail, 7 not measured: imported-store tool calls (E3, three stores), the view leak search and round trip on the real stores (A1, three stores), one kind of stuck repair (W1)</td><td><span class="str str-qual">Passes what was measured</span></td></tr>
           <tr><th scope="row">4B Rule enforcement</th><td>Does the gate stop wrong actions?</td><td>Not run</td><td><span class="str str-na">Unknown</span></td></tr>
         </tbody>
       </table>
@@ -763,19 +766,19 @@ adr mcp --store ./store --as user:me                       # the command to give
       <li><strong>Your own test questions</strong><p>Write 50 to 100 real questions with known answers, and compare against the search you use now. The results here come from other documents.</p><span class="meta"><span>Must have</span></span></li>
       <li><strong>Dates for your documents</strong><p>Decide where “in force from” and “until” come from, and add a reader for that source.</p><span class="meta"><span>If versions matter</span></span></li>
       <li><strong>An owner</strong><p>Someone who runs the audit and decides on repairs. It works with one person, but then nobody checks that person.</p><span class="meta"><span>Must have</span></span></li>
-      <li><strong>A stable format</strong><p>File formats may still change. Version 1.0 is planned with the exporters in Phase 6B.</p><span class="meta"><span>Before relying on stored files</span></span></li>
+      <li><strong>A stable format</strong><p>The exchange format of Phase 6B is version 1.0 (<code>docs/exchange-format.md</code>). The files inside a store are still version 0.1 and may change.</p><span class="meta"><span>Before relying on stored files</span></span></li>
     </ol>
   </section>
 
   <section id="rv-left" aria-labelledby="h-rv-left">
     <h3 id="h-rv-left"><svg class="ic hic" aria-hidden="true"><use href="#i-flag"/></svg><span class="no">0.7</span>What is left, and how big it is</h3>
-    <p class="lead-in">Four parts remain, and only two of them need much building. Sizes are lines of code and settings; Phase 6A is the yardstick at about 14,500 lines and 13 tasks.</p>
+    <p class="lead-in">Three earlier parts remain, and Phase 6B is built but not merged. Sizes are lines of code and settings; Phase 6A is the yardstick at about 14,500 lines and 13 tasks.</p>
     <div class="tbl-wrap">
       <table style="min-width:820px">
         <thead><tr><th>Part left</th><th>What it is</th><th>Size against 6A</th><th>Waiting for</th></tr></thead>
         <tbody>
           <tr><th scope="row">4B Rule enforcement</th><td>A measurement run; the code is finished</td><td>About 0</td><td>Your approval of 980 model calls, and the lost federal replies: a backup, or about 1,071 calls</td></tr>
-          <tr><th scope="row">6B Exporters</th><td>Write a store to at least four other systems and read it back; settle format 1.0</td><td>0.3–0.5× (estimate)</td><td>A design</td></tr>
+          <tr><th scope="row">6B open points</th><td>Merge; decide on the four cases where a view shows that something hidden changed; measure the replay of tool calls</td><td>Small</td><td>Your decision, and a store whose index can be rebuilt without a model call</td></tr>
           <tr><th scope="row">6C Public harness</th><td>One command that lets others repeat the measurements</td><td>About 0.1× (estimate)</td><td>A design, and outside interest</td></tr>
           <tr><th scope="row">5B Outside graph benchmark</th><td>Compare the graph on someone else’s questions</td><td>0.2–0.3× (estimate)</td><td>Nothing: the advice is to skip it</td></tr>
         </tbody>
@@ -820,7 +823,7 @@ adr mcp --store ./store --as user:me                       # the command to give
           <tr><th scope="row">3 Typed deterministic database</th><td>Schema contracts, grounded extraction with span checks, entity resolution, semantic layer with guarded SQL</td><td>Exact answers for count, filter and lookup questions, rebuilt with identical checksums</td><td><span class="str str-strong">Merged (#8)</span><span class="sub">13 of 15 exit criteria pass; Q2 and E1 fail</span></td></tr>
           <tr><th scope="row">4 Knowledge units and enforcement</th><td>Concepts, rule cards with citations, procedure records, FAQ and table records, executable rule bindings</td><td>Make domain knowledge, rules and procedures searchable as typed units</td><td><span class="str str-qual">Merged (#9), 4A measured</span><span class="sub">R2 passes, R1 fails; 4B waits for approval</span></td></tr>
           <tr><th scope="row">5 Graph and navigation layers</th><td>Bitemporal statement graph with typed graph tools, markdown navigation tree, facet taxonomy</td><td>Multi-hop and overview questions; each layer is kept only if it beats the earlier phases</td><td><span class="str str-qual">Merged (#9), 5A measured</span><span class="sub">No layer kept; 5B not run</span></td></tr>
-          <tr><th scope="row">6 Closed loop, interop, governance</th><td>Gap mining and audits, spec v1.0, exporters to external catalogs and graph stores, a public harness</td><td>Keep quality improving after launch and work with other platforms</td><td><span class="str str-qual">6A merged (#10)</span><span class="sub">Audit and repair; 6B and 6C not designed</span></td></tr>
+          <tr><th scope="row">6 Closed loop, interop, governance</th><td>Gap mining and audits, spec v1.0, exporters to external catalogs and graph stores, a public harness</td><td>Keep quality improving after launch and work with other platforms</td><td><span class="str str-qual">6A merged (#10), 6B measured</span><span class="sub">6B not merged; 6C not designed; no catalog exporters</span></td></tr>
         </tbody>
       </table>
     </div>
@@ -1495,11 +1498,32 @@ adr mcp --store ./store --as user:me                       # the command to give
     <p class="note">Several of the measuring probes were wrong at first and were corrected; the write-up lists each case. Full results: <code>results/phase6/README.md</code>.</p>
   </section>
 
+  <section id="rs-phase6b" aria-labelledby="h-rs14">
+    <h3 id="h-rs14"><svg class="ic hic" aria-hidden="true"><use href="#i-box"/></svg><span class="no">2.14</span>Phase 6B: export and import (measured, not yet merged)</h3>
+    <p class="lead-in">A store can be written to DuckLake, Apache Iceberg, PostgreSQL or Neo4j, as everything for its owner or as what one user may see, and a full export can be read back as the same store. The exchange format is version 1.0. No model was called. Of 30 result rows (one per criterion and store), 23 pass, 7 are not measured and none fails.</p>
+    <div class="tbl-wrap">
+      <table style="min-width:760px">
+        <thead><tr><th>What was tested</th><th>Result</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Round trip (E1), queries without this toolkit (E2), same id twice and everywhere (E4)</th><td>All three stores, all four systems: no file differs, no lineage, span or access value differs</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">The imported store answers as the original (E3)</th><td>Not measured: the real stores' indexes are dense, and rebuilding one calls an embedding model, which this phase did not allow</td><td><span class="str str-na">Not measured</span></td></tr>
+          <tr><th scope="row">A view holds nothing hidden (A1)</th><td>Equals a separate filter for all 21, 20 and 20 users. The byte search and round trip were not repeated on the real stores; they pass on the gov fixture store, with DuckLake only</td><td><span class="str str-na">Partly measured</span></td></tr>
+          <tr><th scope="row">PostgreSQL enforces access (A2); no accidental export (A3)</th><td>Each role reads exactly its view, no hidden document seen; 8 of 8 wrong calls refused. A2 records no count of attempts; writes and tricks were tried on fixture stores</td><td><span class="str str-strong">Pass</span></td></tr>
+          <tr><th scope="row">Damage is refused (D1), a stopped run leaves nothing usable (D2)</th><td>On real data: bench with DuckLake only, 40 of 40 changes refused and 64 export stops. The other systems are covered by fixture tests; stops at every import step only for Iceberg</td><td><span class="str str-qual">Pass, narrower than the bar</span></td></tr>
+          <tr><th scope="row">Stuck repairs can be withdrawn (W1)</th><td>10 of 10 with a missing finding, 10 of 10 hidden ones refused, nothing shown. The missing-document kind rests on one committed test</td><td><span class="str str-na">Partly measured</span></td></tr>
+          <tr><th scope="row">No change without an export (R1); time (T1)</th><td>0 differences from the code before; export plus import of gov takes 159 to 241 s against a bar of 600 s</td><td><span class="str str-strong">Pass</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="implication"><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg><strong>Read with care:</strong> only PostgreSQL enforces access. A full copy in DuckLake, Iceberg or Neo4j protects nothing, and every export keeps the access list of its moment. One part of the A1 bar is not met: in four known cases a change to a hidden document changes a row that a view shows (build numbers of relations, two cases of a hidden catalogue taking rows or citations, and a citation withdrawn and made again). The tools show the same. The users are made up, and Neo4j is not tested in CI.</p>
+    <p class="note">Full results and limits: <code>results/phase6b/README.md</code>. Format: <code>docs/exchange-format.md</code>.</p>
+  </section>
+
   <!-- =================== PART 3: PENDING =================== -->
   <div class="banner" id="td" data-pn="03">
     <span class="tag"><svg class="ic" aria-hidden="true"><use href="#i-flag"/></svg>Part 3 · Pending</span>
     <h2>What is pending, and what each step is for</h2>
-    <div class="meta"><span>Phase 4: 4A done, 4B next</span><span>Phase 5: 5A done, 5B optional</span><span>Phase 6: 6A done, 6B and 6C to design</span><span>Model-call decisions needed</span><span>Phases 0–5 and 6A merged</span><span>Three items need outside input</span></div>
+    <div class="meta"><span>Phase 4: 4A done, 4B next</span><span>Phase 5: 5A done, 5B optional</span><span>Phase 6: 6A done, 6B measured, 6C to design</span><span>Model-call decisions needed</span><span>Phases 0–5 and 6A merged</span><span>Three items need outside input</span></div>
   </div>
 
   <section id="td-decide" aria-labelledby="h-td1">
@@ -1543,7 +1567,7 @@ adr mcp --store ./store --as user:me                       # the command to give
     <p class="lead-in">Phases 2 and 3 are merged and Phase 4 is being built. The decisions about model calls come first: the lost replies, Phase 4's 4B run, and whether to run Phase 5's optional 5B. The other items were found in Phases 0–3 and carry forward.</p>
     <ol class="todo">
       <li><strong>Decide on expired documents in search</strong><p>48 expired gov documents are still returned by default search (43 before the repairs gave five more rules an end date that has passed). 6A counts them and does not change the default. Purpose: search that shows only what is in force, if that is wanted.</p><span class="meta"><span>Phase 6A</span><span class="str str-na">Optional</span></span></li>
-      <li><strong>Design Phase 6B, exporters and record format v1.0</strong><p>Purpose: other catalogs and graph stores can read what the toolkit builds. 6C, the public harness, depends on interest from outside.</p><span class="meta"><span>Phase 6</span><span class="str str-na">To do</span></span></li>
+      <li><strong>Finish Phase 6B</strong><p>Merge it. Decide whether the builders should change so that the four A1 cases go away. Measure E3 on a store whose index needs no model call, or with saved embeddings. Purpose: every exit criterion measured before the exports are relied on. 6C, the public harness, depends on interest from outside; exporters to data catalogs are not built.</p><span class="meta"><span>Phase 6</span><span class="str str-na">To do</span></span></li>
       <li><strong>Settle which extraction pass is right</strong><p>Q2's 26 value misses are disagreements between the two model passes. A person checking a sample of them, starting with <code>closed_periods</code> and <code>owner_or_agency</code>, would show whether the table, the gold or neither is right, and whether Q2's failure is the table's. Purpose: a gold the drawbridge questions can rest on.</p><span class="meta"><span>Carried over from Phase 3</span><span class="str str-na">To do</span></span></li>
       <li><strong>Ground the two weak columns</strong><p><code>closed_periods</code> fails E1 at 89.9% (24 values not readable as its type, 17 quotes not in the text) and <code>seasonal</code> at 94.6%. Purpose: a column spec or prompt change for each, re-extracting only its group (T5), within a new approved budget.</p><span class="meta"><span>Carried over from Phase 3</span><span class="str str-na">To do</span></span></li>
       <li><strong>Approve the 4B budget</strong><p>980 calls for the 4B run: drawbridge rule extraction, review and the simulation. The 4A run is done and used 399 of its 465 calls (<a href="#rs-phase4a">section 2.11</a>). 4B also needs the analysis extras installed, for the Z3 solver. Purpose: the rule-enforcement measurements Phase 4 is judged on.</p><span class="meta"><span>Phase 4</span><span class="str str-none">Needs approval</span></span></li><li><strong>Restore or redo the lost model replies</strong><p>gov's 3B drawbridge tables, its second-pass facts and its knowledge units were built from model replies in the cache the container change lost. Either restore <code>.cache/llm</code> from a backup, which brings them back unchanged, or approve about 1,071 calls (533 first-pass, about 538 second-pass). Claude Code does not pin temperature, so redone replies would very likely give new ids. gov-tables v0.1 and Phase 4's gov figures would then need regenerating. Purpose: the gov inputs both Phase 4 runs depend on.</p><span class="meta"><span>Rebuild</span><span class="str str-none">Needs a decision</span></span></li><li><strong>Phase 4: knowledge units and rule enforcement</strong><p>Rule cards, concepts, procedures, FAQ and table records as typed units with five new tools; drawbridge rules compiled into checkable rules; an out-of-process gate with one-time tokens and a tamper-evident log; and a drawbridge simulation with four agent setups. Done: every task that needs no model calls, each reviewed until a fresh reviewer approved, and the 4A run (R2 passes, R1 fails). Left: the 4B run, the X1 regression items and the write-up. Design rulings P37–P57 were added during the build. Purpose: rules and procedures searchable as units, and rule-bound actions enforced, not just advised.</p><span class="meta"><span>Phase 4</span><span class="str str-qual">Being built</span></span></li>
@@ -1633,7 +1657,8 @@ adr mcp --store ./store --as user:me                       # the command to give
           <tr><th scope="row"><code>README.md</code></th><td>Work-in-progress notice, vision, objectives, the progress diagram and tables, Phase 0 status and the Phase 1, 2 and 3 results in brief</td></tr>
           <tr><th scope="row"><code>reports/</code></th><td>Research reports, methods catalogs, the combined summary, the research brief and this status page</td></tr>
           <tr><th scope="row"><code>papers/</code></th><td>Source catalog (<code>manifest.csv</code>, <code>README.md</code>); PDFs are local only</td></tr>
-          <tr><th scope="row"><code>docs/superpowers/</code></th><td>Design specs and implementation plans for Phase 0, the metric definitions version 2, Phase 1, Phase 2 and Phase 3</td></tr>
+          <tr><th scope="row"><code>docs/superpowers/</code></th><td>Design specs and implementation plans for Phase 0, the metric definitions version 2, Phase 1, Phase 2 and Phase 3, and for later phases</td></tr>
+          <tr><th scope="row"><code>docs/exchange-format.md</code></th><td>The exchange format 1.0: tables, versions, how to open each target, who can read what</td></tr>
           <tr><th scope="row"><code>docs/eval/providers.md</code></th><td>How to set up each model provider</td></tr>
           <tr><th scope="row"><code>src/adr_eval/</code></th><td>The evaluation harness, with its system registry and retrieval-only track</td></tr>
           <tr><th scope="row"><code>src/adr_store/</code></th><td>The evidence store: record format, structure parsers, store, structure-led chunks, retrieval and the <code>adr</code> tools (Phase 1); applicability and dedup overlays, the ACL snapshot and its enforcement, tool records and the tool index, snapshot handles and the MCP server (Phase 2); typed tables, entity resolution, the query engine, guarded SQL, the merge gate and the extractor in <code>tables/</code> (Phase 3)</td></tr>
@@ -1641,7 +1666,7 @@ adr mcp --store ./store --as user:me                       # the command to give
           <tr><th scope="row"><code>config/</code></th><td>Run settings, model profiles and the price table; the synthetic ACL directory and policy in <code>config/acl/</code>; table contracts and extraction specs in <code>config/tables/</code>; no keys</td></tr>
           <tr><th scope="row"><code>corpora/</code></th><td>Pinned manifests for gov, research, bench and the ToolRet tool catalog; files download into <code>data/</code>, which is not committed</td></tr>
           <tr><th scope="row"><code>golden/</code></th><td>Golden sets v0.1: gov items and its review exclusions; hash-pinned READMEs for research and bench; gov-tables v0.1, Phase 3's 120 drawbridge questions. Gov v0.2, the same items after the IRM re-pin, is the set runs now read</td></tr>
-          <tr><th scope="row"><code>results/</code></th><td>The six recorded baseline runs and their summary; the Phase 1, 2 and 3 results and run summaries in <code>results/phase1/</code>, <code>results/phase2/</code> and <code>results/phase3/</code></td></tr>
+          <tr><th scope="row"><code>results/</code></th><td>The six recorded baseline runs and their summary; the Phase 1, 2 and 3 results and run summaries in <code>results/phase1/</code>, <code>results/phase2/</code> and <code>results/phase3/</code>; Phase 6B in <code>results/phase6b/</code></td></tr>
         </tbody>
       </table>
     </div>
@@ -1681,6 +1706,12 @@ adr query --store &lt;store&gt; --as user:acme-0 --table fr_documents --filters 
 adr sql --store &lt;store&gt; --as user:acme-0 "SELECT type, count(*) FROM fr_documents GROUP BY type"
 adr tables extract --store &lt;store&gt; --generator &lt;profile&gt; --max-calls N</code></pre>
     <p class="note"><code>adr tables build</code> and <code>gate</code> make no model call; <code>adr tables extract</code> does, and counts every transport attempt against <code>--max-calls</code>. The MCP server gains <code>describe_tables</code>, <code>query_table</code> and <code>sql</code>. The Phase 3 measurements run with <code>adr-eval run --system p3-typed</code>, <code>p3-q1</code>, <code>p3-q2</code> and the <code>tables-*</code> kinds of <code>adr-eval probes</code>.</p>
+    <p>Phase 6B adds export and import, which need the <code>[export]</code> extra:</p>
+    <pre class="cmd" tabindex="0" aria-label="Phase 6B commands"><code>pip install -e ".[export]"
+adr export --store &lt;store&gt; --to ducklake --target &lt;new dir&gt; --full
+adr export --store &lt;store&gt; --to postgres --target &lt;new schema&gt; --as user:acme-0
+adr import --from ducklake --target &lt;dir&gt; --store &lt;new store&gt;</code></pre>
+    <p class="note">A full copy in DuckLake, Iceberg or Neo4j protects nothing. An export keeps the access list of its moment. A view cannot be imported.</p>
   </section>
 
   <section id="sr-commits" aria-labelledby="h-sr3">
@@ -1752,6 +1783,8 @@ adr tables extract --store &lt;store&gt; --generator &lt;profile&gt; --max-calls
           <tr><td class="n">d6e2f68</td><th scope="row">Phases 4 and 5 squash-merged to <code>main</code> (#9)</th><td>The merged files equal the tested commit exactly</td></tr>
           <tr><td class="n">1d66cda</td><th scope="row">Phase 6A: audit and repair, after its final review; every criterion measured on this commit</th><td>Faults found, and repaired only with a person's approval</td></tr>
           <tr><td class="n">5864f3d</td><th scope="row">Phase 6A squash-merged to <code>main</code> (#10)</th><td>The merged files equal the tested commit exactly</td></tr>
+          <tr><td class="n">e15e490 · 853884e · c8f5aa7 · 932bc08 · cf285f7 · 440c157</td><th scope="row">Phase 6B, on a branch: stuck repairs, format 1.0, views, DuckLake and Iceberg, PostgreSQL, Neo4j</th><td>A store can leave and come back</td></tr>
+          <tr><td class="n">aa03bb8 · a218823</td><th scope="row">The measurement of the 6B criteria</th><td>23 rows pass, 7 not measured</td></tr>
         </tbody>
       </table>
     </div>
@@ -1767,7 +1800,8 @@ adr tables extract --store &lt;store&gt; --generator &lt;profile&gt; --max-calls
     <p>On 7–9 December everything that needs no model call was rebuilt on a new machine. Research, bench and the tool store match every recorded id. gov needed four IRM pages re-pinned and golden gov v0.2; under its new ids the recorded gov retrieval, temporal and 3A figures reproduce, with one difference of 8 tokens in one run's average result length. gov's drawbridge extraction must be restored from a backup or redone with model calls before Phase 4's runs.</p>
     <p>Phase 5, graph and navigation, has finished its 5A run. The graph is sound: following it in code answers all 180 graph questions exactly. But the agent does worse with the graph tools than without them (42% against 74% exact), worse with the navigation tree (44% against 61%), and the other three layers do not help either. All five are off by default. The result is about these tools as built, with three replies per question; it does not show that a graph cannot help.</p>
     <p>Phase 6A, audit and repair, is built, measured and merged (#10). The audit found every planted fault and flagged no near miss; approved repairs can be applied, interrupted and undone without damage; and a store without decisions behaves exactly as before. The faults were planted, so this does not show that unknown kinds are found, and no real usage exists to show that closing gaps helps users.</p>
-    <p class="note">Status as of 30 December 2026: <code>main</code> at commit <code>5864f3d</code> (Phase 6A, #10), on top of <code>d6e2f68</code> (Phases 4 and 5, #9), which was squash-merged from the Phase 4 build, the rebuild and the 4A run on <code>claude/magical-lamport-n94rs3</code> and the Phase 5 build and 5A run, at <code>9020860</code>. Baseline and Phase 1 figures are from the test split with one repeat under metric definitions version 2; Phase 2 figures are retrieval and probe measurements with no model calls (<code>results/phase2/README.md</code>); Phase 3 figures are in <code>results/phase3/README.md</code>; Phase 4A figures are in <code>results/phase4/README.md</code>; Phase 5A figures are in <code>results/phase5/README.md</code>; Phase 6A figures are in <code>results/phase6/README.md</code>.</p>
+    <p>Phase 6B, export and import, is built and measured but not merged. A full export to any of four systems came back byte for byte on all three stores, and nothing failed. Seven result rows are not measured, some passing rows cover less than their bar, and in four known cases a view shows that something hidden changed (<a href="#rs-phase6b">section 2.14</a>). Only PostgreSQL protects a copy.</p>
+    <p class="note">Status as of 31 December 2026 (Phase 6B: branch <code>claude/magical-lamport-n94rs3</code>, results committed at <code>a218823</code>; the rest as of 30 December): <code>main</code> at commit <code>5864f3d</code> (Phase 6A, #10), on top of <code>d6e2f68</code> (Phases 4 and 5, #9), which was squash-merged from the Phase 4 build, the rebuild and the 4A run on <code>claude/magical-lamport-n94rs3</code> and the Phase 5 build and 5A run, at <code>9020860</code>. Baseline and Phase 1 figures are from the test split with one repeat under metric definitions version 2; Phase 2 figures are retrieval and probe measurements with no model calls (<code>results/phase2/README.md</code>); Phase 3 figures are in <code>results/phase3/README.md</code>; Phase 4A figures are in <code>results/phase4/README.md</code>; Phase 5A figures are in <code>results/phase5/README.md</code>; Phase 6A figures are in <code>results/phase6/README.md</code>; Phase 6B figures are in <code>results/phase6b/README.md</code>.</p>
   </section>
 </main>
 </div>

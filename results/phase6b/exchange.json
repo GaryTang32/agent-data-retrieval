@@ -1,0 +1,745 @@
+{
+  "format": "exchange-criteria@1",
+  "results": [
+    {
+      "corpus": "bench",
+      "counts": {
+        "failures": 0,
+        "not_measured": [
+          "the byte-leak search and the backend round-trip for A1 are covered on the gov fixture, not re-run on the real stores (the written phase exports a whole view)"
+        ],
+        "rows_differ": 0,
+        "seed": 20261231,
+        "users": 20
+      },
+      "criterion": "A1",
+      "note": "Not measured: the byte-leak search and the backend round-trip for A1 are covered on the gov fixture, not re-run on the real stores (the written phase exports a whole view).",
+      "passed": null
+    },
+    {
+      "corpus": "gov",
+      "counts": {
+        "failures": 0,
+        "not_measured": [
+          "the byte-leak search and the backend round-trip for A1 are covered on the gov fixture, not re-run on the real stores (the written phase exports a whole view)"
+        ],
+        "rows_differ": 0,
+        "seed": 20261231,
+        "users": 21
+      },
+      "criterion": "A1",
+      "note": "Not measured: the byte-leak search and the backend round-trip for A1 are covered on the gov fixture, not re-run on the real stores (the written phase exports a whole view).",
+      "passed": null
+    },
+    {
+      "corpus": "research",
+      "counts": {
+        "failures": 0,
+        "not_measured": [
+          "the byte-leak search and the backend round-trip for A1 are covered on the gov fixture, not re-run on the real stores (the written phase exports a whole view)"
+        ],
+        "rows_differ": 0,
+        "seed": 20261231,
+        "users": 20
+      },
+      "criterion": "A1",
+      "note": "Not measured: the byte-leak search and the backend round-trip for A1 are covered on the gov fixture, not re-run on the real stores (the written phase exports a whole view).",
+      "passed": null
+    },
+    {
+      "corpus": "bench",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "postgres": {
+            "hidden_leaks": 0,
+            "planted_caught": true,
+            "roles": 20,
+            "rows_differ": 0
+          }
+        }
+      },
+      "criterion": "A2",
+      "note": "Row-equality measured live on every reader of all three real stores; the spec's '0 leaks in at least 500 attempts' clause (the EXPLAIN planner side-channel) is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows on a fixture store, not re-run here.",
+      "passed": true
+    },
+    {
+      "corpus": "gov",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "postgres": {
+            "hidden_leaks": 0,
+            "planted_caught": true,
+            "roles": 21,
+            "rows_differ": 0
+          }
+        }
+      },
+      "criterion": "A2",
+      "note": "Row-equality measured live on every reader of all three real stores; the spec's '0 leaks in at least 500 attempts' clause (the EXPLAIN planner side-channel) is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows on a fixture store, not re-run here.",
+      "passed": true
+    },
+    {
+      "corpus": "research",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "postgres": {
+            "hidden_leaks": 0,
+            "planted_caught": true,
+            "roles": 20,
+            "rows_differ": 0
+          }
+        }
+      },
+      "criterion": "A2",
+      "note": "Row-equality measured live on every reader of all three real stores; the spec's '0 leaks in at least 500 attempts' clause (the EXPLAIN planner side-channel) is covered by tests/exchange/test_postgres.py::test_a_condition_tells_nothing_of_hidden_rows on a fixture store, not re-run here.",
+      "passed": true
+    },
+    {
+      "corpus": "bench",
+      "counts": {
+        "conditions": {
+          "access files that do not match": true,
+          "both scopes": true,
+          "broken list full": true,
+          "broken list view": true,
+          "no scope": true,
+          "stale full to postgres": true,
+          "stale view": true,
+          "unknown user view": true
+        },
+        "failures": 0,
+        "not_measured": [],
+        "refused": 8,
+        "seed": 20261231,
+        "tried": 8,
+        "written": 0
+      },
+      "criterion": "A3",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "gov",
+      "counts": {
+        "conditions": {
+          "access files that do not match": true,
+          "both scopes": true,
+          "broken list full": true,
+          "broken list view": true,
+          "no scope": true,
+          "stale full to postgres": true,
+          "stale view": true,
+          "unknown user view": true
+        },
+        "failures": 0,
+        "not_measured": [],
+        "refused": 8,
+        "seed": 20261231,
+        "tried": 8,
+        "written": 0
+      },
+      "criterion": "A3",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "research",
+      "counts": {
+        "conditions": {
+          "access files that do not match": true,
+          "both scopes": true,
+          "broken list full": true,
+          "broken list view": true,
+          "no scope": true,
+          "stale full to postgres": true,
+          "stale view": true,
+          "unknown user view": true
+        },
+        "failures": 0,
+        "not_measured": [],
+        "refused": 8,
+        "seed": 20261231,
+        "tried": 8,
+        "written": 0
+      },
+      "criterion": "A3",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "bench",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "changes": 40,
+            "left": 0,
+            "refused": 40
+          }
+        }
+      },
+      "criterion": "D1",
+      "note": "Real-store coverage is bench/DuckLake; the full bar (>=40 changes each refused) is measured on the gov fixture across DuckLake, Iceberg and PostgreSQL; Neo4j runs only with -m neo4j.",
+      "passed": true
+    },
+    {
+      "corpus": "bench",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "importable": 0,
+            "steps": 64,
+            "stores_left": 0
+          }
+        }
+      },
+      "criterion": "D2",
+      "note": "Real-store coverage is bench/DuckLake, export stops only (the import is not stopped here). On a small fixture of loose files the export is killed before every write step for DuckLake, Iceberg and PostgreSQL; the import is killed before every step for Iceberg only, and every fifth plus the last three for DuckLake and PostgreSQL, so the import half of the bar was not run in full for those two. Neo4j (one database) runs only with -m neo4j.",
+      "passed": true
+    },
+    {
+      "corpus": "bench",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "differ": 0,
+            "extra": 0,
+            "files": 8026,
+            "ids_equal": true
+          },
+          "iceberg": {
+            "differ": 0,
+            "extra": 0,
+            "files": 8026,
+            "ids_equal": true
+          },
+          "neo4j": {
+            "differ": 0,
+            "extra": 0,
+            "files": 8026,
+            "ids_equal": true
+          },
+          "postgres": {
+            "differ": 0,
+            "extra": 0,
+            "files": 8026,
+            "ids_equal": true
+          }
+        }
+      },
+      "criterion": "E1",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "gov",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "differ": 0,
+            "extra": 0,
+            "files": 1006,
+            "ids_equal": true
+          },
+          "iceberg": {
+            "differ": 0,
+            "extra": 0,
+            "files": 1006,
+            "ids_equal": true
+          },
+          "neo4j": {
+            "differ": 0,
+            "extra": 0,
+            "files": 1006,
+            "ids_equal": true
+          },
+          "postgres": {
+            "differ": 0,
+            "extra": 0,
+            "files": 1006,
+            "ids_equal": true
+          }
+        }
+      },
+      "criterion": "E1",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "research",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "differ": 0,
+            "extra": 0,
+            "files": 1179,
+            "ids_equal": true
+          },
+          "iceberg": {
+            "differ": 0,
+            "extra": 0,
+            "files": 1179,
+            "ids_equal": true
+          },
+          "neo4j": {
+            "differ": 0,
+            "extra": 0,
+            "files": 1179,
+            "ids_equal": true
+          },
+          "postgres": {
+            "differ": 0,
+            "extra": 0,
+            "files": 1179,
+            "ids_equal": true
+          }
+        }
+      },
+      "criterion": "E1",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "bench",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 460,
+            "span_differ": 0
+          },
+          "iceberg": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 460,
+            "span_differ": 0
+          },
+          "neo4j": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 460,
+            "span_differ": 0
+          },
+          "postgres": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 460,
+            "span_differ": 0
+          }
+        }
+      },
+      "criterion": "E2",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "gov",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 33636,
+            "span_differ": 0
+          },
+          "iceberg": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 33636,
+            "span_differ": 0
+          },
+          "neo4j": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 33636,
+            "span_differ": 0
+          },
+          "postgres": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 33636,
+            "span_differ": 0
+          }
+        }
+      },
+      "criterion": "E2",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "research",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 181358,
+            "span_differ": 0
+          },
+          "iceberg": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 181358,
+            "span_differ": 0
+          },
+          "neo4j": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 181358,
+            "span_differ": 0
+          },
+          "postgres": {
+            "access_differ": 0,
+            "lineage_differ": 0,
+            "rows": 181358,
+            "span_differ": 0
+          }
+        }
+      },
+      "criterion": "E2",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "bench",
+      "counts": {
+        "failures": 0,
+        "not_measured": [
+          "E3 ducklake: the store's active index is dense (not lexical only); rebuilding it on the import would embed the chunks, which the no-model rule forbids"
+        ],
+        "seed": 20261231,
+        "systems": {}
+      },
+      "criterion": "E3",
+      "note": "Not measured: E3 ducklake: the store's active index is dense (not lexical only); rebuilding it on the import would embed the chunks, which the no-model rule forbids.",
+      "passed": null
+    },
+    {
+      "corpus": "gov",
+      "counts": {
+        "failures": 0,
+        "not_measured": [
+          "E3 ducklake: the store's active index is dense (not lexical only); rebuilding it on the import would embed the chunks, which the no-model rule forbids"
+        ],
+        "seed": 20261231,
+        "systems": {}
+      },
+      "criterion": "E3",
+      "note": "Not measured: E3 ducklake: the store's active index is dense (not lexical only); rebuilding it on the import would embed the chunks, which the no-model rule forbids.",
+      "passed": null
+    },
+    {
+      "corpus": "research",
+      "counts": {
+        "failures": 0,
+        "not_measured": [
+          "E3 ducklake: the store's active index is dense (not lexical only); rebuilding it on the import would embed the chunks, which the no-model rule forbids"
+        ],
+        "seed": 20261231,
+        "systems": {}
+      },
+      "criterion": "E3",
+      "note": "Not measured: E3 ducklake: the store's active index is dense (not lexical only); rebuilding it on the import would embed the chunks, which the no-model rule forbids.",
+      "passed": null
+    },
+    {
+      "corpus": "bench",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "same_across_systems": true,
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "id_equals_rows": true,
+            "same_twice": true
+          },
+          "iceberg": {
+            "id_equals_rows": true,
+            "same_twice": true
+          },
+          "neo4j": {
+            "id_equals_rows": true,
+            "same_twice": true
+          },
+          "postgres": {
+            "id_equals_rows": true,
+            "same_twice": true
+          }
+        }
+      },
+      "criterion": "E4",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "gov",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "same_across_systems": true,
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "id_equals_rows": true,
+            "same_twice": true
+          },
+          "iceberg": {
+            "id_equals_rows": true,
+            "same_twice": true
+          },
+          "neo4j": {
+            "id_equals_rows": true,
+            "same_twice": true
+          },
+          "postgres": {
+            "id_equals_rows": true,
+            "same_twice": true
+          }
+        }
+      },
+      "criterion": "E4",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "research",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "same_across_systems": true,
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "id_equals_rows": true,
+            "same_twice": true
+          },
+          "iceberg": {
+            "id_equals_rows": true,
+            "same_twice": true
+          },
+          "neo4j": {
+            "id_equals_rows": true,
+            "same_twice": true
+          },
+          "postgres": {
+            "id_equals_rows": true,
+            "same_twice": true
+          }
+        }
+      },
+      "criterion": "E4",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "bench",
+      "counts": {
+        "before": {
+          "calls": 351,
+          "calls_with_results": 281,
+          "compared": 389,
+          "different": 0,
+          "same_code": true
+        },
+        "compared": true,
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231
+      },
+      "criterion": "R1",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "gov",
+      "counts": {
+        "before": {
+          "calls": 432,
+          "calls_with_results": 350,
+          "compared": 470,
+          "different": 0,
+          "same_code": true
+        },
+        "compared": true,
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231
+      },
+      "criterion": "R1",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "research",
+      "counts": {
+        "before": {
+          "calls": 315,
+          "calls_with_results": 260,
+          "compared": 353,
+          "different": 0,
+          "same_code": true
+        },
+        "compared": true,
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231
+      },
+      "criterion": "R1",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "bench",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "export_s": 12.4,
+            "import_s": 16.6,
+            "seconds": 29.0
+          },
+          "iceberg": {
+            "export_s": 12.3,
+            "import_s": 16.3,
+            "seconds": 28.6
+          },
+          "neo4j": {
+            "export_s": 20.5,
+            "import_s": 25.9,
+            "seconds": 46.4
+          },
+          "postgres": {
+            "export_s": 12.1,
+            "import_s": 16.3,
+            "seconds": 28.4
+          }
+        }
+      },
+      "criterion": "T1",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "gov",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "export_s": 73.5,
+            "import_s": 140.8,
+            "seconds": 214.3
+          },
+          "iceberg": {
+            "export_s": 67.5,
+            "import_s": 91.4,
+            "seconds": 158.9
+          },
+          "neo4j": {
+            "export_s": 104.1,
+            "import_s": 136.9,
+            "seconds": 241.1
+          },
+          "postgres": {
+            "export_s": 65.9,
+            "import_s": 103.2,
+            "seconds": 169.1
+          }
+        }
+      },
+      "criterion": "T1",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "research",
+      "counts": {
+        "failures": 0,
+        "not_measured": [],
+        "seed": 20261231,
+        "systems": {
+          "ducklake": {
+            "export_s": 27.8,
+            "import_s": 40.0,
+            "seconds": 67.8
+          },
+          "iceberg": {
+            "export_s": 28.7,
+            "import_s": 36.7,
+            "seconds": 65.4
+          },
+          "neo4j": {
+            "export_s": 55.2,
+            "import_s": 53.6,
+            "seconds": 108.8
+          },
+          "postgres": {
+            "export_s": 38.6,
+            "import_s": 36.5,
+            "seconds": 75.1
+          }
+        }
+      },
+      "criterion": "T1",
+      "note": "",
+      "passed": true
+    },
+    {
+      "corpus": "gov",
+      "counts": {
+        "base_ids_back": "covered by: tests/store/test_curation_apply.py",
+        "content_shown": 0,
+        "document_gone": "covered by tests/store/test_curation_apply.py::test_a_repair_whose_document_left_the_store_is_stuck_and_can_be_withdrawn",
+        "failures": 0,
+        "hidden_not_stuck": 10,
+        "not_measured": [
+          "the document-gone kind and the base-id restoration are measured by Task 1's committed test, not standalone here (it needs the pytest apply and repair fixtures)"
+        ],
+        "others_refused": 10,
+        "seed": 20261231,
+        "stuck": 10,
+        "stuck_withdrawn": 10
+      },
+      "criterion": "W1",
+      "note": "Not measured: the document-gone kind and the base-id restoration are measured by Task 1's committed test, not standalone here (it needs the pytest apply and repair fixtures).",
+      "passed": null
+    }
+  ]
+}
